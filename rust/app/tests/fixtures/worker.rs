@@ -1,4 +1,4 @@
-use ninerouter::{
+use super::worker_fixture_api::{
     cluster::protocol,
     worker::config::{ApprovedModel, LlamaConfig, WorkerConfig},
 };

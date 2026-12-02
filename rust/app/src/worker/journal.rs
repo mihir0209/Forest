@@ -165,6 +165,13 @@ impl Journal {
         Ok(self.connection.query_row("UPDATE attempts SET seq=seq+1,updated_at=CURRENT_TIMESTAMP WHERE attempt_id=?1 RETURNING seq", [attempt], |row| row.get(0))?)
     }
 
+    /// Only the session's single socket writer allocates wire sequences. It
+    /// may retract its last reservation if the frame never reached start_send.
+    pub fn retract_unsent_attempt_sequence(&self, attempt: &str, sequence: i64) -> anyhow::Result<()> {
+        anyhow::ensure!(sequence > 0 && self.connection.execute("UPDATE attempts SET seq=seq-1,updated_at=CURRENT_TIMESTAMP WHERE attempt_id=?1 AND seq=?2", params![attempt, sequence])? == 1, "Unsent sequence is not the latest reservation");
+        Ok(())
+    }
+
     pub fn finish_attempt(&self, attempt: &str, state: OperationState, result: Option<&str>) -> anyhow::Result<()> {
         anyhow::ensure!(self.connection.execute("UPDATE attempts SET state=?2,result=?3,updated_at=CURRENT_TIMESTAMP WHERE attempt_id=?1", params![attempt, state.name(), result])? == 1, "Attempt not found");
         Ok(())

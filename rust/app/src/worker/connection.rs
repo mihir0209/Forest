@@ -25,19 +25,26 @@ use tokio::{
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 use tokio_util::sync::CancellationToken;
 
+#[path = "connection_writer.rs"]
+mod writer;
+
 struct Active {
     identity: Option<AttemptIdentity>,
     cancel: CancellationToken,
     cancelled_by_master: bool,
     lease: watch::Sender<Instant>,
     deadline: Instant,
-    task: JoinHandle<(Runtime, Result<Value>)>,
+    task: Option<JoinHandle<(Runtime, Result<Value>)>>,
+    fence: Option<writer::Fence>,
+    failure_queued: bool,
 }
 
 impl Drop for Active {
     fn drop(&mut self) {
-        self.cancel.cancel();
-        self.task.abort();
+        if let Some(task) = &self.task {
+            self.cancel.cancel();
+            task.abort();
+        }
     }
 }
 
@@ -226,32 +233,42 @@ async fn session(
         protocol::envelope("REGISTER", &session, register),
     )
     .await?;
-    let (mut sink, mut source) = socket.split();
-    let (outgoing, mut outgoing_rx) = mpsc::channel::<Value>(32);
-    let writer_session = session.clone();
-    let writer_metrics = telemetry.clone();
-    let writer_health = healthy.clone();
-    let writer_loaded_models = runtime.as_ref().context("Runtime missing")?.loaded_models();
-    let mut writer = AbortTask(tokio::spawn(async move {
-        let mut heartbeat = tokio::time::interval_at(
-            Instant::now() + Duration::from_secs(5),
-            Duration::from_secs(5),
-        );
-        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            let frame = tokio::select! {
-                biased;
-                _ = heartbeat.tick() => {
-                    let metrics = writer_metrics.borrow().clone();
-                    let runtime_healthy = writer_health.load(Ordering::Acquire) && metrics.gpu_memory_available() && metrics.disk_free_bytes.is_some_and(|free| free > 0);
-                    let loaded_models = if runtime_healthy { writer_loaded_models.borrow().clone() } else { json!([]) };
-                    protocol::envelope("HEARTBEAT", &writer_session, json!({"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"runtime_healthy":runtime_healthy,"loaded_models":loaded_models,"telemetry":metrics}))
-                }
-                frame = outgoing_rx.recv() => match frame { Some(frame) => frame, None => return Ok::<_, anyhow::Error>(()) },
-            };
-            send(&mut sink, frame).await?;
-        }
-    }));
+    let (sink, source) = socket.split();
+    registered_session(
+        config, session, sink, source, runtime, journal, telemetry, healthy, shutdown,
+    )
+    .await
+}
+
+async fn registered_session(
+    config: &WorkerConfig,
+    session: String,
+    sink: impl futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
+    + Unpin
+    + Send
+    + 'static,
+    mut source: impl futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+    + Unpin,
+    runtime: &mut Option<Runtime>,
+    journal: &mut Journal,
+    telemetry: &watch::Receiver<Telemetry>,
+    healthy: &Arc<AtomicBool>,
+    shutdown: &CancellationToken,
+) -> Result<()> {
+    let (outgoing, outgoing_rx) = mpsc::channel::<writer::Outbound>(32);
+    let (terminal_sent, mut terminals) = mpsc::channel(32);
+    let mut writer = AbortTask(tokio::spawn(writer::run(
+        sink,
+        outgoing_rx,
+        writer::State {
+            session: session.clone(),
+            metrics: telemetry.clone(),
+            health: healthy.clone(),
+            loaded_models: runtime.as_ref().context("Runtime missing")?.loaded_models(),
+            journal: Journal::open(&config.root.join("state/operations.sqlite"))?,
+            terminal_sent,
+        },
+    )));
     let (batches_tx, mut batches) = mpsc::channel::<Value>(32);
     let mut active: Option<Active> = None;
     let mut reconciled = false;
@@ -259,11 +276,31 @@ async fn session(
     let mut monitor = tokio::time::interval(Duration::from_secs(1));
     let result = async {
         loop {
+            // A completed task can still have unsent output. Keep its fence
+            // alive until the writer confirms its terminal write, and clean up
+            // before replacing queued success with one cancellation/failure ack.
+            if let Some(pending) = active.as_mut() {
+                if pending.task.is_none() && !pending.failure_queued && pending.fence.as_ref().is_some_and(|fence| !fence.live() && !fence.terminal_started.load(Ordering::Acquire)) {
+                    pending.cancel.cancel();
+                    if let Some(runtime) = runtime.as_mut() { runtime.stop().await; }
+                    let identity = pending.identity.as_ref().context("Pending attempt identity missing")?;
+                    let payload = json!({"reason":"Worker execution stopped or failed its runtime/lease safety gate","cancelled":pending.cancelled_by_master});
+                    journal.finish_attempt(&identity.attempt_id, OperationState::Failed, Some(&payload.to_string()))?;
+                    emit(&outgoing, identity, "JOB_FAILED", payload, pending.fence.as_ref())?;
+                    pending.failure_queued = true;
+                }
+            }
             tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => return Ok(()),
                 _ = tokio::time::sleep_until(master_by) => bail!("Master lease channel stale"),
                 result = &mut writer.0 => { result??; bail!("Control writer stopped"); }
+                terminal = terminals.recv() => {
+                    let attempt = terminal.context("Control writer receipt channel closed")?;
+                    ensure!(active.as_ref().and_then(|active| active.identity.as_ref()).is_some_and(|identity| identity.attempt_id == attempt), "Unexpected terminal write receipt");
+                    active.take();
+                    if runtime.as_mut().is_some_and(|runtime| !runtime.healthy()) { start_warmup(runtime, &mut active)?; }
+                }
                 frame = source.next() => {
                     let frame = match frame { Some(Ok(Message::Text(text))) => Frame::decode_master(&text)?, Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue, _ => bail!("Control connection closed") };
                     ensure!(frame.session_id == session, "Stale master session");
@@ -298,7 +335,7 @@ async fn session(
                             if !matches!(journal.begin_attempt(&identity, &frame.data)?, BeginOutcome::New) { continue; }
                             let can_run = active.is_none() && healthy.load(Ordering::Acquire) && frame.data["request"]["workload"] == "text" && runtime.as_ref().is_some_and(|runtime| runtime.supports(frame.data["model_id"].as_str().unwrap_or(""), frame.data["model_version"].as_str().unwrap_or("")));
                             if !can_run {
-                                emit(journal, &outgoing, &identity, "JOB_REJECT", json!({"reason":"Worker busy, workload unsupported, or exact model unavailable"}))?;
+                                emit(&outgoing, &identity, "JOB_REJECT", json!({"reason":"Worker busy, workload unsupported, or exact model unavailable"}), None)?;
                                 journal.finish_attempt(&identity.attempt_id, OperationState::Failed, None)?;
                                 continue;
                             }
@@ -306,6 +343,7 @@ async fn session(
                             let seconds = frame.data["lease_seconds"].as_u64().filter(|seconds| (1..=20).contains(seconds)).context("Invalid lease duration")?;
                             let (lease, lease_rx) = watch::channel((Instant::now() + Duration::from_secs(seconds)).min(deadline));
                             let cancel = CancellationToken::new();
+                            let fence = writer::Fence { cancel: cancel.clone(), lease: lease.subscribe(), deadline, terminal_started: Arc::new(AtomicBool::new(false)) };
                             let task_cancel = cancel.clone();
                             let mut owned = runtime.take().context("Runtime missing")?;
                             let model = frame.field("model_id")?.to_owned();
@@ -313,9 +351,9 @@ async fn session(
                             let input = frame.data["request"]["input"].clone();
                             let output = batches_tx.clone();
                             journal.finish_attempt(&identity.attempt_id, OperationState::Running, None)?;
-                            emit(journal, &outgoing, &identity, "JOB_ACCEPT", json!({}))?;
+                            emit(&outgoing, &identity, "JOB_ACCEPT", json!({}), None)?;
                             let task = tokio::spawn(async move { let result = owned.execute(&model, &version, input, task_cancel, lease_rx, deadline, output).await; (owned, result) });
-                            active = Some(Active { identity:Some(identity), cancel, cancelled_by_master:false, lease, deadline, task });
+                            active = Some(Active { identity:Some(identity), cancel, cancelled_by_master:false, lease, deadline, task:Some(task), fence:Some(fence), failure_queued:false });
                         }
                         "JOB_CANCEL" if reconciled => {
                             if let Some(active) = active.as_mut() {
@@ -327,26 +365,28 @@ async fn session(
                 }
                 result = finished(&mut active) => {
                     let (mut returned, outcome) = result?;
-                    let completed = active.take().context("Missing completed attempt")?;
+                    let completed = active.as_mut().context("Missing completed attempt")?;
+                    completed.task.take();
                     if let Some(identity) = &completed.identity {
                         let publish = !completed.cancel.is_cancelled() && Instant::now() < *completed.lease.borrow() && Instant::now() < completed.deadline;
                         if !publish || outcome.is_err() { returned.stop().await; }
-                        while let Ok(batch) = batches.try_recv() { if publish { emit(journal, &outgoing, identity, "TOKEN_BATCH", batch)?; } }
+                        while let Ok(batch) = batches.try_recv() { if publish { emit(&outgoing, identity, "TOKEN_BATCH", batch, completed.fence.as_ref())?; } }
                         let (kind, state, payload) = match outcome {
                             Ok(result) if publish => ("JOB_COMPLETE", OperationState::Succeeded, json!({"result":result})),
                             _ => ("JOB_FAILED", OperationState::Failed, json!({"reason":"Worker execution stopped or failed its runtime/lease safety gate","cancelled":completed.cancelled_by_master})),
                         };
                         journal.finish_attempt(&identity.attempt_id, state, Some(&payload.to_string()))?;
-                        emit(journal, &outgoing, identity, kind, payload)?;
+                        emit(&outgoing, identity, kind, payload, completed.fence.as_ref())?;
+                        completed.failure_queued = kind == "JOB_FAILED";
                     }
-                    let recover = completed.identity.is_some() && !returned.healthy();
+                    let warmup = completed.identity.is_none();
                     *runtime = Some(returned);
-                    if recover { start_warmup(runtime, &mut active)?; }
+                    if warmup { active.take(); }
                 }
                 batch = batches.recv(), if active.as_ref().is_some_and(|active| active.identity.is_some()) => {
                     let batch = batch.context("Runtime output closed")?;
                     if let Some(active) = &active {
-                        if !active.cancel.is_cancelled() && Instant::now() < *active.lease.borrow() && Instant::now() < active.deadline { emit(journal, &outgoing, active.identity.as_ref().unwrap(), "TOKEN_BATCH", batch)?; }
+                        if !active.cancel.is_cancelled() && Instant::now() < *active.lease.borrow() && Instant::now() < active.deadline { emit(&outgoing, active.identity.as_ref().unwrap(), "TOKEN_BATCH", batch, active.fence.as_ref())?; }
                         else { active.cancel.cancel(); }
                     }
                 }
@@ -363,14 +403,16 @@ async fn session(
     }.await;
     if let Some(mut pending) = active.take() {
         pending.cancel.cancel();
-        match tokio::time::timeout(Duration::from_secs(3), &mut pending.task).await {
-            Ok(Ok((mut returned, _))) => {
-                returned.stop().await;
-                *runtime = Some(returned);
-            }
-            _ => {
-                pending.task.abort();
-                let _ = (&mut pending.task).await;
+        if let Some(task) = pending.task.as_mut() {
+            match tokio::time::timeout(Duration::from_secs(3), &mut *task).await {
+                Ok(Ok((mut returned, _))) => {
+                    returned.stop().await;
+                    *runtime = Some(returned);
+                }
+                _ => {
+                    task.abort();
+                    let _ = task.await;
+                }
             }
         }
     }
@@ -408,36 +450,45 @@ fn start_warmup(runtime: &mut Option<Runtime>, active: &mut Option<Active>) -> R
         cancelled_by_master: false,
         lease,
         deadline: Instant::now(),
-        task,
+        task: Some(task),
+        fence: None,
+        failure_queued: false,
     });
     Ok(())
 }
 
 async fn finished(active: &mut Option<Active>) -> Result<(Runtime, Result<Value>)> {
     match active {
-        Some(active) => Ok((&mut active.task).await?),
+        Some(active) if active.task.is_some() => Ok((active.task.as_mut().unwrap()).await?),
+        Some(_) => std::future::pending().await,
         None => std::future::pending().await,
     }
 }
 
 fn emit(
-    journal: &Journal,
-    outgoing: &mpsc::Sender<Value>,
+    outgoing: &mpsc::Sender<writer::Outbound>,
     identity: &AttemptIdentity,
     kind: &str,
     mut data: Value,
+    fence: Option<&writer::Fence>,
 ) -> Result<()> {
     data["job_id"] = json!(identity.job_id);
     data["attempt_id"] = json!(identity.attempt_id);
     data["lease_id"] = json!(identity.lease_id);
-    data["seq"] = json!(journal.next_attempt_sequence(&identity.attempt_id)?);
-    let frame = protocol::envelope(kind, &identity.session_id, data);
+    // Reserve enough serialized room for the durable send-time sequence.
+    data["seq"] = json!(i64::MAX);
+    let frame = protocol::envelope(kind, &identity.session_id, data.clone());
     ensure!(
         frame.to_string().len() <= protocol::MAX_FRAME_BYTES,
         "Outgoing frame exceeds bound"
     );
     outgoing
-        .try_send(frame)
+        .try_send(writer::Outbound {
+            identity: identity.clone(),
+            kind: kind.into(),
+            data,
+            fence: fence.cloned(),
+        })
         .map_err(|_| anyhow::anyhow!("Control output backpressure; execution must stop"))
 }
 

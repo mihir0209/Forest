@@ -12,6 +12,9 @@ use serde_json::json;
 use std::path::PathBuf;
 
 #[cfg(unix)]
+use ninerouter as worker_fixture_api;
+
+#[cfg(unix)]
 #[path = "fixtures/worker.rs"]
 mod fixture;
 
@@ -723,11 +726,26 @@ async fn live_attempt_keeps_heartbeats_handles_cancel_and_fences_reconnect() {
         assert_eq!(failed.kind, "JOB_FAILED");
         assert_eq!(failed.data["cancelled"], true);
         assert_eq!(failed.data["seq"], 2);
+        assert_eq!(failed.session_id, "session-1");
+        assert_eq!(failed.data["job_id"], "attempt-1");
+        assert_eq!(failed.data["attempt_id"], "attempt-1");
+        assert_eq!(failed.data["lease_id"], "attempt-1");
         let descendant: i32 = fixture::wait_file(&root.join("descendant.pid"))
             .await
             .parse()
             .unwrap();
         fixture::assert_process_stopped(descendant).await;
+        ws.send(Message::Text(
+            protocol::envelope(
+                "JOB_CANCEL",
+                "session-1",
+                json!({"job_id":"attempt-1","attempt_id":"attempt-1","lease_id":"attempt-1"}),
+            )
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
         ws.send(Message::Text(first.to_string().into()))
             .await
             .unwrap();
@@ -737,7 +755,10 @@ async fn live_attempt_keeps_heartbeats_handles_cancel_and_fences_reconnect() {
                 .is_err()
         );
         let recovered = receive(&mut ws).await;
-        assert_eq!(recovered.kind, "HEARTBEAT");
+        assert_eq!(
+            recovered.kind, "HEARTBEAT",
+            "cancelled attempt must not emit stale output or a second cancellation acknowledgement"
+        );
         assert_eq!(
             recovered.data["runtime_healthy"], true,
             "cancelled runtime must be reprobed before readmission"
