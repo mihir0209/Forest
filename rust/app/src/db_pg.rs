@@ -1947,6 +1947,7 @@ pub struct PgBackend {
     combo_name_misses: Arc<RwLock<HashSet<String>>>,
     settings_cache: Arc<RwLock<Option<Value>>>,
     settings_tx: watch::Sender<Option<Value>>,
+    cluster_events_tx: tokio::sync::broadcast::Sender<()>,
     kv_cache: Arc<RwLock<Option<HashMap<String, HashMap<String, String>>>>>,
     // Write-behind channels
     usage_tx: mpsc::Sender<PgUsageMsg>,
@@ -2053,6 +2054,7 @@ impl PgBackend {
             combo_name_misses: Arc::new(RwLock::new(HashSet::new())),
             settings_cache: Arc::new(RwLock::new(None)),
             settings_tx,
+            cluster_events_tx: tokio::sync::broadcast::channel(256).0,
             kv_cache: Arc::new(RwLock::new(None)),
             usage_tx,
             detail_tx,
@@ -2089,6 +2091,10 @@ impl PgBackend {
     /// Subscribes to live settings updates published on local writes or Postgres LISTEN/NOTIFY resyncs.
     pub fn subscribe_settings(&self) -> watch::Receiver<Option<Value>> {
         self.settings_tx.subscribe()
+    }
+
+    pub fn subscribe_cluster_events(&self) -> tokio::sync::broadcast::Receiver<()> {
+        self.cluster_events_tx.subscribe()
     }
 
     pub fn refresh_all_caches(&self) -> anyhow::Result<()> {
@@ -2223,6 +2229,10 @@ impl PgBackend {
     }
 
     fn handle_notify_payload(stale: &Arc<AtomicU64>, backend: &Weak<Self>, payload: &str) {
+        if payload == "cluster:job" {
+            if let Some(backend) = backend.upgrade() { let _ = backend.cluster_events_tx.send(()); }
+            return;
+        }
         Self::mark_table_stale_from_notify(stale, payload);
         if payload == "settings" || payload == "*" {
             if let Some(b) = backend.upgrade() {

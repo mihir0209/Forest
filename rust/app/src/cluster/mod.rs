@@ -1,1 +1,65 @@
+pub mod api;
+pub mod protocol;
+pub mod scheduler;
 pub mod schema;
+pub mod store;
+pub mod ws;
+
+use crate::db_pg::{PgLivePool, PgPooledClient};
+use serde_json::Value;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicI64, Ordering},
+};
+use tokio::sync::{Mutex, broadcast, mpsc};
+
+pub struct Cluster {
+    pub(crate) pool: Option<Arc<PgLivePool>>,
+    pub(crate) owner: String,
+    pub(crate) ownership: Mutex<Option<PgPooledClient>>,
+    pub(crate) ready: AtomicBool,
+    pub(crate) last_loop: AtomicI64,
+    pub(crate) transports: dashmap::DashMap<String, (String, mpsc::Sender<Value>)>,
+    pub(crate) events_tx: broadcast::Sender<()>,
+}
+
+impl Cluster {
+    pub fn new(pool: Option<Arc<PgLivePool>>) -> Arc<Self> {
+        Arc::new(Self {
+            pool,
+            owner: protocol::identifier(),
+            ownership: Mutex::new(None),
+            ready: AtomicBool::new(false),
+            last_loop: AtomicI64::new(0),
+            transports: dashmap::DashMap::new(),
+            events_tx: broadcast::channel(256).0,
+        })
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+            && chrono::Utc::now().timestamp() - self.last_loop.load(Ordering::Acquire) < 20
+    }
+
+    pub(crate) fn pool(&self) -> anyhow::Result<&Arc<PgLivePool>> {
+        anyhow::ensure!(self.is_ready(), "cluster unavailable or recovering");
+        self.pool
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("cluster requires PostgreSQL"))
+    }
+
+    pub(crate) async fn send(&self, worker: &str, session: &str, frame: Value) {
+        let sender = self
+            .transports
+            .get(worker)
+            .filter(|entry| entry.value().0 == session)
+            .map(|entry| entry.value().1.clone());
+        if let Some(sender) = sender {
+            let _ = sender.try_send(frame);
+        }
+    }
+
+    pub(crate) fn fence_transport(&self, worker: &str) {
+        self.transports.remove(worker);
+    }
+}

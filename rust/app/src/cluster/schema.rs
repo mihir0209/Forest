@@ -1,4 +1,4 @@
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -167,7 +167,18 @@ INSERT INTO roles(id,name,permissions_json) VALUES
     ('operator','operator','["workers:read","workers:operate","models:read","deployments:write","jobs:read"]'),
     ('user','user','["models:read","jobs:own","media:own"]')
     ON CONFLICT(name) DO NOTHING;
-INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','5') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+CREATE TABLE IF NOT EXISTS cluster_master (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK(singleton), owner_id TEXT NOT NULL,
+    renewed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE worker_sessions ADD COLUMN IF NOT EXISTS master_id TEXT;
+ALTER TABLE worker_sessions ADD COLUMN IF NOT EXISTS credential_id TEXT REFERENCES worker_credentials(id);
+ALTER TABLE worker_sessions ADD COLUMN IF NOT EXISTS registered BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE workers ADD COLUMN IF NOT EXISTS capacity INTEGER NOT NULL DEFAULT 1 CHECK(capacity BETWEEN 1 AND 64);
+ALTER TABLE workers ADD COLUMN IF NOT EXISTS runtime_healthy BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 3 CHECK(max_attempts BETWEEN 1 AND 5);
+INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','6') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
 "#;
 
 pub async fn migrate(client: &mut tokio_postgres::Client) -> anyhow::Result<()> {

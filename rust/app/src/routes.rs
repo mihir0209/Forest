@@ -6695,6 +6695,26 @@ async fn internal_auth_middleware(
 }
 
 pub fn create_router(state: AppState) -> Router {
+    let cluster = crate::cluster::Cluster::new(state.db.pg_backend().map(|backend| backend.cluster_pool()));
+    if cluster.pool.is_some() {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let _guard = runtime.enter();
+            cluster.start();
+            if let Some(backend) = state.db.pg_backend() {
+                let mut notifications = backend.subscribe_cluster_events();
+                let events = cluster.events_tx.clone();
+                runtime.spawn(async move {
+                    loop {
+                        match notifications.recv().await {
+                            Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { let _ = events.send(()); },
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                });
+            }
+        }
+    }
+    let cluster_router = crate::cluster::api::router(state.clone(), cluster.clone());
     if let Ok(saved_settings) = state.db.load_settings() {
         state.rate_limiter.update_from_settings(&saved_settings);
     }
@@ -7399,7 +7419,7 @@ pub fn create_router(state: AppState) -> Router {
     router.layer(
         tower_http::cors::CorsLayer::permissive()
             .vary(tower_http::cors::Vary::list([])),
-    )
+    ).merge(cluster_router).layer(axum::Extension(cluster))
 }
 
 #[cfg(test)]
