@@ -8,6 +8,71 @@ fn scratch(label: &str) -> PathBuf {
 }
 
 #[tokio::test]
+async fn bootstrap_downloads_stop_at_limits_over_verified_https() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let script = include_str!("../../../deploy/windows/setup-worker.ps1");
+    let policy = script.split("$DownloadPolicy = @'\n").nth(1)
+        .expect("bootstrap must declare its shared download policy")
+        .split("\n'@ | ConvertFrom-Json").next().unwrap();
+    let policy: serde_json::Value = serde_json::from_str(policy).unwrap();
+    let root = scratch("bounded-downloads");
+    let rcgen::CertifiedKey { cert, signing_key } = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let ca = root.join("fixture.pem");
+    std::fs::write(&ca, cert.pem()).unwrap();
+    let tls = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
+        .with_single_cert(vec![cert.der().clone()], rustls_pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into()).unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(tls));
+    // The executable bound represents an authenticated manifest's byte count.
+    for limit in [policy["manifest_max_bytes"].as_u64().unwrap(), policy["signature_bytes"].as_u64().unwrap(), 8192] {
+        for framing in ["advertised-oversize", "chunked-oversize", "no-length-oversize", "exact"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let acceptor = acceptor.clone();
+            let server = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = acceptor.accept(socket).await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                    assert!(request.len() < 16384);
+                }
+                let length = if framing == "exact" { limit } else { limit + 8192 };
+                let header = match framing {
+                    "chunked-oversize" => "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_owned(),
+                    "no-length-oversize" => "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_owned(),
+                    _ => format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"),
+                };
+                if socket.write_all(header.as_bytes()).await.is_err() { return; }
+                let body = vec![b'x'; length as usize];
+                if framing == "chunked-oversize" && socket.write_all(format!("{length:x}\r\n").as_bytes()).await.is_err() { return; }
+                if socket.write_all(&body).await.is_err() { return; }
+                if framing == "chunked-oversize" { let _ = socket.write_all(b"\r\n0\r\n\r\n").await; }
+                let _ = socket.shutdown().await;
+            });
+            let output_path = root.join(format!("{limit}-{framing}"));
+            let mut command = tokio::process::Command::new("curl");
+            command.kill_on_drop(true);
+            for argument in policy["curl_args"].as_array().unwrap() { command.arg(argument.as_str().unwrap()); }
+            let output = tokio::time::timeout(std::time::Duration::from_secs(20), command
+                .args(["--cacert"]).arg(&ca).args(["--noproxy", "*", "--max-filesize"])
+                .arg(limit.to_string()).arg("--output").arg(&output_path).arg("--url")
+                .arg(format!("https://localhost:{port}/release")).output()).await.unwrap().unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), server).await.unwrap().unwrap();
+            let received = std::fs::read(&output_path).unwrap_or_default();
+            assert!(received.len() as u64 <= limit, "{framing} wrote beyond {limit}");
+            if framing == "exact" {
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                assert_eq!(received, vec![b'x'; limit as usize]);
+            } else {
+                assert_eq!(output.status.code(), Some(63), "{framing}: {}", String::from_utf8_lossy(&output.stderr));
+            }
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn serve_preserves_gateway_defaults() {
     assert!(!ninerouter::cli::dispatch(&["serve".into()]).await.unwrap());
     assert!(!ninerouter::cli::dispatch(&["run".into()]).await.unwrap());

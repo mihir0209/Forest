@@ -1512,12 +1512,16 @@ fn build_tokio_pg_config(cfg: &PgConfig) -> anyhow::Result<(TokioPgConfig, bool)
         .map_err(|e| anyhow::anyhow!("Invalid Postgres connection string: {}", e))?;
     pg_cfg.connect_timeout(cfg.connection_timeout);
 
-    let local = !pg_cfg.get_hosts().is_empty() && pg_cfg.get_hosts().iter().all(|host| match host {
-        tokio_postgres::config::Host::Tcp(name) => name.eq_ignore_ascii_case("localhost")
-            || name.parse::<std::net::IpAddr>().map(|address| address.is_loopback()).unwrap_or(false),
-        #[cfg(unix)]
-        tokio_postgres::config::Host::Unix(_) => true,
-    });
+    let local = if !pg_cfg.get_hostaddrs().is_empty() {
+        pg_cfg.get_hostaddrs().iter().all(std::net::IpAddr::is_loopback)
+    } else {
+        !pg_cfg.get_hosts().is_empty() && pg_cfg.get_hosts().iter().all(|host| match host {
+            tokio_postgres::config::Host::Tcp(name) => name.eq_ignore_ascii_case("localhost")
+                || name.parse::<std::net::IpAddr>().map(|address| address.is_loopback()).unwrap_or(false),
+            #[cfg(unix)]
+            tokio_postgres::config::Host::Unix(_) => true,
+        })
+    };
     let explicit_disable = pg_cfg.get_ssl_mode() == tokio_postgres::config::SslMode::Disable;
     anyhow::ensure!(!explicit_disable || (local && !cfg.force_ssl), "Unverified plaintext PostgreSQL is only allowed for explicit local development connections");
     let use_tls = !explicit_disable;
@@ -5308,6 +5312,30 @@ mod tests {
         }
         let forced = PgConfig::new("postgres://localhost/router?sslmode=disable", None, true, None).unwrap();
         assert!(build_tokio_pg_config(&forced).is_err());
+    }
+
+    #[test]
+    fn cluster_pg_plaintext_uses_effective_hostaddr_destinations() {
+        for connection in [
+            "host=localhost hostaddr=203.0.113.10 user=forest dbname=postgres sslmode=disable",
+            "host=localhost,localhost hostaddr=127.0.0.1,203.0.113.10 dbname=postgres sslmode=disable",
+            "hostaddr=127.0.0.1,203.0.113.10 dbname=postgres sslmode=disable",
+            "host=localhost,db.example.test dbname=postgres sslmode=disable",
+        ] {
+            let config = PgConfig::new(connection, None, false, None).unwrap();
+            assert!(build_tokio_pg_config(&config).is_err(), "accepted remote destination: {connection}");
+        }
+        for connection in [
+            "hostaddr=127.0.0.1 user=forest dbname=postgres sslmode=disable",
+            "host=db.example.test hostaddr=127.0.0.1 dbname=postgres sslmode=disable",
+            "host=localhost,localhost hostaddr=127.0.0.1,::1 dbname=postgres sslmode=disable",
+            "hostaddr=127.0.0.1,::1 dbname=postgres sslmode=disable",
+        ] {
+            let config = PgConfig::new(connection, None, false, None).unwrap();
+            assert!(!build_tokio_pg_config(&config).unwrap().1, "rejected loopback destination: {connection}");
+        }
+        let config = PgConfig::new("host=localhost hostaddr=203.0.113.10 dbname=postgres", None, false, None).unwrap();
+        assert!(build_tokio_pg_config(&config).unwrap().1);
     }
 
     #[test]

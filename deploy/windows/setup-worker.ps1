@@ -13,6 +13,30 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+$DownloadPolicy = @'
+{
+  "curl_min_version": "8.4.0",
+  "manifest_max_bytes": 65536,
+  "signature_bytes": 64,
+  "release_max_bytes": 536870912,
+  "curl_args": ["--disable", "--fail", "--silent", "--show-error", "--proto", "=https", "--max-redirs", "0", "--connect-timeout", "10", "--max-time", "300", "--write-out", "%{http_code}"]
+}
+'@ | ConvertFrom-Json
+
+function Receive-BoundedHttpsFile {
+    param([string]$Url, [string]$Path, [long]$MaxBytes, [long]$ExactBytes = 0)
+    $arguments = @($DownloadPolicy.curl_args) + @('--max-filesize', [string]$MaxBytes, '--output', $Path, '--url', $Url)
+    try {
+        $status = (& $curl @arguments) -join ''
+        if ($LASTEXITCODE -ne 0 -or $status -ne '200') { throw 'Bounded HTTPS release download failed' }
+        $length = (Get-Item -LiteralPath $Path).Length
+        if ($length -gt $MaxBytes -or ($ExactBytes -gt 0 -and $length -ne $ExactBytes)) { throw 'Invalid release download length' }
+    } catch {
+        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        throw
+    }
+}
+
 function Assert-WorkerInputs {
     param([string]$Id, [string]$Url, [string]$DataRoot, [string]$ProfileRoot)
     if ($Id -cnotmatch '^PC(0[1-9]|1[0-4])$') { throw 'WorkerId must be PC01 through PC14' }
@@ -47,6 +71,10 @@ if ($ValidateOnly) { Write-Output "Validated $WorkerId root and release inputs; 
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if ($identity.Groups.Value -contains 'S-1-5-32-544') { throw 'Run setup as the authorized standard worker account, not an administrator account' }
+$curl = (Get-Command curl.exe -CommandType Application -ErrorAction Stop).Source
+$curlVersion = & $curl --disable --version
+if ($LASTEXITCODE -ne 0 -or $curlVersion[0] -notmatch '^curl (\d+\.\d+\.\d+)\b') { throw 'A trusted preinstalled curl >= 8.4.0 is required' }
+if ([version]$Matches[1] -lt [version]$DownloadPolicy.curl_min_version) { throw 'curl >= 8.4.0 is required to bound responses without Content-Length' }
 $openssl = (Get-Command openssl.exe -CommandType Application -ErrorAction Stop).Source
 $keyDescription = & $openssl pkey -pubin -in $PinnedPublicKey -text -noout
 if ($LASTEXITCODE -ne 0 -or ($keyDescription -join "`n") -notmatch '^ED25519 Public-Key:') { throw 'The pinned release key must be Ed25519' }
@@ -66,15 +94,15 @@ try {
     $manifest = Join-Path $temporary 'release.json'
     $signature = Join-Path $temporary 'release.json.sig'
     $binary = Join-Path $temporary '9r-windows-x64.exe'
-    Invoke-WebRequest -Uri ($ReleaseBaseUrl.TrimEnd('/') + '/release.json') -OutFile $manifest -MaximumRedirection 0 -UseBasicParsing
-    Invoke-WebRequest -Uri ($ReleaseBaseUrl.TrimEnd('/') + '/release.json.sig') -OutFile $signature -MaximumRedirection 0 -UseBasicParsing
-    if ((Get-Item -LiteralPath $manifest).Length -gt 65536 -or (Get-Item -LiteralPath $signature).Length -ne 64) { throw 'Invalid release manifest / signature size' }
+    Receive-BoundedHttpsFile ($ReleaseBaseUrl.TrimEnd('/') + '/release.json') $manifest $DownloadPolicy.manifest_max_bytes
+    Receive-BoundedHttpsFile ($ReleaseBaseUrl.TrimEnd('/') + '/release.json.sig') $signature $DownloadPolicy.signature_bytes $DownloadPolicy.signature_bytes
     & $openssl pkeyutl -verify -pubin -inkey $PinnedPublicKey -rawin -in $manifest -sigfile $signature
     if ($LASTEXITCODE -ne 0) { throw 'Ed25519 release signature verification failed' }
     $signed = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
-    if ($signed.format -ne 'forest-release-v1' -or $signed.filename -cne '9r-windows-x64.exe' -or $signed.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or [long]$signed.bytes -le 0) { throw 'Invalid signed release manifest' }
-    Invoke-WebRequest -Uri ($ReleaseBaseUrl.TrimEnd('/') + '/9r-windows-x64.exe') -OutFile $binary -MaximumRedirection 0 -UseBasicParsing
-    if ((Get-Item -LiteralPath $binary).Length -ne [long]$signed.bytes -or (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $signed.sha256) { throw 'Release binary SHA256 / length mismatch' }
+    if ($signed.format -ne 'forest-release-v1' -or $signed.filename -cne '9r-windows-x64.exe' -or $signed.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or
+        ($signed.bytes -isnot [int] -and $signed.bytes -isnot [long]) -or $signed.bytes -le 0 -or $signed.bytes -gt $DownloadPolicy.release_max_bytes) { throw 'Invalid signed release manifest: bytes must be an integer from 1 through 536870912' }
+    Receive-BoundedHttpsFile ($ReleaseBaseUrl.TrimEnd('/') + '/9r-windows-x64.exe') $binary $signed.bytes $signed.bytes
+    if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $signed.sha256) { throw 'Release binary SHA256 mismatch' }
     if (Test-Path -LiteralPath (Join-Path $Root 'config\worker.json')) { throw 'Worker already initialized; use the signed upgrade procedure instead' }
     $Root = Assert-WorkerInputs $WorkerId $ControlUrl $Root $env:USERPROFILE
     New-Item -ItemType Directory -Path $Root -Force | Out-Null

@@ -4,8 +4,10 @@ Run `setup-worker.ps1` as the standard account that will own the worker and its
 DPAPI credential. Supply the worker ID, WSS control URL, writable root, HTTPS
 release directory, a **trusted local** Ed25519 public key in SPKI PEM format,
 and its SHA256 fingerprint obtained through an independent trusted channel.
-The script requires an already installed trusted OpenSSL 3 executable. It
-never downloads a verifier or accepts a downloaded key as its trust anchor.
+The script requires already installed trusted OpenSSL 3 and curl >= 8.4.0
+executables. Setup checks the curl version because older releases do not
+enforce streaming size limits when Content-Length is absent. It never
+downloads a verifier or accepts a downloaded key as its trust anchor.
 
 The release directory must contain `9r-windows-x64.exe`, `release.json`, and
 `release.json.sig`. The JSON is UTF-8 and contains:
@@ -20,6 +22,12 @@ with `openssl pkeyutl -sign -inkey signing-private.pem -rawin -in release.json
 -out release.json.sig`. The signing key stays outside the repository.
 Verification happens before executing any downloaded code; the binary's
 SHA256 and byte length must also match the authenticated manifest.
+The manifest is limited to 64 KiB, the signature must be exactly 64 bytes,
+and `bytes` must be a JSON integer from 1 through 536870912 (512 MiB).
+Verified HTTPS downloads refuse redirects and abort before writing beyond
+these limits, including chunked responses and responses without
+Content-Length. The executable's transfer limit is its authenticated byte
+count. Failed or incomplete downloads are deleted from the temporary folder.
 
 `-ValidateOnly` validates paths, ID, URLs, and the pinned local key fingerprint
 without downloading, initializing, or changing scheduled tasks. Worker task
