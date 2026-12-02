@@ -33,7 +33,7 @@ use crate::db::{
 };
 
 /// Schema version matching schema.js
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Tables that flush immediately to Postgres on write rather than waiting in the write-behind queue.
 /// Any loss of credentials, keys, or core routing configuration is a security/availability incident.
@@ -1512,23 +1512,18 @@ fn build_tokio_pg_config(cfg: &PgConfig) -> anyhow::Result<(TokioPgConfig, bool)
         .map_err(|e| anyhow::anyhow!("Invalid Postgres connection string: {}", e))?;
     pg_cfg.connect_timeout(cfg.connection_timeout);
 
-    let lower = cfg.connection_string.to_ascii_lowercase();
-    let explicit_disable = lower.contains("sslmode=disable");
-    let explicit_require = lower.contains("sslmode=require")
-        || lower.contains("sslmode=verify-ca")
-        || lower.contains("sslmode=verify-full");
-
-    let use_tls = if cfg.force_ssl || explicit_require {
-        if cfg.force_ssl && !explicit_require {
-            pg_cfg.ssl_mode(tokio_postgres::config::SslMode::Require);
-        }
-        true
-    } else if explicit_disable {
-        false
-    } else {
-        // Default: allow TLS when server requests or fallback to plaintext
-        false
-    };
+    let local = !pg_cfg.get_hosts().is_empty() && pg_cfg.get_hosts().iter().all(|host| match host {
+        tokio_postgres::config::Host::Tcp(name) => name.eq_ignore_ascii_case("localhost")
+            || name.parse::<std::net::IpAddr>().map(|address| address.is_loopback()).unwrap_or(false),
+        #[cfg(unix)]
+        tokio_postgres::config::Host::Unix(_) => true,
+    });
+    let explicit_disable = pg_cfg.get_ssl_mode() == tokio_postgres::config::SslMode::Disable;
+    anyhow::ensure!(!explicit_disable || (local && !cfg.force_ssl), "Unverified plaintext PostgreSQL is only allowed for explicit local development connections");
+    let use_tls = !explicit_disable;
+    if use_tls {
+        pg_cfg.ssl_mode(tokio_postgres::config::SslMode::Require);
+    }
 
     Ok((pg_cfg, use_tls))
 }
@@ -1975,6 +1970,10 @@ impl Drop for PgBackend {
 }
 
 impl PgBackend {
+    pub fn cluster_pool(&self) -> Arc<PgLivePool> {
+        Arc::clone(&self.pool)
+    }
+
     /// Connects to live Postgres, bootstraps schema/tables/indexes/migrations idempotently,
     /// hydrates critical tables, and starts write-behind + LISTEN/NOTIFY workers.
     pub fn connect(config: PgConfig) -> anyhow::Result<Arc<Self>> {
@@ -1997,7 +1996,7 @@ impl PgBackend {
         // 1. Bootstrap schema, tables, declarative indexes, and additive migrations idempotently
         let bootstrap_cfg = config.clone();
         pool.run_blocking(move || async move {
-            let client = connect_raw_client(&bootstrap_cfg, false).await?;
+            let mut client = connect_raw_client(&bootstrap_cfg, false).await?;
             let mut stmts = build_bootstrap_schema_sql(bootstrap_cfg.schema.as_deref());
             stmts.push(
                 r#"CREATE INDEX IF NOT EXISTS idx_pc_provider_priority ON "providerConnections" ("provider", "isActive", "priority" DESC)"#
@@ -2014,10 +2013,14 @@ impl PgBackend {
 
             // Execute inside batch_execute; schema creation & SET search_path happen first.
             let batch_sql = stmts.join(";\n");
-            client
+            let transaction = client.transaction().await?;
+            transaction
                 .batch_execute(&batch_sql)
                 .await
                 .map_err(|e| anyhow::anyhow!("Postgres bootstrap DDL failed: {}", e))?;
+            transaction.batch_execute(crate::cluster::schema::DDL).await
+                .map_err(|e| anyhow::anyhow!("Cluster schema migration failed: {}", e))?;
+            transaction.commit().await?;
             Ok(())
         })?;
 
@@ -5288,6 +5291,23 @@ mod tests {
         assert_eq!(cfg.max_connections, 10);
         assert!(cfg.schema.is_some());
         assert!(!cfg.force_ssl);
+    }
+
+    #[test]
+    fn cluster_pg_tls_defaults_are_verified_and_plaintext_is_local_only() {
+        for url in ["postgres://db.example.test/router", "postgres://localhost/router", "host=db.example.test dbname=router sslmode=prefer"] {
+            let config = PgConfig::new(url, None, false, None).unwrap();
+            let (parsed, tls) = build_tokio_pg_config(&config).unwrap();
+            assert!(tls);
+            assert_eq!(parsed.get_ssl_mode(), tokio_postgres::config::SslMode::Require);
+        }
+        let config = PgConfig::new("postgres://127.0.0.1/router?sslmode=disable", None, false, None).unwrap();
+        assert!(!build_tokio_pg_config(&config).unwrap().1);
+        for url in ["postgres://db.example.test/router?sslmode=disable", "host=localhost,db.example.test dbname=router sslmode=disable"] {
+            assert!(build_tokio_pg_config(&PgConfig::new(url, None, false, None).unwrap()).is_err());
+        }
+        let forced = PgConfig::new("postgres://localhost/router?sslmode=disable", None, true, None).unwrap();
+        assert!(build_tokio_pg_config(&forced).is_err());
     }
 
     #[test]

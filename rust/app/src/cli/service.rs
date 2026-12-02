@@ -4,6 +4,54 @@ use std::process::Command;
 
 pub struct ServiceManager;
 
+pub fn worker_install_script(config: &crate::worker::config::WorkerConfig) -> anyhow::Result<String> {
+    config.validate()?;
+    let root = config.root.to_string_lossy().replace('\'', "''");
+    let id = &config.worker_id;
+    Ok(format!(r#"$ErrorActionPreference = 'Stop'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+if ($identity.Groups.Value -contains 'S-1-5-32-544') {{ throw 'Enroll and register under the standard worker account, not an administrator account' }}
+$root = '{root}'
+$credential = Get-Credential -UserName $identity.Name -Message 'Worker startup task: credentials stay in memory and Windows Task Scheduler only'
+if ($null -eq $credential) {{ throw 'Task registration cancelled' }}
+$accountSid = ([Security.Principal.NTAccount]$credential.UserName).Translate([Security.Principal.SecurityIdentifier])
+if ($accountSid.Value -ne $identity.User.Value) {{ throw 'Task account must match the DPAPI enrollment account' }}
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument ('/d /s /c ""' + $root + '\start-worker.cmd""') -WorkingDirectory $root
+$trigger = New-ScheduledTaskTrigger -AtStartup
+$trigger.Delay = 'PT45S'
+$settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+try {{
+    Register-ScheduledTask -TaskName 'AI-Cluster-{id}' -Action $action -Trigger $trigger -Settings $settings -User $credential.UserName -Password $credential.GetNetworkCredential().Password -RunLevel Limited -Force | Out-Null
+}} catch {{ throw 'At-startup task registration failed. Local policy may require IT to create the credential-backed task under this exact standard account; no alternate logon mode was attempted.' }}
+finally {{ $credential = $null }}
+"#))
+}
+
+pub fn install_worker(config: &crate::worker::config::WorkerConfig) -> anyhow::Result<()> {
+    let script = worker_install_script(config)?;
+    #[cfg(windows)] {
+        let status = Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).status()?;
+        anyhow::ensure!(status.success(), "Worker startup task registration failed; review the policy preflight error");
+        Ok(())
+    }
+    #[cfg(not(windows))] {
+        let _ = script;
+        anyhow::bail!("Worker startup task installation requires Windows; use your OS supervisor for worker run")
+    }
+}
+
+pub fn uninstall_worker(config: &crate::worker::config::WorkerConfig) -> anyhow::Result<()> {
+    config.validate()?;
+    #[cfg(windows)] {
+        let name = format!("AI-Cluster-{}", config.worker_id);
+        let status = Command::new("schtasks.exe").args(["/Delete", "/TN", &name, "/F"]).status()?;
+        anyhow::ensure!(status.success(), "Worker startup task removal failed");
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    anyhow::bail!("Worker startup task removal requires Windows")
+}
+
 impl ServiceManager {
     pub fn install() -> anyhow::Result<()> {
         let current_exe = std::env::current_exe()?;

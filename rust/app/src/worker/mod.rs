@@ -1,0 +1,111 @@
+pub mod config;
+pub mod journal;
+pub mod process;
+pub mod secrets;
+
+use anyhow::{bail, Context};
+use config::WorkerConfig;
+use std::io::{BufRead, IsTerminal, Read};
+use std::path::PathBuf;
+use zeroize::Zeroizing;
+
+pub async fn dispatch(args: &[String]) -> anyhow::Result<()> {
+    let command = args.first().map(String::as_str).unwrap_or("help");
+    if matches!(command, "help" | "--help" | "-h") || args.iter().skip(1).any(|value| matches!(value.as_str(), "--help" | "-h")) {
+        println!("9r worker init --worker-id PC01 --control-url wss://master/ws/v1/workers [--root PATH] [--token-stdin]\n9r worker run|status|install-service|uninstall-service [--config PATH]");
+        return Ok(());
+    }
+    let mut worker_id = None;
+    let mut control_url = None;
+    let mut root = None;
+    let mut config_path = None;
+    let mut token_stdin = false;
+    let mut arguments = args.iter().skip(1);
+    while let Some(flag) = arguments.next() {
+        if flag == "--token-stdin" { token_stdin = true; continue; }
+        if !matches!(flag.as_str(), "--worker-id" | "--control-url" | "--root" | "--config") { bail!("Unknown worker option: {flag}"); }
+        let value = arguments.next().with_context(|| format!("Missing value for {flag}"))?.clone();
+        match flag.as_str() {
+            "--worker-id" => worker_id = Some(value), "--control-url" => control_url = Some(value),
+            "--root" => root = Some(PathBuf::from(value)), "--config" => config_path = Some(PathBuf::from(value)), _ => unreachable!(),
+        }
+    }
+    let root = match root { Some(root) => root, None => config::default_root()? };
+    if command == "init" {
+        anyhow::ensure!(config_path.is_none(), "init uses --root, not --config");
+        let config = WorkerConfig::new(&worker_id.context("--worker-id is required")?, &control_url.context("--control-url is required")?, root)?;
+        config.create_layout()?;
+        let _lock = process::InstanceLock::acquire(&config.root)?;
+        let path = config.root.join("config/worker.json");
+        anyhow::ensure!(!path.exists() && !config.root.join("config/worker.token").exists(), "Worker already initialized; credentials will not be overwritten");
+        let token = read_enrollment_token(token_stdin)?;
+        secrets::store_token(&config.root.join("config/worker.token"), token.as_bytes())?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        let mut file = options.open(&path)?;
+        secrets::restrict_access(&path)?;
+        use std::io::Write;
+        file.write_all(&serde_json::to_vec_pretty(&config)?)?;
+        file.sync_all()?;
+        write_new(&config.root.join("start-worker.cmd"), config.startup_wrapper()?.as_bytes())?;
+        write_new(&config.root.join("state/active-models.json"), b"{}\n")?;
+        let executable = std::env::current_exe()?;
+        let destination = config.root.join(if cfg!(windows) { "bin/9r.exe" } else { "bin/9r" });
+        config::reject_links(&destination)?;
+        if destination.exists() {
+            anyhow::ensure!(std::fs::canonicalize(&executable)? == std::fs::canonicalize(&destination)?, "Worker binary already exists at destination");
+        } else {
+            let mut source = std::fs::File::open(executable)?;
+            let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(&destination)?;
+            std::io::copy(&mut source, &mut target)?;
+            target.sync_all()?;
+            #[cfg(unix)] {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        let _journal = journal::Journal::open(&config.root.join("state/operations.sqlite"))?;
+        println!("Initialized {}; install the trusted deployment-public.pem in config before running", config.worker_id);
+        return Ok(());
+    }
+    anyhow::ensure!(worker_id.is_none() && control_url.is_none() && !token_stdin, "Enrollment options are only valid with init");
+    let config = WorkerConfig::load(&config_path.unwrap_or_else(|| root.join("config/worker.json")))?;
+    match command {
+        "run" => {
+            let _lock = process::InstanceLock::acquire(&config.root)?;
+            let _token = secrets::load_token(&config.root.join("config/worker.token"))?;
+            bail!("Worker runtime is not available in this foundation build; no control-plane connection was started");
+        }
+        "status" => {
+            let running = process::InstanceLock::is_held(&config.root)?;
+            println!("{}: configured; instance lock {}", config.worker_id, if running { "held (connection health unknown)" } else { "available (stopped)" });
+        }
+        "install-service" => crate::cli::service::install_worker(&config)?,
+        "uninstall-service" => crate::cli::service::uninstall_worker(&config)?,
+        _ => bail!("Unknown worker command: {command}"),
+    }
+    Ok(())
+}
+
+fn write_new(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+    config::reject_links(path)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    use std::io::Write;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn read_enrollment_token(from_stdin: bool) -> anyhow::Result<Zeroizing<String>> {
+    let token = if from_stdin {
+        let mut token = Zeroizing::new(String::new());
+        std::io::stdin().lock().take(8194).read_line(&mut token)?;
+        while token.ends_with(['\r', '\n']) { token.pop(); }
+        token
+    } else {
+        anyhow::ensure!(std::io::stdin().is_terminal(), "Use --token-stdin explicitly for a noninteractive enrollment token");
+        Zeroizing::new(rpassword::prompt_password("Enrollment token: ")?)
+    };
+    anyhow::ensure!(!token.is_empty() && token.len() <= 8192, "Enrollment token is empty or too large");
+    Ok(token)
+}

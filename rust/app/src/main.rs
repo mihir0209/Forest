@@ -2,6 +2,7 @@ pub mod auth;
 pub mod cache;
 pub mod circuit_breaker;
 pub mod cli;
+pub mod cluster;
 pub mod cli_tools_api;
 pub mod combo_router;
 pub mod config;
@@ -29,6 +30,7 @@ pub mod translator;
 pub mod tunnel;
 pub mod usage_extra_api;
 pub mod v1beta;
+pub mod worker;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

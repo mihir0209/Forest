@@ -1,0 +1,174 @@
+use anyhow::{bail, Context};
+use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerConfig {
+    pub worker_id: String,
+    pub control_url: String,
+    pub root: PathBuf,
+    pub heartbeat_secs: u64,
+    #[serde(default)]
+    pub runtime_templates: RuntimeTemplates,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeTemplates {
+    pub llama_port: u16,
+    pub comfyui_port: u16,
+    pub max_context: u32,
+}
+
+impl Default for RuntimeTemplates {
+    fn default() -> Self {
+        Self { llama_port: 8081, comfyui_port: 8188, max_context: 4096 }
+    }
+}
+
+impl WorkerConfig {
+    pub fn new(worker_id: &str, control_url: &str, root: PathBuf) -> anyhow::Result<Self> {
+        let config = Self {
+            worker_id: worker_id.into(), control_url: control_url.into(), root,
+            heartbeat_secs: 5, runtime_templates: RuntimeTemplates::default(),
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        validate_worker_id(&self.worker_id)?;
+        let url = url::Url::parse(&self.control_url).context("Invalid control URL")?;
+        if url.scheme() != "wss" || url.host_str().is_none() || !url.username().is_empty()
+            || self.control_url.split_once("://").map(|(_, tail)| tail.split('/').next().unwrap_or("").contains('@')).unwrap_or(true)
+            || url.query().is_some() || url.fragment().is_some()
+            || self.control_url.chars().any(char::is_control)
+        {
+            bail!("Control URL must be WSS without userinfo, query, fragment, or control characters");
+        }
+        validate_root(&self.root)?;
+        if !(1..=60).contains(&self.heartbeat_secs) {
+            bail!("heartbeat_secs must be between 1 and 60");
+        }
+        if self.runtime_templates.llama_port == 0 || self.runtime_templates.comfyui_port == 0
+            || self.runtime_templates.llama_port == self.runtime_templates.comfyui_port
+            || self.runtime_templates.max_context == 0
+        {
+            bail!("Runtime ports must be distinct and nonzero; context must be nonzero");
+        }
+        Ok(())
+    }
+
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        reject_links(path)?;
+        let config: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        config.validate()?;
+        let expected = config.root.join("config/worker.json");
+        if std::fs::canonicalize(path)? != std::fs::canonicalize(expected)? {
+            bail!("Configuration must live under its worker root");
+        }
+        Ok(config)
+    }
+
+    pub fn create_layout(&self) -> anyhow::Result<()> {
+        self.validate()?;
+        for directory in ["", "bin", "config", "runtimes", "runtimes/llama.cpp", "runtimes/ComfyUI", "models", "staging", "state", "outputs", "logs"] {
+            let path = self.root.join(directory);
+            reject_links(&path)?;
+            std::fs::create_dir_all(&path)?;
+            super::secrets::restrict_access(&path)?;
+        }
+        Ok(())
+    }
+
+    pub fn startup_wrapper(&self) -> anyhow::Result<String> {
+        self.validate()?;
+        Ok("@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"%~dp0bin\\9r.exe\" worker run --config \"%~dp0config\\worker.json\" >> \"%~dp0logs\\startup.log\" 2>&1\r\n".into())
+    }
+}
+
+pub fn validate_worker_id(id: &str) -> anyhow::Result<()> {
+    if id.len() != 4 || !id.starts_with("PC") || !id[2..].bytes().all(|value| value.is_ascii_digit())
+        || !(1..=14).contains(&id[2..].parse::<u8>().unwrap_or(0))
+    {
+        bail!("Worker ID must be PC01 through PC14");
+    }
+    Ok(())
+}
+
+pub fn default_root() -> anyhow::Result<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("HOME").map(|value| PathBuf::from(value).join(".local/share"));
+    Ok(base.context("Cannot find worker data directory; provide --root")?.join("AI-Cluster"))
+}
+
+pub fn validate_root(root: &Path) -> anyhow::Result<()> {
+    let text = root.to_str().context("Worker root must be Unicode")?;
+    if text.chars().any(|value| value.is_control() || matches!(value, '%' | '"'))
+        || !root.is_absolute() || root.parent().is_none()
+        || root.components().any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+    {
+        bail!("Unsafe worker root: use an absolute data directory without traversal, %, quotes, or controls");
+    }
+    #[cfg(windows)]
+    validate_windows_root(text, &std::env::var("USERPROFILE").context("USERPROFILE is required")?)?;
+    #[cfg(unix)]
+    {
+        if root.parent() == Some(Path::new("/")) || ["/etc", "/usr", "/bin", "/sbin", "/dev", "/proc", "/sys", "/boot", "/lib", "/lib64", "/root", "/var", "/run", "/opt"]
+            .iter().any(|base| root.starts_with(base))
+        {
+            bail!("Worker root cannot be a system directory");
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is required")?;
+        if root == home { bail!("Use a dedicated worker directory inside the profile"); }
+        if ["/home", "/Users"].iter().any(|base| root.starts_with(base)) && !root.starts_with(&home) {
+            bail!("Worker root cannot be in another user's profile");
+        }
+    }
+    reject_links(root)
+}
+
+pub fn validate_windows_root(root: &str, profile: &str) -> anyhow::Result<()> {
+    let normalized = root.replace('/', "\\").to_ascii_lowercase();
+    let profile = profile.replace('/', "\\").to_ascii_lowercase();
+    let parts: Vec<_> = normalized.split('\\').collect();
+    if normalized.chars().any(|value| value.is_control() || matches!(value, '%' | '"'))
+        || parts.len() < 2 || parts[0].len() != 2 || !parts[0].as_bytes()[0].is_ascii_alphabetic()
+        || !parts[0].ends_with(':') || parts[1..].iter().all(|part| part.is_empty())
+        || parts[1..].iter().any(|part| part.is_empty() || part.ends_with(['.', ' ']) || part.contains(':'))
+        || parts[1..].iter().any(|part| {
+            let name = part.split('.').next().unwrap_or("");
+            matches!(name, "con" | "prn" | "aux" | "nul")
+                || (name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) && matches!(name.as_bytes()[3], b'1'..=b'9'))
+        })
+        || parts.iter().any(|part| matches!(*part, "." | ".." | "windows" | "program files" | "program files (x86)" | "programdata" | "recovery" | "$recycle.bin" | "system volume information"))
+    {
+        bail!("Unsafe Windows worker data directory");
+    }
+    if parts.get(1) == Some(&"users") && !normalized.starts_with(&(profile + "\\")) {
+        bail!("Worker root cannot be another profile or the profile root");
+    }
+    Ok(())
+}
+
+pub fn reject_links(path: &Path) -> anyhow::Result<()> {
+    for ancestor in path.ancestors() {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(metadata) => {
+                let is_link = metadata.file_type().is_symlink();
+                #[cfg(windows)]
+                let is_link = {
+                    use std::os::windows::fs::MetadataExt;
+                    is_link || metadata.file_attributes() & 0x400 != 0
+                };
+                if is_link { bail!("Worker paths cannot contain symlinks or reparse points"); }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}

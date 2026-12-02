@@ -21,6 +21,8 @@ Usage:
 
 Core Commands:
   run                      Run 9Router AI gateway in foreground (default without arguments)
+  serve                    Alias for run (same gateway defaults)
+  worker <command>         init | run | status | install-service | uninstall-service
   start [-d] [--port <p>]  Start gateway in background daemon mode (-d) or foreground
   status                   Show running gateway daemon status (PID, port, memory RSS, logs)
   stop                     Stop the background gateway daemon
@@ -100,9 +102,13 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<bool> {
             print_version();
             Ok(true)
         }
-        "run" => {
+        "run" | "serve" => {
             // "run" explicitly requests running the server in foreground
             Ok(false)
+        }
+        "worker" => {
+            crate::worker::dispatch(&args[1..]).await?;
+            Ok(true)
         }
         "start" => {
             let mut daemon = true;
