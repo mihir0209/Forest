@@ -40,6 +40,14 @@ pub struct DownloadCheckpoint {
 
 pub struct Journal { connection: Connection }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttemptIdentity {
+    pub job_id: String,
+    pub attempt_id: String,
+    pub lease_id: String,
+    pub session_id: String,
+}
+
 impl Journal {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         super::config::reject_links(path)?;
@@ -55,7 +63,12 @@ impl Journal {
             CREATE TABLE IF NOT EXISTS download_checkpoints (
                 operation_id TEXT NOT NULL REFERENCES operations(operation_id), file_path TEXT NOT NULL,
                 bytes_downloaded INTEGER NOT NULL CHECK(bytes_downloaded >= 0), etag TEXT,
-                PRIMARY KEY(operation_id, file_path));")?;
+                PRIMARY KEY(operation_id, file_path));
+            CREATE TABLE IF NOT EXISTS attempts (
+                attempt_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, lease_id TEXT NOT NULL,
+                session_id TEXT NOT NULL, assignment_sha256 TEXT NOT NULL,
+                state TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0,
+                result TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);")?;
         Ok(Self { connection })
     }
 
@@ -128,5 +141,42 @@ impl Journal {
 
     pub fn interrupt_running(&self) -> anyhow::Result<usize> {
         Ok(self.connection.execute("UPDATE operations SET state='interrupted', updated_at=CURRENT_TIMESTAMP WHERE state='running'", [])?)
+    }
+
+    pub fn begin_attempt(&mut self, identity: &AttemptIdentity, assignment: &serde_json::Value) -> anyhow::Result<BeginOutcome> {
+        anyhow::ensure!([&identity.job_id, &identity.attempt_id, &identity.lease_id, &identity.session_id].iter().all(|value| !value.is_empty() && value.len() <= 128), "Invalid attempt identity");
+        let digest = crate::cluster::protocol::token_hash(&serde_json::to_string(assignment)?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = transaction.query_row("SELECT job_id,lease_id,session_id,assignment_sha256,state FROM attempts WHERE attempt_id=?1", [&identity.attempt_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?))
+        }).optional()?;
+        let outcome = if let Some((job, lease, session, hash, state)) = existing {
+            anyhow::ensure!(job == identity.job_id && lease == identity.lease_id && session == identity.session_id && hash == digest, "Attempt identity reused with different assignment");
+            BeginOutcome::Existing(OperationState::parse(&state)?)
+        } else {
+            transaction.execute("INSERT INTO attempts(attempt_id,job_id,lease_id,session_id,assignment_sha256,state) VALUES(?1,?2,?3,?4,?5,'received')", params![identity.attempt_id, identity.job_id, identity.lease_id, identity.session_id, digest])?;
+            BeginOutcome::New
+        };
+        transaction.commit()?;
+        Ok(outcome)
+    }
+
+    pub fn next_attempt_sequence(&self, attempt: &str) -> anyhow::Result<i64> {
+        Ok(self.connection.query_row("UPDATE attempts SET seq=seq+1,updated_at=CURRENT_TIMESTAMP WHERE attempt_id=?1 RETURNING seq", [attempt], |row| row.get(0))?)
+    }
+
+    pub fn finish_attempt(&self, attempt: &str, state: OperationState, result: Option<&str>) -> anyhow::Result<()> {
+        anyhow::ensure!(self.connection.execute("UPDATE attempts SET state=?2,result=?3,updated_at=CURRENT_TIMESTAMP WHERE attempt_id=?1", params![attempt, state.name(), result])? == 1, "Attempt not found");
+        Ok(())
+    }
+
+    pub fn interrupt_attempts(&self) -> anyhow::Result<usize> {
+        Ok(self.connection.execute("UPDATE attempts SET state='interrupted',updated_at=CURRENT_TIMESTAMP WHERE state IN ('received','running')", [])?)
+    }
+
+    pub fn active_attempts(&self) -> anyhow::Result<Vec<serde_json::Value>> {
+        let mut query = self.connection.prepare("SELECT job_id,attempt_id,lease_id,session_id,state,seq FROM attempts WHERE state IN ('received','running','interrupted') ORDER BY updated_at DESC LIMIT 128")?;
+        let rows = query.query_map([], |row| Ok(serde_json::json!({"job_id":row.get::<_,String>(0)?,"attempt_id":row.get::<_,String>(1)?,"lease_id":row.get::<_,String>(2)?,"session_id":row.get::<_,String>(3)?,"state":row.get::<_,String>(4)?,"seq":row.get::<_,i64>(5)?})))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 }

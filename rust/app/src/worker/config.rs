@@ -11,6 +11,37 @@ pub struct WorkerConfig {
     pub heartbeat_secs: u64,
     #[serde(default)]
     pub runtime_templates: RuntimeTemplates,
+    #[serde(default)]
+    pub llama: Option<LlamaConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LlamaConfig {
+    pub executable: PathBuf,
+    pub sha256: String,
+    pub runtime_version: String,
+    pub models: Vec<ApprovedModel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovedModel {
+    pub model_id: String,
+    pub version: String,
+    pub file: PathBuf,
+    pub sha256: String,
+    pub manifest_sha256: String,
+}
+
+pub fn validate_digest(digest: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()), "Expected lowercase SHA256");
+    Ok(())
+}
+
+pub fn relative_path(path: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(!path.as_os_str().is_empty() && path.components().all(|part| matches!(part, Component::Normal(_))), "Pinned path must be relative without traversal");
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,7 +62,7 @@ impl WorkerConfig {
     pub fn new(worker_id: &str, control_url: &str, root: PathBuf) -> anyhow::Result<Self> {
         let config = Self {
             worker_id: worker_id.into(), control_url: control_url.into(), root,
-            heartbeat_secs: 5, runtime_templates: RuntimeTemplates::default(),
+            heartbeat_secs: 5, runtime_templates: RuntimeTemplates::default(), llama: None,
         };
         config.validate()?;
         Ok(config)
@@ -48,8 +79,22 @@ impl WorkerConfig {
             bail!("Control URL must be WSS without userinfo, query, fragment, or control characters");
         }
         validate_root(&self.root)?;
-        if !(1..=60).contains(&self.heartbeat_secs) {
-            bail!("heartbeat_secs must be between 1 and 60");
+        if self.heartbeat_secs != 5 {
+            bail!("heartbeat_secs must be exactly 5");
+        }
+        if let Some(llama) = &self.llama {
+            relative_path(&llama.executable)?;
+            anyhow::ensure!(llama.executable.starts_with("runtimes/llama.cpp"), "Executable must live inside runtimes/llama.cpp");
+            validate_digest(&llama.sha256)?;
+            anyhow::ensure!(!llama.runtime_version.is_empty() && llama.runtime_version.len() <= 128 && llama.models.len() <= 128, "Invalid runtime configuration");
+            let mut identities = std::collections::HashSet::new();
+            for model in &llama.models {
+                relative_path(&model.file)?;
+                anyhow::ensure!(model.file.starts_with("models") && model.file.extension().is_some_and(|extension| extension == "gguf"), "Model must be a GGUF under models");
+                validate_digest(&model.sha256)?;
+                validate_digest(&model.manifest_sha256)?;
+                anyhow::ensure!(!model.model_id.is_empty() && model.model_id.len() <= 128 && !model.version.is_empty() && model.version.len() <= 128 && identities.insert((&model.model_id, &model.version)), "Invalid or duplicate model identity");
+            }
         }
         if self.runtime_templates.llama_port == 0 || self.runtime_templates.comfyui_port == 0
             || self.runtime_templates.llama_port == self.runtime_templates.comfyui_port

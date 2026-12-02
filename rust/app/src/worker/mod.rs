@@ -2,6 +2,10 @@ pub mod config;
 pub mod journal;
 pub mod process;
 pub mod secrets;
+pub mod connection;
+pub mod runtime;
+pub mod sse;
+pub mod telemetry;
 
 use anyhow::{bail, Context};
 use config::WorkerConfig;
@@ -72,9 +76,7 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<()> {
     let config = WorkerConfig::load(&config_path.unwrap_or_else(|| root.join("config/worker.json")))?;
     match command {
         "run" => {
-            let _lock = process::InstanceLock::acquire(&config.root)?;
-            let _token = secrets::load_token(&config.root.join("config/worker.token"))?;
-            bail!("Worker runtime is not available in this foundation build; no control-plane connection was started");
+            connection::run(config).await?;
         }
         "status" => {
             let running = process::InstanceLock::is_held(&config.root)?;

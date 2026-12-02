@@ -1,0 +1,471 @@
+use super::{
+    config::WorkerConfig,
+    journal::{AttemptIdentity, BeginOutcome, Journal, OperationState},
+    process::InstanceLock,
+    runtime::Runtime,
+    secrets,
+    telemetry::Telemetry,
+};
+use crate::cluster::protocol::{self, Frame};
+use anyhow::{Context, Result, bail, ensure};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+    time::Instant,
+};
+use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+use tokio_util::sync::CancellationToken;
+
+struct Active {
+    identity: Option<AttemptIdentity>,
+    cancel: CancellationToken,
+    cancelled_by_master: bool,
+    lease: watch::Sender<Instant>,
+    deadline: Instant,
+    task: JoinHandle<(Runtime, Result<Value>)>,
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        self.task.abort();
+    }
+}
+
+struct AbortTask<T>(JoinHandle<T>);
+impl<T> Drop for AbortTask<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub async fn run(config: WorkerConfig) -> Result<()> {
+    config.validate()?;
+    let shutdown = CancellationToken::new();
+    let signal = shutdown.clone();
+    let _signal = AbortTask(tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        signal.cancel();
+    }));
+    let url = config.control_url.clone();
+    run_inner(config, url, shutdown).await
+}
+
+/// Explicit transport for integration tests; never selected by CLI/configuration.
+pub async fn run_loopback_test(
+    config: WorkerConfig,
+    url: &str,
+    shutdown: CancellationToken,
+) -> Result<()> {
+    config.validate()?;
+    let parsed = url::Url::parse(url)?;
+    ensure!(
+        parsed.scheme() == "ws"
+            && parsed
+                .host_str()
+                .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+                .is_some_and(|host| host.is_loopback())
+            && !url.split_once("://").is_none_or(|(_, tail)| tail
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .contains('@'))
+            && parsed.query().is_none()
+            && parsed.fragment().is_none(),
+        "Test WebSocket must be explicit IP loopback without credentials/query"
+    );
+    run_inner(config, url.into(), shutdown).await
+}
+
+async fn run_inner(config: WorkerConfig, url: String, shutdown: CancellationToken) -> Result<()> {
+    let _lock = InstanceLock::acquire(&config.root)?;
+    let token = secrets::load_token(&config.root.join("config/worker.token"))?;
+    validate_token(&token)?;
+    let mut journal = Journal::open(&config.root.join("state/operations.sqlite"))?;
+    journal.interrupt_running()?;
+    journal.interrupt_attempts()?;
+    let healthy = Arc::new(AtomicBool::new(false));
+    let mut runtime = Some(Runtime::new(config.clone(), healthy.clone()).await?);
+    let (telemetry_tx, telemetry) = watch::channel(Telemetry::sample(&config.root).await);
+    let root = config.root.clone();
+    let _sampler = AbortTask(tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if telemetry_tx.send(Telemetry::sample(&root).await).is_err() {
+                break;
+            }
+        }
+    }));
+    let mut failure = 0u32;
+    while !shutdown.is_cancelled() {
+        if runtime.is_none() {
+            runtime = Some(Runtime::new(config.clone(), healthy.clone()).await?);
+        }
+        let started = Instant::now();
+        let result = session(
+            &config,
+            &url,
+            &mut runtime,
+            &mut journal,
+            &telemetry,
+            &healthy,
+            &shutdown,
+        )
+        .await;
+        if let Some(runtime) = runtime.as_mut() {
+            runtime.stop().await;
+        }
+        journal.interrupt_attempts()?;
+        if shutdown.is_cancelled() {
+            break;
+        }
+        if result.as_ref().is_err_and(|error| {
+            error
+                .downcast_ref::<CredentialPersistenceFailure>()
+                .is_some()
+        }) {
+            return result;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            failure = 0;
+        }
+        let delay = reconnect_delay(failure);
+        failure = failure.saturating_add(1);
+        tracing::warn!(
+            delay_ms = delay.as_millis(),
+            "Worker control connection closed; retrying"
+        );
+        tokio::select! { _ = shutdown.cancelled() => break, _ = tokio::time::sleep(delay) => () }
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct CredentialPersistenceFailure;
+impl std::fmt::Display for CredentialPersistenceFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Cannot persist exchanged reconnect credential")
+    }
+}
+impl std::error::Error for CredentialPersistenceFailure {}
+
+fn validate_token(token: &[u8]) -> Result<&str> {
+    ensure!(
+        !token.is_empty() && token.len() <= 8192 && !token.iter().any(u8::is_ascii_control),
+        "Invalid protected worker credential"
+    );
+    Ok(std::str::from_utf8(token)?)
+}
+
+pub fn reconnect_delay(failures: u32) -> Duration {
+    use ring::rand::SecureRandom;
+    let cap_ms = (1000u64.saturating_mul(1u64 << failures.min(6))).min(60_000);
+    let mut bytes = [0u8; 8];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .expect("OS random source unavailable");
+    Duration::from_millis(1000 + u64::from_le_bytes(bytes) % (cap_ms - 1000 + 1))
+}
+
+async fn session(
+    config: &WorkerConfig,
+    url: &str,
+    runtime: &mut Option<Runtime>,
+    journal: &mut Journal,
+    telemetry: &watch::Receiver<Telemetry>,
+    healthy: &Arc<AtomicBool>,
+    shutdown: &CancellationToken,
+) -> Result<()> {
+    let socket_config = WebSocketConfig::default()
+        .max_message_size(Some(protocol::MAX_FRAME_BYTES))
+        .max_frame_size(Some(protocol::MAX_FRAME_BYTES));
+    let (mut socket, _) = tokio::select! {
+        _ = shutdown.cancelled() => return Ok(()),
+        connected = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async_with_config(url, Some(socket_config), false)) => connected.context("Control connection timed out")?.context("Control TLS/WebSocket connection failed")?,
+    };
+    let token = secrets::load_token(&config.root.join("config/worker.token"))?;
+    let auth = protocol::envelope(
+        "AUTH",
+        "",
+        json!({"worker_id":config.worker_id,"token":validate_token(&token)?}),
+    );
+    send(&mut socket, auth).await?;
+    let welcome = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .context("AUTH timed out")?
+        .context("Control connection closed")??;
+    let Message::Text(text) = welcome else {
+        bail!("Expected AUTH_OK text frame")
+    };
+    let welcome = Frame::decode_master(&text)?;
+    ensure!(
+        welcome.kind == "AUTH_OK"
+            && welcome.data["worker_id"] == config.worker_id
+            && welcome.data["heartbeat_seconds"] == 5
+            && welcome.data["stale_seconds"] == 20,
+        "Invalid AUTH_OK"
+    );
+    if let Some(token) = welcome.data["reconnect_token"].as_str() {
+        secrets::replace_token(&config.root.join("config/worker.token"), token.as_bytes())
+            .map_err(|_| CredentialPersistenceFailure)?;
+    }
+    let session = welcome.session_id;
+    let metrics = telemetry.borrow().clone();
+    let register = json!({"models":runtime.as_ref().context("Runtime missing")?.inventory(),"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":journal.active_attempts()?,"telemetry":metrics});
+    send(
+        &mut socket,
+        protocol::envelope("REGISTER", &session, register),
+    )
+    .await?;
+    let (mut sink, mut source) = socket.split();
+    let (outgoing, mut outgoing_rx) = mpsc::channel::<Value>(32);
+    let writer_session = session.clone();
+    let writer_metrics = telemetry.clone();
+    let writer_health = healthy.clone();
+    let writer_loaded_models = runtime.as_ref().context("Runtime missing")?.loaded_models();
+    let mut writer = AbortTask(tokio::spawn(async move {
+        let mut heartbeat = tokio::time::interval_at(
+            Instant::now() + Duration::from_secs(5),
+            Duration::from_secs(5),
+        );
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            let frame = tokio::select! {
+                biased;
+                _ = heartbeat.tick() => {
+                    let metrics = writer_metrics.borrow().clone();
+                    let runtime_healthy = writer_health.load(Ordering::Acquire) && metrics.gpu_memory_available() && metrics.disk_free_bytes.is_some_and(|free| free > 0);
+                    let loaded_models = if runtime_healthy { writer_loaded_models.borrow().clone() } else { json!([]) };
+                    protocol::envelope("HEARTBEAT", &writer_session, json!({"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"runtime_healthy":runtime_healthy,"loaded_models":loaded_models,"telemetry":metrics}))
+                }
+                frame = outgoing_rx.recv() => match frame { Some(frame) => frame, None => return Ok::<_, anyhow::Error>(()) },
+            };
+            send(&mut sink, frame).await?;
+        }
+    }));
+    let (batches_tx, mut batches) = mpsc::channel::<Value>(32);
+    let mut active: Option<Active> = None;
+    let mut reconciled = false;
+    let mut master_by = Instant::now() + Duration::from_secs(20);
+    let mut monitor = tokio::time::interval(Duration::from_secs(1));
+    let result = async {
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return Ok(()),
+                _ = tokio::time::sleep_until(master_by) => bail!("Master lease channel stale"),
+                result = &mut writer.0 => { result??; bail!("Control writer stopped"); }
+                frame = source.next() => {
+                    let frame = match frame { Some(Ok(Message::Text(text))) => Frame::decode_master(&text)?, Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue, _ => bail!("Control connection closed") };
+                    ensure!(frame.session_id == session, "Stale master session");
+                    match frame.kind.as_str() {
+                        "RECONCILE" => {
+                            ensure!(frame.data["unknown_attempt_action"] == "cancel", "Unsupported reconciliation policy");
+                            let attempts = frame.data["attempts"].as_array().filter(|attempts| attempts.len() <= 128).context("Invalid reconcile attempts")?;
+                            if let Some(active) = active.as_mut() {
+                                if active.identity.as_ref().is_some_and(|identity| !attempts.iter().any(|attempt| matches_attempt(attempt, identity) && attempt["action"] == "continue")) { active.cancelled_by_master = true; active.cancel.cancel(); }
+                            }
+                            reconciled = true;
+                            master_by = Instant::now() + Duration::from_secs(20);
+                            if active.is_none() { start_warmup(runtime, &mut active)?; }
+                        }
+                        "LEASE_RENEW" if reconciled => {
+                            master_by = Instant::now() + Duration::from_secs(20);
+                            let leases = frame.data["leases"].as_array().filter(|leases| leases.len() <= 64).context("Invalid lease renewal")?;
+                            if let Some(active) = active.as_mut() {
+                                if let Some(identity) = &active.identity {
+                                    for lease in leases {
+                                        if lease["attempt_id"] == identity.attempt_id && lease["lease_id"] == identity.lease_id && Instant::now() < *active.lease.borrow() {
+                                            let expiry = timestamp_deadline(lease["expires_at"].as_str().context("Invalid lease expiry")?, 20)?;
+                                            active.lease.send_replace(expiry.min(active.deadline));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "JOB_ASSIGN" if reconciled => {
+                            let identity = AttemptIdentity { job_id:frame.field("job_id")?.into(), attempt_id:frame.field("attempt_id")?.into(), lease_id:frame.field("lease_id")?.into(), session_id:session.clone() };
+                            ensure!(frame.data["worker_id"] == config.worker_id, "Assignment worker mismatch");
+                            if !matches!(journal.begin_attempt(&identity, &frame.data)?, BeginOutcome::New) { continue; }
+                            let can_run = active.is_none() && healthy.load(Ordering::Acquire) && frame.data["request"]["workload"] == "text" && runtime.as_ref().is_some_and(|runtime| runtime.supports(frame.data["model_id"].as_str().unwrap_or(""), frame.data["model_version"].as_str().unwrap_or("")));
+                            if !can_run {
+                                emit(journal, &outgoing, &identity, "JOB_REJECT", json!({"reason":"Worker busy, workload unsupported, or exact model unavailable"}))?;
+                                journal.finish_attempt(&identity.attempt_id, OperationState::Failed, None)?;
+                                continue;
+                            }
+                            let deadline = timestamp_deadline(frame.data["deadline_at"].as_str().context("Missing deadline")?, 3600)?;
+                            let seconds = frame.data["lease_seconds"].as_u64().filter(|seconds| (1..=20).contains(seconds)).context("Invalid lease duration")?;
+                            let (lease, lease_rx) = watch::channel((Instant::now() + Duration::from_secs(seconds)).min(deadline));
+                            let cancel = CancellationToken::new();
+                            let task_cancel = cancel.clone();
+                            let mut owned = runtime.take().context("Runtime missing")?;
+                            let model = frame.field("model_id")?.to_owned();
+                            let version = frame.field("model_version")?.to_owned();
+                            let input = frame.data["request"]["input"].clone();
+                            let output = batches_tx.clone();
+                            journal.finish_attempt(&identity.attempt_id, OperationState::Running, None)?;
+                            emit(journal, &outgoing, &identity, "JOB_ACCEPT", json!({}))?;
+                            let task = tokio::spawn(async move { let result = owned.execute(&model, &version, input, task_cancel, lease_rx, deadline, output).await; (owned, result) });
+                            active = Some(Active { identity:Some(identity), cancel, cancelled_by_master:false, lease, deadline, task });
+                        }
+                        "JOB_CANCEL" if reconciled => {
+                            if let Some(active) = active.as_mut() {
+                                if active.identity.as_ref().is_some_and(|identity| matches_attempt(&frame.data, identity)) { active.cancelled_by_master = true; active.cancel.cancel(); }
+                            }
+                        }
+                        _ => bail!("Unexpected or unsigned master command"),
+                    }
+                }
+                result = finished(&mut active) => {
+                    let (mut returned, outcome) = result?;
+                    let completed = active.take().context("Missing completed attempt")?;
+                    if let Some(identity) = &completed.identity {
+                        let publish = !completed.cancel.is_cancelled() && Instant::now() < *completed.lease.borrow() && Instant::now() < completed.deadline;
+                        if !publish || outcome.is_err() { returned.stop().await; }
+                        while let Ok(batch) = batches.try_recv() { if publish { emit(journal, &outgoing, identity, "TOKEN_BATCH", batch)?; } }
+                        let (kind, state, payload) = match outcome {
+                            Ok(result) if publish => ("JOB_COMPLETE", OperationState::Succeeded, json!({"result":result})),
+                            _ => ("JOB_FAILED", OperationState::Failed, json!({"reason":"Worker execution stopped or failed its runtime/lease safety gate","cancelled":completed.cancelled_by_master})),
+                        };
+                        journal.finish_attempt(&identity.attempt_id, state, Some(&payload.to_string()))?;
+                        emit(journal, &outgoing, identity, kind, payload)?;
+                    }
+                    let recover = completed.identity.is_some() && !returned.healthy();
+                    *runtime = Some(returned);
+                    if recover { start_warmup(runtime, &mut active)?; }
+                }
+                batch = batches.recv(), if active.as_ref().is_some_and(|active| active.identity.is_some()) => {
+                    let batch = batch.context("Runtime output closed")?;
+                    if let Some(active) = &active {
+                        if !active.cancel.is_cancelled() && Instant::now() < *active.lease.borrow() && Instant::now() < active.deadline { emit(journal, &outgoing, active.identity.as_ref().unwrap(), "TOKEN_BATCH", batch)?; }
+                        else { active.cancel.cancel(); }
+                    }
+                }
+                _ = monitor.tick() => {
+                    let metrics = telemetry.borrow().clone();
+                    if !metrics.gpu_memory_available() || metrics.disk_free_bytes.is_none_or(|free| free == 0) {
+                        healthy.store(false, Ordering::Release);
+                        if let Some(active) = &active { active.cancel.cancel(); }
+                        if let Some(runtime) = runtime.as_mut() { runtime.stop().await; }
+                    } else if let Some(runtime) = runtime.as_mut() { if !runtime.healthy() { runtime.stop().await; } }
+                }
+            }
+        }
+    }.await;
+    if let Some(mut pending) = active.take() {
+        pending.cancel.cancel();
+        match tokio::time::timeout(Duration::from_secs(3), &mut pending.task).await {
+            Ok(Ok((mut returned, _))) => {
+                returned.stop().await;
+                *runtime = Some(returned);
+            }
+            _ => {
+                pending.task.abort();
+                let _ = (&mut pending.task).await;
+            }
+        }
+    }
+    result
+}
+
+fn start_warmup(runtime: &mut Option<Runtime>, active: &mut Option<Active>) -> Result<()> {
+    let owned = runtime.as_ref().context("Runtime missing")?;
+    let inventory = owned.inventory();
+    let Some(model) = inventory.as_array().and_then(|models| models.first()) else {
+        return Ok(());
+    };
+    let model_id = model["model_id"]
+        .as_str()
+        .context("Invalid model")?
+        .to_owned();
+    let version = model["version"]
+        .as_str()
+        .context("Invalid version")?
+        .to_owned();
+    let mut owned = runtime.take().context("Runtime missing")?;
+    let cancel = CancellationToken::new();
+    let task_cancel = cancel.clone();
+    let task = tokio::spawn(async move {
+        let result = tokio::select! { biased; _ = task_cancel.cancelled() => Err(anyhow::anyhow!("Warmup cancelled")), result = owned.prepare(&model_id, &version) => result.map(|_| Value::Null) };
+        if result.is_err() {
+            owned.stop().await;
+        }
+        (owned, result)
+    });
+    let (lease, _) = watch::channel(Instant::now());
+    *active = Some(Active {
+        identity: None,
+        cancel,
+        cancelled_by_master: false,
+        lease,
+        deadline: Instant::now(),
+        task,
+    });
+    Ok(())
+}
+
+async fn finished(active: &mut Option<Active>) -> Result<(Runtime, Result<Value>)> {
+    match active {
+        Some(active) => Ok((&mut active.task).await?),
+        None => std::future::pending().await,
+    }
+}
+
+fn emit(
+    journal: &Journal,
+    outgoing: &mpsc::Sender<Value>,
+    identity: &AttemptIdentity,
+    kind: &str,
+    mut data: Value,
+) -> Result<()> {
+    data["job_id"] = json!(identity.job_id);
+    data["attempt_id"] = json!(identity.attempt_id);
+    data["lease_id"] = json!(identity.lease_id);
+    data["seq"] = json!(journal.next_attempt_sequence(&identity.attempt_id)?);
+    let frame = protocol::envelope(kind, &identity.session_id, data);
+    ensure!(
+        frame.to_string().len() <= protocol::MAX_FRAME_BYTES,
+        "Outgoing frame exceeds bound"
+    );
+    outgoing
+        .try_send(frame)
+        .map_err(|_| anyhow::anyhow!("Control output backpressure; execution must stop"))
+}
+
+fn matches_attempt(data: &Value, identity: &AttemptIdentity) -> bool {
+    data["job_id"] == identity.job_id
+        && data["attempt_id"] == identity.attempt_id
+        && data["lease_id"] == identity.lease_id
+}
+
+pub fn timestamp_deadline(timestamp: &str, max_seconds: i64) -> Result<Instant> {
+    let remaining =
+        chrono::DateTime::parse_from_rfc3339(timestamp)?.signed_duration_since(chrono::Utc::now());
+    ensure!(
+        remaining > chrono::Duration::zero() && remaining <= chrono::Duration::seconds(max_seconds),
+        "Expired or excessive deadline"
+    );
+    Ok(Instant::now() + remaining.to_std()?)
+}
+
+async fn send(
+    sink: &mut (impl futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
+    frame: Value,
+) -> Result<()> {
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        sink.send(Message::Text(frame.to_string().into())),
+    )
+    .await
+    .context("Control socket write timed out")??;
+    Ok(())
+}

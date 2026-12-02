@@ -18,6 +18,19 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub fn decode_master(text: &str) -> Result<Self> {
+        ensure!(text.len() <= MAX_FRAME_BYTES, "frame too large");
+        let frame: Self = serde_json::from_str(text)?;
+        ensure!(frame.v == 1, "unsupported protocol version");
+        ensure!(!frame.session_id.is_empty() && frame.session_id.len() <= 128, "invalid session");
+        chrono::DateTime::parse_from_rfc3339(&frame.ts)?;
+        match frame.kind.as_str() {
+            "AUTH_OK" | "JOB_ASSIGN" | "JOB_CANCEL" | "LEASE_RENEW" | "MODEL_OPERATION" | "DRAIN" | "RESUME" | "RECONCILE" => (),
+            _ => bail!("unknown master frame type"),
+        }
+        Ok(frame)
+    }
+
     pub fn decode(text: &str) -> Result<Self> {
         ensure!(text.len() <= MAX_FRAME_BYTES, "frame too large");
         let frame: Self = serde_json::from_str(text)?;

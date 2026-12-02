@@ -167,9 +167,11 @@ fn worker_init_runs_once_and_never_prints_the_enrollment_token() {
     let status = Command::new(env!("CARGO_BIN_EXE_9r")).args(["worker", "status", "--config"]).arg(root.join("config/worker.json")).output().unwrap();
     assert!(status.status.success());
     assert!(String::from_utf8_lossy(&status.stdout).contains("stopped"));
+    let instance = ninerouter::worker::process::InstanceLock::acquire(&root).unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_9r")).args(["worker", "run", "--config"]).arg(root.join("config/worker.json")).output().unwrap();
     assert!(!run.status.success());
-    assert!(String::from_utf8_lossy(&run.stderr).contains("runtime is not available"));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("Another worker instance"));
+    drop(instance);
     std::fs::remove_dir_all(root).unwrap();
 }
 

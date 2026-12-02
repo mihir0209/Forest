@@ -70,11 +70,38 @@ pub fn load_token(path: &Path) -> anyhow::Result<SecretToken> {
         let metadata = std::fs::metadata(path)?;
         anyhow::ensure!(metadata.mode() & 0o077 == 0 && metadata.uid() == unsafe { libc::geteuid() }, "Token must be private to the worker user");
     }
+    anyhow::ensure!(std::fs::metadata(path)?.len() <= 16384, "Protected credential is too large");
     let protected = Zeroizing::new(std::fs::read(path)?);
     #[cfg(windows)]
     return dpapi_unprotect(&protected).map(SecretToken);
     #[cfg(not(windows))]
     Ok(SecretToken(protected))
+}
+
+pub fn replace_token(path: &Path, token: &[u8]) -> anyhow::Result<()> {
+    super::config::reject_links(path)?;
+    let parent = path.parent().context("Token path needs a parent")?;
+    let temporary = parent.join(format!(".credential-{}", crate::cluster::protocol::identifier()));
+    store_token(&temporary, token)?;
+    #[cfg(unix)]
+    let replaced = std::fs::rename(&temporary, path);
+    #[cfg(windows)]
+    let replaced = {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" { fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32; }
+        let source: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
+        let destination: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0x1 | 0x8) } != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    };
+    if let Err(error) = replaced {
+        let _ = std::fs::remove_file(temporary);
+        return Err(error.into());
+    }
+    #[cfg(unix)]
+    std::fs::File::open(parent)?.sync_all()?;
+    anyhow::ensure!(load_token(path)?.as_slice() == token, "Credential replacement verification failed");
+    Ok(())
 }
 
 #[cfg(windows)]
