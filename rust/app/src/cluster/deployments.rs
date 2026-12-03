@@ -10,6 +10,46 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use tokio_postgres::Transaction;
 
+/// Shared boundary for Task 7's trusted role/MFA authority. Never deserialize
+/// this type from API input: token/dashboard authentication carries no MFA.
+#[derive(Clone)]
+pub struct LifecycleActor {
+    principal: String,
+    mfa_verified_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl LifecycleActor {
+    pub fn authenticated_admin(principal: &str) -> Result<Self> {
+        ensure!(
+            principal.starts_with("admin:") && principal.len() <= 256,
+            "Admin required"
+        );
+        Ok(Self {
+            principal: principal.into(),
+            mfa_verified_at: None,
+        })
+    }
+
+    pub fn require_fresh_mfa(&self) -> Result<()> {
+        let verified = self
+            .mfa_verified_at
+            .context("Fresh actor-bound admin MFA assurance required")?;
+        let age = chrono::Utc::now().signed_duration_since(verified);
+        ensure!(
+            age >= chrono::Duration::zero() && age <= chrono::Duration::minutes(5),
+            "Fresh actor-bound admin MFA assurance required"
+        );
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn assured_fixture(principal: &str) -> Self {
+        Self {
+            principal: principal.into(),
+            mfa_verified_at: Some(chrono::Utc::now()),
+        }
+    }
+}
 fn batch_default() -> i32 {
     2
 }
@@ -396,10 +436,11 @@ impl Cluster {
 
     pub async fn confirm_deployment(
         &self,
-        actor: &str,
+        actor: &LifecycleActor,
         request: &DeploymentRequest,
     ) -> Result<String> {
-        ensure!(actor.starts_with("admin:"), "Admin required");
+        actor.require_fresh_mfa()?;
+        let actor = actor.principal.as_str();
         request.validate()?;
         let token = protocol::identifier();
         let mut connection = self.pool()?.acquire().await?;
@@ -418,10 +459,11 @@ impl Cluster {
 
     pub async fn create_deployment(
         &self,
-        actor: &str,
+        actor: &LifecycleActor,
         request: DeploymentRequest,
     ) -> Result<Value> {
-        ensure!(actor.starts_with("admin:"), "Admin required");
+        if request.action.destructive() { actor.require_fresh_mfa()?; }
+        let actor = actor.principal.as_str();
         request.validate()?;
         let signer = self.signer()?;
         let mut connection = self.pool()?.acquire().await?;
@@ -581,12 +623,14 @@ impl Cluster {
 
     pub async fn confirm_deployment_control(
         &self,
-        actor: &str,
+        actor: &LifecycleActor,
         id: &str,
         action: &str,
     ) -> Result<String> {
+        actor.require_fresh_mfa()?;
+        let actor = actor.principal.as_str();
         ensure!(
-            actor.starts_with("admin:") && matches!(action, "cancel" | "resume"),
+            matches!(action, "cancel" | "resume"),
             "Admin and valid control required"
         );
         let token = protocol::identifier();
@@ -607,12 +651,13 @@ impl Cluster {
 
     pub async fn control_deployment(
         &self,
-        actor: &str,
+        actor: &LifecycleActor,
         id: &str,
         action: &str,
         confirmation: &str,
     ) -> Result<Value> {
-        ensure!(actor.starts_with("admin:"), "Admin required");
+        actor.require_fresh_mfa()?;
+        let actor = actor.principal.as_str();
         ensure!(
             matches!(action, "cancel" | "resume"),
             "Invalid deployment control"
@@ -668,5 +713,204 @@ impl Cluster {
             self.fence_transport(&worker);
         }
         self.deployment(id).await
+    }
+}
+
+#[cfg(test)]
+mod assurance_tests {
+    use super::*;
+
+    #[test]
+    fn fresh_assurance_is_private_actor_bound_and_expires() {
+        for principal in ["admin:token", "admin:dashboard"] {
+            assert!(
+                LifecycleActor::authenticated_admin(principal)
+                    .unwrap()
+                    .require_fresh_mfa()
+                    .is_err()
+            );
+        }
+        let mut actor = LifecycleActor::assured_fixture("admin:alice");
+        actor.require_fresh_mfa().unwrap();
+        actor.mfa_verified_at = Some(chrono::Utc::now() - chrono::Duration::minutes(6));
+        assert!(actor.require_fresh_mfa().is_err());
+        actor.mfa_verified_at = Some(chrono::Utc::now() + chrono::Duration::minutes(1));
+        assert!(actor.require_fresh_mfa().is_err());
+    }
+
+    #[tokio::test]
+    async fn assured_confirmation_binds_actor_request_and_one_use_without_production_bypass() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let root =
+            std::env::temp_dir().join(format!("forest-assurance-{}", protocol::identifier()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config = crate::db_pg::PgConfig::new(&url, root.to_str(), false, Some(4)).unwrap();
+        let backend = crate::db_pg::PgBackend::connect(config.clone()).unwrap();
+        use base64::Engine;
+        let key = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .unwrap();
+        let private = base64::engine::general_purpose::STANDARD.encode(key.as_ref());
+        let cluster = Cluster::with_signing(
+            backend.cluster_pool(),
+            signing::SigningService::new(Some(&private), None, vec![]).unwrap(),
+        );
+        cluster.recover().await.unwrap();
+        cluster.enroll("PC01", "admin:fixture").await.unwrap();
+        let alice = LifecycleActor::assured_fixture("admin:alice");
+        let bob = LifecycleActor::assured_fixture("admin:bob");
+        let plain = LifecycleActor::authenticated_admin("admin:alice").unwrap();
+        let mut request: DeploymentRequest =
+            serde_json::from_value(json!({"action":"RESTART_AGENT","workers":["PC01"]})).unwrap();
+        assert!(cluster.confirm_deployment(&plain, &request).await.is_err());
+        request.confirmation = Some(cluster.confirm_deployment(&alice, &request).await.unwrap());
+        assert!(
+            cluster
+                .create_deployment(&plain, request.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            cluster
+                .create_deployment(&bob, request.clone())
+                .await
+                .is_err()
+        );
+        let mut changed = request.clone();
+        changed.action = Action::Drain;
+        assert!(cluster.create_deployment(&alice, changed).await.is_err());
+        let deployment = cluster
+            .create_deployment(&alice, request.clone())
+            .await
+            .unwrap();
+        assert!(cluster.create_deployment(&alice, request).await.is_err());
+        let id = deployment["id"].as_str().unwrap();
+        for action in ["cancel", "resume"] {
+            assert!(
+                cluster
+                    .confirm_deployment_control(&plain, id, action)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                cluster
+                    .control_deployment(&plain, id, action, "nonce")
+                    .await
+                    .is_err()
+            );
+        }
+        let confirmation = cluster
+            .confirm_deployment_control(&alice, id, "cancel")
+            .await
+            .unwrap();
+        assert!(
+            cluster
+                .control_deployment(&bob, id, "cancel", &confirmation)
+                .await
+                .is_err()
+        );
+        assert!(
+            cluster
+                .control_deployment(&alice, id, "resume", &confirmation)
+                .await
+                .is_err()
+        );
+        cluster
+            .control_deployment(&alice, id, "cancel", &confirmation)
+            .await
+            .unwrap();
+        assert!(
+            cluster
+                .control_deployment(&alice, id, "cancel", &confirmation)
+                .await
+                .is_err()
+        );
+        // Real master fencing at the restart handshake/redispatch boundary.
+        let enrollment = cluster.enroll("PC02", "admin:fixture").await.unwrap();
+        let old = cluster.connect_worker("PC02", &enrollment).await.unwrap();
+        let inventory = json!({"models":[],"vram_total_mb":0,"vram_free_mb":0,"disk_free_bytes":1000000,"capacity":1,"runtime_healthy":false});
+        cluster
+            .register("PC02", &old.session_id, &inventory)
+            .await
+            .unwrap();
+        let mut restart: DeploymentRequest =
+            serde_json::from_value(json!({"action":"RESTART_AGENT","workers":["PC02"]})).unwrap();
+        restart.confirmation = Some(cluster.confirm_deployment(&alice, &restart).await.unwrap());
+        let deployment = cluster.create_deployment(&alice, restart).await.unwrap();
+        let dispatch = cluster.reconcile_deployments().await.unwrap().remove(0);
+        let event = |session: &str, seq: i64, kind: &str| {
+            Frame::decode(&protocol::envelope(kind,session,json!({"operation_id":dispatch["operation_id"],"seq":seq,"stage":if kind=="OP_RESULT" {"complete"} else {"accepted"},"success":true})).to_string()).unwrap()
+        };
+        cluster
+            .apply_operation_frame("PC02", &event(&old.session_id, 1, "OP_PROGRESS"))
+            .await
+            .unwrap();
+        let fresh = cluster
+            .connect_worker("PC02", old.reconnect_token.as_deref().unwrap())
+            .await
+            .unwrap();
+        cluster
+            .register("PC02", &fresh.session_id, &inventory)
+            .await
+            .unwrap();
+        assert!(
+            cluster
+                .apply_operation_frame("PC02", &event(&old.session_id, 2, "OP_RESULT"))
+                .await
+                .is_err()
+        );
+        assert!(
+            cluster
+                .apply_operation_frame("PC02", &event(&fresh.session_id, 2, "OP_RESULT"))
+                .await
+                .is_err(),
+            "REGISTER alone cannot complete old fenced operation"
+        );
+        let resent = cluster.reconcile_deployments().await.unwrap().remove(0);
+        assert_eq!(resent["operation_id"], dispatch["operation_id"]);
+        assert_eq!(resent["session_id"], fresh.session_id);
+        assert!(
+            !cluster
+                .apply_operation_frame("PC02", &event(&fresh.session_id, 1, "OP_PROGRESS"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            cluster
+                .apply_operation_frame("PC02", &event(&fresh.session_id, 3, "OP_RESULT"))
+                .await
+                .is_err(),
+            "sequence gap must fail"
+        );
+        assert!(
+            cluster
+                .apply_operation_frame("PC02", &event(&fresh.session_id, 2, "OP_RESULT"))
+                .await
+                .unwrap()
+        );
+        cluster.reconcile_deployments().await.unwrap();
+        assert_eq!(
+            cluster
+                .deployment(deployment["id"].as_str().unwrap())
+                .await
+                .unwrap()["status"],
+            "SUCCEEDED"
+        );
+        drop(cluster);
+        backend
+            .cluster_pool()
+            .acquire()
+            .await
+            .unwrap()
+            .client()
+            .batch_execute(&format!(
+                "DROP SCHEMA \"{}\" CASCADE",
+                config.schema.unwrap()
+            ))
+            .await
+            .unwrap();
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

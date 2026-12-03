@@ -372,6 +372,7 @@ async fn completed_attempt_stays_cancellable_until_terminal_write_and_cleanup_ac
             &metrics,
             &healthy,
             &stop,
+            None,
         )
         .await;
         if let Some(runtime) = runtime.as_mut() {

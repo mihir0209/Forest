@@ -60,7 +60,6 @@ struct OperationTask {
     task: Option<JoinHandle<(Runtime,Result<Value>)>>,
     cancel: CancellationToken,
     terminal: Option<Value>,
-    restart: bool,
 }
 
 impl Drop for OperationTask {
@@ -110,21 +109,85 @@ pub async fn run_loopback_test(
     run_restarting(config,url.into(),shutdown,false).await
 }
 
-async fn run_restarting(mut config:WorkerConfig,mut url:String,shutdown:CancellationToken,reload:bool)->Result<()> {
+async fn run_restarting(
+    mut config: WorkerConfig,
+    mut url: String,
+    shutdown: CancellationToken,
+    reload: bool,
+) -> Result<()> {
     loop {
-        let result=run_inner(config.clone(),url.clone(),shutdown.clone()).await;
-        if result.as_ref().is_err_and(|error|error.downcast_ref::<RestartAgent>().is_some()) && !shutdown.is_cancelled() {
-            let path=config.root.join("config/worker.json");
-            if reload || path.exists() {config=WorkerConfig::load(&path)?;}
-            if reload {url=config.control_url.clone();}
+        let lock = InstanceLock::acquire(&config.root)?;
+        let journal_path = config.root.join("state/operations.sqlite");
+        let replacement = Journal::open(&journal_path)?.pending_restart()?;
+        if let Some(id) = &replacement {
+            let loaded = (|| -> Result<WorkerConfig> {
+                let fresh = WorkerConfig::load(&config.root.join("config/worker.json"))?;
+                ensure!(
+                    fresh.root == config.root && fresh.worker_id == config.worker_id,
+                    "Restart cannot change durable worker identity/root"
+                );
+                validate_token(&secrets::load_token(
+                    &fresh.root.join("config/worker.token"),
+                )?)?;
+                Ok(fresh)
+            })();
+            match loaded {
+                Ok(fresh) => {
+                    config = fresh;
+                    if reload {
+                        url = config.control_url.clone();
+                    }
+                }
+                Err(error) => {
+                    restart_failed(&journal_path, id)?;
+                    return Err(error.context("Worker subsystem reload failed"));
+                }
+            }
+        }
+        let result = run_inner(
+            config.clone(),
+            url.clone(),
+            shutdown.clone(),
+            replacement.as_deref(),
+            lock,
+        )
+        .await;
+        if result
+            .as_ref()
+            .is_err_and(|error| error.downcast_ref::<RestartAgent>().is_some())
+            && !shutdown.is_cancelled()
+        {
             continue;
+        }
+        if result.is_err() {
+            if let Some(id) = replacement {
+                restart_failed(&journal_path, &id)?;
+            }
         }
         return result;
     }
 }
 
-async fn run_inner(config: WorkerConfig, url: String, shutdown: CancellationToken) -> Result<()> {
-    let _lock = InstanceLock::acquire(&config.root)?;
+fn restart_failed(path: &std::path::Path, id: &str) -> Result<()> {
+    let mut journal = Journal::open(path)?;
+    if journal.pending_restart()?.as_deref() == Some(id) {
+        journal.operation_event(
+            id,
+            "OP_RESULT",
+            json!({"stage":"failed","success":false,"error_code":"restart_reload_failed"}),
+            Some(OperationState::Failed),
+        )?;
+    }
+    Ok(())
+}
+
+async fn run_inner(
+    config: WorkerConfig,
+    url: String,
+    shutdown: CancellationToken,
+    replacement: Option<&str>,
+    _lock: InstanceLock,
+) -> Result<()> {
     let token = secrets::load_token(&config.root.join("config/worker.token"))?;
     validate_token(&token)?;
     let mut journal = Journal::open(&config.root.join("state/operations.sqlite"))?;
@@ -134,7 +197,7 @@ async fn run_inner(config: WorkerConfig, url: String, shutdown: CancellationToke
     let mut runtime = Some(Runtime::new(config.clone(), healthy.clone()).await?);
     let (telemetry_tx, telemetry) = watch::channel(Telemetry::sample(&config.root).await);
     let root = config.root.clone();
-    let _sampler = AbortTask(tokio::spawn(async move {
+    let mut sampler = AbortTask(tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             if telemetry_tx.send(Telemetry::sample(&root).await).is_err() {
@@ -142,52 +205,64 @@ async fn run_inner(config: WorkerConfig, url: String, shutdown: CancellationToke
             }
         }
     }));
-    let mut failure = 0u32;
-    while !shutdown.is_cancelled() {
-        if runtime.is_none() {
-            runtime = Some(Runtime::new(config.clone(), healthy.clone()).await?);
+    let result = async {
+        let mut failure = 0u32;
+        while !shutdown.is_cancelled() {
+            if runtime.is_none() {
+                runtime = Some(Runtime::new(config.clone(), healthy.clone()).await?);
+            }
+            let started = Instant::now();
+            let result = session(
+                &config,
+                &url,
+                &mut runtime,
+                &mut journal,
+                &telemetry,
+                &healthy,
+                &shutdown,
+                replacement,
+            )
+            .await;
+            if let Some(runtime) = runtime.as_mut() {
+                runtime.stop().await;
+            }
+            journal.interrupt_attempts()?;
+            journal.interrupt_running()?;
+            if shutdown.is_cancelled() {
+                break;
+            }
+            if journal.pending_restart()?.as_deref().is_some_and(|id| Some(id) != replacement) {
+                return Err(RestartAgent.into());
+            }
+            if result.as_ref().is_err_and(|error|error.downcast_ref::<RestartAgent>().is_some()) {
+                return result;
+            }
+            if result.as_ref().is_err_and(|error| {
+                error
+                    .downcast_ref::<CredentialPersistenceFailure>()
+                    .is_some()
+            }) {
+                return result;
+            }
+            if started.elapsed() > Duration::from_secs(60) {
+                failure = 0;
+            }
+            let delay = reconnect_delay(failure);
+            failure = failure.saturating_add(1);
+            tracing::warn!(
+                delay_ms = delay.as_millis(),
+                "Worker control connection closed; retrying"
+            );
+            tokio::select! { _ = shutdown.cancelled() => break, _ = tokio::time::sleep(delay) => () }
         }
-        let started = Instant::now();
-        let result = session(
-            &config,
-            &url,
-            &mut runtime,
-            &mut journal,
-            &telemetry,
-            &healthy,
-            &shutdown,
-        )
-        .await;
-        if let Some(runtime) = runtime.as_mut() {
-            runtime.stop().await;
-        }
-        journal.interrupt_attempts()?;
-        journal.interrupt_running()?;
-        if shutdown.is_cancelled() {
-            break;
-        }
-        if result.as_ref().is_err_and(|error|error.downcast_ref::<RestartAgent>().is_some()) {
-            return result;
-        }
-        if result.as_ref().is_err_and(|error| {
-            error
-                .downcast_ref::<CredentialPersistenceFailure>()
-                .is_some()
-        }) {
-            return result;
-        }
-        if started.elapsed() > Duration::from_secs(60) {
-            failure = 0;
-        }
-        let delay = reconnect_delay(failure);
-        failure = failure.saturating_add(1);
-        tracing::warn!(
-            delay_ms = delay.as_millis(),
-            "Worker control connection closed; retrying"
-        );
-        tokio::select! { _ = shutdown.cancelled() => break, _ = tokio::time::sleep(delay) => () }
+        Ok(())
+    }.await;
+    sampler.0.abort();
+    let _ = (&mut sampler.0).await;
+    if let Some(runtime) = runtime.as_mut() {
+        runtime.stop().await;
     }
-    Ok(())
+    result
 }
 
 #[derive(Debug)]
@@ -225,6 +300,7 @@ async fn session(
     telemetry: &watch::Receiver<Telemetry>,
     healthy: &Arc<AtomicBool>,
     shutdown: &CancellationToken,
+    replacement: Option<&str>,
 ) -> Result<()> {
     let socket_config = WebSocketConfig::default()
         .max_message_size(Some(protocol::MAX_FRAME_BYTES))
@@ -269,7 +345,7 @@ async fn session(
     .await?;
     let (sink, source) = socket.split();
     registered_session(
-        config, session, sink, source, runtime, journal, telemetry, healthy, shutdown,
+        config, session, sink, source, runtime, journal, telemetry, healthy, shutdown, replacement,
     )
     .await
 }
@@ -288,6 +364,7 @@ async fn registered_session(
     telemetry: &watch::Receiver<Telemetry>,
     healthy: &Arc<AtomicBool>,
     shutdown: &CancellationToken,
+    replacement: Option<&str>,
 ) -> Result<()> {
     let (outgoing, outgoing_rx) = mpsc::channel::<writer::Outbound>(32);
     let (terminal_sent, mut terminals) = mpsc::channel(32);
@@ -344,8 +421,7 @@ async fn registered_session(
                     let attempt = terminal.context("Control writer receipt channel closed")?;
                     if let Some(id)=attempt.strip_prefix("operation:") {
                         if operation.as_ref().is_some_and(|operation|operation.signed.operation.operation_id==id && operation.task.is_none()) {
-                            let restart=operation.take().is_some_and(|operation|operation.restart);
-                            if restart {return Err(RestartAgent.into());}
+                            operation.take();
                             if active.is_none() && runtime.as_mut().is_some_and(|runtime|!runtime.healthy()) {start_warmup(runtime,&mut active)?;}
                         }
                         continue;
@@ -419,10 +495,18 @@ async fn registered_session(
                             let outcome=super::operations::accept(config,journal,&signed)?;
                             let id=&signed.operation.operation_id;
                             if operation.is_some() {continue;}
+                            if replacement == Some(id.as_str()) && journal.pending_restart()?.as_deref() == Some(id.as_str()) {
+                                ensure!(signed.operation.action == crate::cluster::signing::Action::RestartAgent, "Restart intent action mismatch");
+                                // Redispatch after REGISTER/RECONCILE proves the master has
+                                // fenced this operation to this replacement session.
+                                journal.operation_event(id,"OP_RESULT",json!({"stage":"complete","success":true,"result":{"restart_agent":true,"restart_mode":"worker_subsystem","os_process_restarted":false}}),Some(OperationState::Succeeded))?;
+                                for event in journal.operation_events(id,0)? {emit_operation(&outgoing,&session,event).await?;}
+                                continue;
+                            }
                             for event in journal.operation_events(id,0)? {emit_operation(&outgoing,&session,event).await?;}
                             if matches!(outcome,BeginOutcome::Existing(OperationState::Succeeded|OperationState::Failed)) {continue;}
                             if let Some(active)=active.as_ref().filter(|active|active.identity.is_none()) {active.cancel.cancel();}
-                            operation=Some(OperationTask {signed,task:None,cancel:CancellationToken::new(),terminal:None,restart:false});
+                            operation=Some(OperationTask {signed,task:None,cancel:CancellationToken::new(),terminal:None});
                         }
                         _ => bail!("Unexpected or unsigned master command"),
                     }
@@ -437,8 +521,8 @@ async fn registered_session(
                     let (returned,result)=completed?;
                     let pending=operation.as_mut().context("Missing operation result")?;
                     pending.task.take();
-                    pending.restart=result.as_ref().is_ok_and(|result|result["restart_agent"]==true);
                     *runtime=Some(returned);
+                    if result.as_ref().is_ok_and(|result|result["restart_agent"]==true) {return Err(RestartAgent.into());}
                     while let Ok(event)=operation_events.try_recv() {
                         if event["event_type"]=="OP_RESULT" {pending.terminal=Some(event);} else {emit_operation(&outgoing,&session,event).await?;}
                     }
@@ -510,6 +594,11 @@ async fn registered_session(
                 }
             }
         }
+    }
+    // Join the old socket writer before releasing the subsystem instance lock.
+    if !writer.0.is_finished() {
+        writer.0.abort();
+        let _ = (&mut writer.0).await;
     }
     result
 }

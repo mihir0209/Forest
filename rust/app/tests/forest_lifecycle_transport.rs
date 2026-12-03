@@ -204,7 +204,50 @@ async fn native_signed_transport_replays_durably_and_restart_reloads_config_cred
         json!({"signed":restart}),
     )
     .await;
-    let restarted = result(&mut socket, &session, &restart).await;
+    // The old session may close before even its accepted progress is written.
+    // It must never carry a success terminal for this restart intent.
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while let Some(frame) = socket.next().await {
+            let Ok(tokio_tungstenite::tungstenite::Message::Text(text)) = frame else {
+                break;
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            assert_ne!(frame["type"], "OP_RESULT");
+        }
+    })
+    .await
+    .unwrap();
+    let (mut new_socket, new_session) = handshake(&listener, "new-test-token").await;
+    assert_ne!(session, new_session);
+    assert!(InstanceLock::acquire(&root).is_err());
+    let journal = Journal::open(&root.join("state/operations.sqlite")).unwrap();
+    assert_eq!(
+        journal.pending_restart().unwrap().as_deref(),
+        Some(restart.operation.operation_id.as_str())
+    );
+    assert!(
+        journal
+            .operation_events(&restart.operation.operation_id, 0)
+            .unwrap()
+            .iter()
+            .all(|event| event["event_type"] != "OP_RESULT")
+    );
+    // Only replacement-session redispatch completes after reconciliation.
+    send(
+        &mut new_socket,
+        "MODEL_OPERATION",
+        &new_session,
+        json!({"signed":restart}),
+    )
+    .await;
+    let restarted = result(&mut new_socket, &new_session, &restart).await;
+    assert_eq!(
+        restarted
+            .iter()
+            .map(|event| event["seq"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
     assert_eq!(
         restarted.last().unwrap()["result"]["restart_mode"],
         "worker_subsystem"
@@ -213,9 +256,14 @@ async fn native_signed_transport_replays_durably_and_restart_reloads_config_cred
         restarted.last().unwrap()["result"]["os_process_restarted"],
         false
     );
-    let (mut new_socket, new_session) = handshake(&listener, "new-test-token").await;
-    assert_ne!(session, new_session);
-    assert!(InstanceLock::acquire(&root).is_err());
+    assert!(journal.pending_restart().unwrap().is_none());
+    // Lose the terminal receipt/connection. The durable success must replay,
+    // without another config reload; invalid disk config is not consumed again.
+    std::fs::write(root.join("config/worker.json"), b"invalid replacement JSON").unwrap();
+    drop(new_socket);
+    let (mut new_socket, third_session) = handshake(&listener, "new-test-token").await;
+    assert_ne!(third_session, new_session);
+    let new_session = third_session;
     send(
         &mut new_socket,
         "MODEL_OPERATION",
@@ -223,13 +271,9 @@ async fn native_signed_transport_replays_durably_and_restart_reloads_config_cred
         json!({"signed":restart}),
     )
     .await;
-    assert_eq!(
-        result(&mut new_socket, &new_session, &restart)
-            .await
-            .last()
-            .unwrap()["seq"],
-        2
-    );
+    let replay = result(&mut new_socket, &new_session, &restart).await;
+    assert_eq!(replay.len(), 2);
+    assert_eq!(replay.last().unwrap()["seq"], 2);
     let status = signed(&service, Action::GetStatus);
     send(
         &mut new_socket,
@@ -266,4 +310,189 @@ async fn native_signed_transport_replays_durably_and_restart_reloads_config_cred
         .unwrap();
     assert!(InstanceLock::acquire(&root).is_ok());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn interrupted_restart_intent_resumes_without_old_terminal_receipt_and_bad_reload_fails_honestly()
+ {
+    for invalid in [false, true] {
+        let root =
+            std::env::temp_dir().join(format!("forest-restart-loss-{}", protocol::identifier()));
+        let config =
+            WorkerConfig::new("PC01", "wss://master.test/ws/v1/workers", root.clone()).unwrap();
+        config.create_layout().unwrap();
+        let document = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
+        std::fs::write(
+            root.join("config/deployment-public.pem"),
+            STANDARD.encode(key.public_key().as_ref()),
+        )
+        .unwrap();
+        secrets::store_token(&root.join("config/worker.token"), b"restart-loss-token").unwrap();
+        let service =
+            SigningService::new(Some(&STANDARD.encode(document.as_ref())), None, vec![]).unwrap();
+        let restart = signed(&service, Action::RestartAgent);
+        // Reproduce a killed subsystem after intent commit, with no terminal
+        // outbox write/receipt. Restarting the host must discover this intent.
+        let mut journal = Journal::open(&root.join("state/operations.sqlite")).unwrap();
+        journal
+            .begin(
+                &restart.operation.operation_id,
+                &restart.operation.nonce,
+                &ninerouter::cluster::signing::sha256(
+                    &ninerouter::cluster::signing::canonical(&restart.operation).unwrap(),
+                ),
+            )
+            .unwrap();
+        journal
+            .transition(
+                &restart.operation.operation_id,
+                ninerouter::worker::journal::OperationState::Running,
+                None,
+            )
+            .unwrap();
+        journal
+            .operation_event(
+                &restart.operation.operation_id,
+                "OP_PROGRESS",
+                json!({"stage":"accepted","bytes_downloaded":0}),
+                None,
+            )
+            .unwrap();
+        journal
+            .request_restart(&restart.operation.operation_id)
+            .unwrap();
+        let mut replacement = config.clone();
+        replacement.runtime_templates.max_context = 16384;
+        std::fs::write(
+            root.join("config/worker.json"),
+            if invalid {
+                b"malformed config".to_vec()
+            } else {
+                serde_json::to_vec(&replacement).unwrap()
+            },
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws/v1/workers", listener.local_addr().unwrap());
+        let shutdown = CancellationToken::new();
+        let worker_shutdown = shutdown.clone();
+        let worker_config = config.clone();
+        let worker_url = url.clone();
+        let worker = tokio::spawn(async move {
+            run_loopback_test(worker_config, &worker_url, worker_shutdown).await
+        });
+        if invalid {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(3), worker)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_err()
+            );
+            let record = journal
+                .get(&restart.operation.operation_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                record.state,
+                ninerouter::worker::journal::OperationState::Failed
+            );
+            let events = journal
+                .operation_events(&restart.operation.operation_id, 0)
+                .unwrap();
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[1]["success"], false);
+            assert_eq!(events[1]["error_code"], "restart_reload_failed");
+            assert!(journal.pending_restart().unwrap().is_none());
+            assert!(InstanceLock::acquire(&root).is_ok());
+            // Once the operator repairs configuration, the next connection
+            // reports the durable failure instead of claiming a later success.
+            std::fs::write(
+                root.join("config/worker.json"),
+                serde_json::to_vec(&replacement).unwrap(),
+            )
+            .unwrap();
+            let worker_shutdown = shutdown.clone();
+            let recovery =
+                tokio::spawn(
+                    async move { run_loopback_test(replacement, &url, worker_shutdown).await },
+                );
+            let (mut socket, session) = handshake(&listener, "restart-loss-token").await;
+            send(
+                &mut socket,
+                "MODEL_OPERATION",
+                &session,
+                json!({"signed":restart}),
+            )
+            .await;
+            let replay = result(&mut socket, &session, &restart).await;
+            assert_eq!(replay.len(), 2);
+            assert_eq!(replay[1]["success"], false);
+            assert_eq!(replay[1]["error_code"], "restart_reload_failed");
+            shutdown.cancel();
+            let _ = socket.close(None).await;
+            tokio::time::timeout(Duration::from_secs(4), recovery)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        } else {
+            let (mut socket, session) = handshake(&listener, "restart-loss-token").await;
+            assert_eq!(
+                journal
+                    .get(&restart.operation.operation_id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                ninerouter::worker::journal::OperationState::Interrupted
+            );
+            // Even after fresh handshake/reconcile, success awaits current
+            // session redispatch so master operation fencing remains intact.
+            assert_eq!(
+                journal
+                    .operation_events(&restart.operation.operation_id, 0)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            send(
+                &mut socket,
+                "MODEL_OPERATION",
+                &session,
+                json!({"signed":restart}),
+            )
+            .await;
+            let events = result(&mut socket, &session, &restart).await;
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|event| event["seq"].as_i64().unwrap())
+                    .collect::<Vec<_>>(),
+                vec![1, 2]
+            );
+            assert_eq!(events[1]["success"], true);
+            let status = signed(&service, Action::GetStatus);
+            send(
+                &mut socket,
+                "MODEL_OPERATION",
+                &session,
+                json!({"signed":status}),
+            )
+            .await;
+            assert_eq!(
+                result(&mut socket, &session, &status).await.last().unwrap()["result"]["runtime_context_limit"],
+                16384
+            );
+            shutdown.cancel();
+            let _ = socket.close(None).await;
+            tokio::time::timeout(Duration::from_secs(4), worker)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        }
+        drop(journal);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

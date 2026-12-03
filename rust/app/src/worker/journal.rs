@@ -69,6 +69,8 @@ impl Journal {
                 session_id TEXT NOT NULL, assignment_sha256 TEXT NOT NULL,
                 state TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0,
                 result TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS restart_intents (
+                operation_id TEXT PRIMARY KEY REFERENCES operations(operation_id));
             CREATE TABLE IF NOT EXISTS operation_outbox (
                 operation_id TEXT NOT NULL REFERENCES operations(operation_id), seq INTEGER NOT NULL,
                 kind TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(operation_id,seq));")?;
@@ -124,9 +126,19 @@ impl Journal {
         transaction.execute("INSERT INTO operation_outbox(operation_id,seq,kind,payload) VALUES(?1,?2,?3,?4)", params![operation,sequence,kind,payload])?;
         if let Some(state) = terminal {
             transaction.execute("UPDATE operations SET state=?2,result=?3,updated_at=CURRENT_TIMESTAMP WHERE operation_id=?1", params![operation,state.name(),payload])?;
+            transaction.execute("DELETE FROM restart_intents WHERE operation_id=?1", [operation])?;
         }
         transaction.commit()?;
         Ok(data)
+    }
+
+    pub fn request_restart(&self, operation: &str) -> anyhow::Result<()> {
+        self.connection.execute("INSERT INTO restart_intents(operation_id) VALUES(?1) ON CONFLICT DO NOTHING", [operation])?;
+        Ok(())
+    }
+
+    pub fn pending_restart(&self) -> anyhow::Result<Option<String>> {
+        Ok(self.connection.query_row("SELECT operation_id FROM restart_intents LIMIT 1", [], |row| row.get(0)).optional()?)
     }
 
     pub fn operation_events(&self, operation: &str, after: i64) -> anyhow::Result<Vec<serde_json::Value>> {

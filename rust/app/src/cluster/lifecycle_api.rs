@@ -1,7 +1,7 @@
 use super::{
     Cluster,
     api::{admin, error, failure},
-    deployments::DeploymentRequest,
+    deployments::{DeploymentRequest, LifecycleActor},
     signing::SignedManifest,
 };
 use crate::routes::AppState;
@@ -100,9 +100,18 @@ async fn deploy(
     Json(request): Json<DeploymentRequest>,
 ) -> Response {
     let actor = match admin(&state, &headers) {
-        Ok(actor) => actor,
+        Ok(actor) => match LifecycleActor::authenticated_admin(&actor) {
+            Ok(actor) => actor,
+            Err(_) => return failure(StatusCode::FORBIDDEN, "authenticated admin required"),
+        },
         Err(response) => return response,
     };
+    if request.action.destructive() && actor.require_fresh_mfa().is_err() {
+        return failure(
+            StatusCode::FORBIDDEN,
+            "fresh actor-bound admin MFA assurance unavailable until role/MFA authority is configured",
+        );
+    }
     response(cluster.create_deployment(&actor, request).await)
 }
 
@@ -113,9 +122,18 @@ async fn confirm(
     Json(request): Json<DeploymentRequest>,
 ) -> Response {
     let actor = match admin(&state, &headers) {
-        Ok(actor) => actor,
+        Ok(actor) => match LifecycleActor::authenticated_admin(&actor) {
+            Ok(actor) => actor,
+            Err(_) => return failure(StatusCode::FORBIDDEN, "authenticated admin required"),
+        },
         Err(response) => return response,
     };
+    if actor.require_fresh_mfa().is_err() {
+        return failure(
+            StatusCode::FORBIDDEN,
+            "fresh actor-bound admin MFA assurance unavailable until role/MFA authority is configured",
+        );
+    }
     response(
         cluster
             .confirm_deployment(&actor, &request)
@@ -132,7 +150,10 @@ async fn single(
     Json(mut request): Json<DeploymentRequest>,
 ) -> Response {
     let actor = match admin(&state, &headers) {
-        Ok(actor) => actor,
+        Ok(actor) => match LifecycleActor::authenticated_admin(&actor) {
+            Ok(actor) => actor,
+            Err(_) => return failure(StatusCode::FORBIDDEN, "authenticated admin required"),
+        },
         Err(response) => return response,
     };
     if request.all
@@ -142,6 +163,12 @@ async fn single(
         return failure(StatusCode::BAD_REQUEST, "single worker target mismatch");
     }
     request.workers = vec![id];
+    if request.action.destructive() && actor.require_fresh_mfa().is_err() {
+        return failure(
+            StatusCode::FORBIDDEN,
+            "fresh actor-bound admin MFA assurance unavailable until role/MFA authority is configured",
+        );
+    }
     response(cluster.create_deployment(&actor, request).await)
 }
 
@@ -153,9 +180,18 @@ async fn control(
     Json(body): Json<Value>,
 ) -> Response {
     let actor = match admin(&state, &headers) {
-        Ok(actor) => actor,
+        Ok(actor) => match LifecycleActor::authenticated_admin(&actor) {
+            Ok(actor) => actor,
+            Err(_) => return failure(StatusCode::FORBIDDEN, "authenticated admin required"),
+        },
         Err(response) => return response,
     };
+    if actor.require_fresh_mfa().is_err() {
+        return failure(
+            StatusCode::FORBIDDEN,
+            "fresh actor-bound admin MFA assurance unavailable until role/MFA authority is configured",
+        );
+    }
     response(
         cluster
             .control_deployment(
@@ -175,9 +211,18 @@ async fn confirm_control(
     Path((id, action)): Path<(String, String)>,
 ) -> Response {
     let actor = match admin(&state, &headers) {
-        Ok(actor) => actor,
+        Ok(actor) => match LifecycleActor::authenticated_admin(&actor) {
+            Ok(actor) => actor,
+            Err(_) => return failure(StatusCode::FORBIDDEN, "authenticated admin required"),
+        },
         Err(response) => return response,
     };
+    if actor.require_fresh_mfa().is_err() {
+        return failure(
+            StatusCode::FORBIDDEN,
+            "fresh actor-bound admin MFA assurance unavailable until role/MFA authority is configured",
+        );
+    }
     response(
         cluster
             .confirm_deployment_control(&actor, &id, &action)

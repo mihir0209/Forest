@@ -2,7 +2,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use ninerouter::{
     cluster::{
         Cluster,
-        deployments::DeploymentRequest,
+        deployments::{DeploymentRequest, LifecycleActor},
         protocol::{self, Frame},
         signing::{
             self, Action, Manifest, ModelFile, Operation, SignedManifest, SignedOperation,
@@ -265,7 +265,7 @@ async fn durable_canary_batches_offline_pending_reconnect_replay_and_failure_pau
     cluster.enroll("PC04", "admin:token").await.unwrap();
     let deployment = cluster
         .create_deployment(
-            "admin:token",
+            &LifecycleActor::authenticated_admin("admin:token").unwrap(),
             request(&["PC01", "PC02", "PC03", "PC04"], "GET_STATUS"),
         )
         .await
@@ -343,15 +343,19 @@ async fn durable_canary_batches_offline_pending_reconnect_replay_and_failure_pau
         .unwrap()
         .get(0);
     assert!(!events.contains("must-not-persist"));
-    let confirmation = cluster
-        .confirm_deployment_control("admin:token", id, "cancel")
-        .await
-        .unwrap();
-    cluster
-        .control_deployment("admin:token", id, "cancel", &confirmation)
-        .await
-        .unwrap();
-    assert_eq!(cluster.deployment(id).await.unwrap()["status"], "CANCELLED");
+    let plain = LifecycleActor::authenticated_admin("admin:token").unwrap();
+    assert!(
+        cluster
+            .confirm_deployment_control(&plain, id, "cancel")
+            .await
+            .is_err()
+    );
+    assert!(
+        cluster
+            .control_deployment(&plain, id, "cancel", "nonce")
+            .await
+            .is_err()
+    );
     drop(cluster);
     connection
         .client()
@@ -376,7 +380,7 @@ async fn successful_canary_rollout_advances_in_bounded_batches_and_survives_mast
     let (_, reconnect_token3) = connect(&cluster, "PC03").await;
     let deployment = cluster
         .create_deployment(
-            "admin:token",
+            &LifecycleActor::authenticated_admin("admin:token").unwrap(),
             request(&["PC01", "PC02", "PC03"], "GET_STATUS"),
         )
         .await
@@ -488,46 +492,15 @@ async fn signed_registration_confirmation_binding_offline_signer_and_no_unsigned
         .await
         .unwrap();
     assert_eq!(cluster.manifests().await.unwrap().len(), 1);
-    let mut drain = request(&["PC01"], "DRAIN");
-    assert!(
-        cluster
-            .create_deployment("admin:token", drain.clone())
-            .await
-            .is_err()
-    );
-    let confirmation = cluster
-        .confirm_deployment("admin:token", &drain)
-        .await
-        .unwrap();
-    drain.confirmation = Some(confirmation);
-    let mut changed = drain.clone();
-    changed.action = Action::RestartAgent;
-    assert!(
-        cluster
-            .create_deployment("admin:token", changed)
-            .await
-            .is_err()
-    );
-    let deployment = cluster
-        .create_deployment("admin:token", drain.clone())
-        .await
-        .unwrap();
-    assert_eq!(deployment["targets"].as_array().unwrap().len(), 1);
-    assert!(
-        cluster
-            .create_deployment("admin:token", drain)
-            .await
-            .is_err()
-    );
-    let id = deployment["id"].as_str().unwrap();
-    let confirmation = cluster
-        .confirm_deployment_control("admin:token", id, "cancel")
-        .await
-        .unwrap();
-    cluster
-        .control_deployment("admin:token", id, "cancel", &confirmation)
-        .await
-        .unwrap();
+    for principal in ["admin:token", "admin:dashboard"] {
+        let actor = LifecycleActor::authenticated_admin(principal).unwrap();
+        for action in ["DRAIN", "DELETE_MODEL", "RESTART_AGENT"] {
+            let mut desired = request(&["PC01"], action);
+            desired.confirmation = Some("forged-assurance".into());
+            assert!(cluster.confirm_deployment(&actor, &desired).await.is_err());
+            assert!(cluster.create_deployment(&actor, desired).await.is_err());
+        }
+    }
     drop(cluster);
     let public = STANDARD.encode(key.public_key().as_ref());
     let offline = Cluster::with_signing(
@@ -546,7 +519,10 @@ async fn signed_registration_confirmation_binding_offline_signer_and_no_unsigned
     .unwrap();
     assert!(
         offline
-            .create_deployment("admin:token", request(&["PC01"], "GET_STATUS"))
+            .create_deployment(
+                &LifecycleActor::authenticated_admin("admin:token").unwrap(),
+                request(&["PC01"], "GET_STATUS")
+            )
             .await
             .is_err()
     );
@@ -558,7 +534,10 @@ async fn signed_registration_confirmation_binding_offline_signer_and_no_unsigned
             .unwrap(),
     ];
     let deployed = offline
-        .create_deployment("admin:token", desired)
+        .create_deployment(
+            &LifecycleActor::authenticated_admin("admin:token").unwrap(),
+            desired,
+        )
         .await
         .unwrap();
     assert_eq!(deployed["targets"].as_array().unwrap().len(), 1);
@@ -569,7 +548,7 @@ async fn signed_registration_confirmation_binding_offline_signer_and_no_unsigned
         .await
         .unwrap()
         .get(0);
-    assert_eq!(count, 2);
+    assert_eq!(count, 1);
     drop(offline);
     connection
         .client()
@@ -582,4 +561,106 @@ async fn signed_registration_confirmation_binding_offline_signer_and_no_unsigned
     drop(connection);
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+fn state(
+    db: std::sync::Arc<ninerouter::db::Database>,
+    config: std::sync::Arc<ninerouter::config::Config>,
+) -> ninerouter::routes::AppState {
+    let tracker = ninerouter::combo_router::ComboTracker::new();
+    ninerouter::routes::AppState {
+        db,
+        config: config.clone(),
+        proxy: std::sync::Arc::new(ninerouter::proxy::ProxyService::new()),
+        original: ninerouter::original::Original::empty(),
+        combo_tracker: tracker.clone(),
+        token_cache: ninerouter::cache::TokenCache::default(),
+        circuit_breaker: tracker.circuit_breakers.clone(),
+        console_buffer: ninerouter::routes::ConsoleLogBuffer::new(),
+        rate_limiter: std::sync::Arc::new(ninerouter::ratelimit::RateLimiter::from_config(&config)),
+    }
+}
+
+#[tokio::test]
+async fn plain_token_and_dashboard_session_cannot_confirm_or_execute_destructive_http_actions() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let config = std::sync::Arc::new(ninerouter::config::Config::default());
+    let db = ninerouter::db::Database::open_in_memory().unwrap();
+    let cluster = Cluster::new(None);
+    let router = ninerouter::cluster::api::router(state(db, config.clone()), cluster);
+    let jwt = ninerouter::auth::create_dashboard_jwt(&config.jwt_secret);
+    let previous_token = std::env::var_os("ADMIN_API_TOKEN");
+    unsafe {
+        std::env::set_var("ADMIN_API_TOKEN", "lifecycle-test-admin");
+    }
+    for (header, value) in [
+        ("authorization", "Bearer lifecycle-test-admin".to_owned()),
+        ("cookie", format!("auth_token={jwt}")),
+    ] {
+        for (path, body) in [
+            (
+                "/v1/admin/operations/confirm",
+                json!({"action":"RESTART_AGENT","workers":["PC01"]}),
+            ),
+            (
+                "/v1/admin/deployments",
+                json!({"action":"RESTART_AGENT","workers":["PC01"],"confirmation":"nonce"}),
+            ),
+            (
+                "/v1/admin/deployments",
+                json!({"action":"DELETE_MODEL","model_id":"pine","version":"v1","workers":["PC01"],"confirmation":"nonce"}),
+            ),
+            (
+                "/v1/admin/workers/PC01/operations",
+                json!({"action":"RESTART_AGENT","confirmation":"nonce"}),
+            ),
+            ("/v1/admin/deployments/example/cancel/confirm", json!({})),
+            ("/v1/admin/deployments/example/resume/confirm", json!({})),
+            (
+                "/v1/admin/deployments/example/cancel",
+                json!({"confirmation":"nonce"}),
+            ),
+            (
+                "/v1/admin/deployments/example/resume",
+                json!({"confirmation":"nonce"}),
+            ),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(path)
+                        .header(header, value.clone())
+                        .header("host", "localhost")
+                        .header("origin", "http://localhost")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::FORBIDDEN,
+                "{header} {path}"
+            );
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            assert!(
+                std::str::from_utf8(&bytes)
+                    .unwrap()
+                    .contains("MFA assurance unavailable"),
+                "{header} {path} must reach MFA gate"
+            );
+        }
+    }
+    unsafe {
+        match previous_token {
+            Some(value) => std::env::set_var("ADMIN_API_TOKEN", value),
+            None => std::env::remove_var("ADMIN_API_TOKEN"),
+        };
+    }
 }

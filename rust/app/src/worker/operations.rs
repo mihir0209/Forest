@@ -255,6 +255,10 @@ pub(super) async fn run(
             journal.transition(&operation.operation_id,OperationState::Interrupted,None)?;
             return Err(anyhow::anyhow!("Operation interrupted"));
         }
+        if result.as_ref().is_ok_and(|value| value["restart_agent"] == true) {
+            journal.request_restart(&operation.operation_id)?;
+            return result;
+        }
         let success=result.is_ok();
         if !success && !runtime.healthy() {runtime.stop().await;}
         let data=json!({"stage":if success {"complete"} else {"failed"},"success":success,"result":result.as_ref().ok(),"error_code":if success {None} else {Some("operation_failed")}});
@@ -323,47 +327,83 @@ pub(super) async fn execute(
                         + 4096,
                 )?;
                 std::fs::create_dir_all(&staging)?;
-                let owned_downloader;
-                let downloader = match downloader {
-                    Some(downloader) => downloader,
-                    None => {
-                        owned_downloader = Downloader::new()?;
-                        &owned_downloader
-                    }
-                };
-                let mut bytes = 0u64;
-                let total = manifest.files.iter().map(|file| file.bytes).sum::<u64>();
-                for file in &manifest.files {
-                    let grant = operation
-                        .sources
-                        .get(&file.source_id)
-                        .context("Missing artifact authorization")?;
-                    downloader
-                        .download(
-                            config,
+                let frozen = std::fs::metadata(staging.join("forest.manifest.json"))
+                    .is_ok_and(|metadata| metadata.permissions().readonly())
+                    || manifest.files.iter().any(|file| {
+                        std::fs::metadata(staging.join(&file.path))
+                            .is_ok_and(|metadata| metadata.permissions().readonly())
+                    });
+                if frozen {
+                    // A prior immutable pass can stop at any file. Recover only
+                    // the verified commit phase; never chmod unknown/external data.
+                    let staged: SignedManifest = serde_json::from_slice(&lifecycle_fs::read(
+                        &staging.join("forest.manifest.json"),
+                        131072,
+                    )?)?;
+                    staged.verify(&public_key(config)?)?;
+                    ensure!(
+                        staged.manifest.digest()? == operation.manifest_sha256,
+                        "Frozen staging manifest mismatch"
+                    );
+                    validate_staging(&staging, manifest)?;
+                    let root = staging.clone();
+                    let files = manifest.files.clone();
+                    tokio::task::spawn_blocking(move || -> Result<()> {
+                        for file in files {
+                            let path = root.join(file.path);
+                            super::config::reject_links(&path)?;
+                            ensure!(
+                                std::fs::metadata(&path)?.len() == file.bytes
+                                    && downloads::file_hash(&path)? == file.sha256,
+                                "Frozen staging bytes failed verification"
+                            );
+                        }
+                        Ok(())
+                    })
+                    .await??;
+                } else {
+                    let owned_downloader;
+                    let downloader = match downloader {
+                        Some(downloader) => downloader,
+                        None => {
+                            owned_downloader = Downloader::new()?;
+                            &owned_downloader
+                        }
+                    };
+                    let mut bytes = 0u64;
+                    let total = manifest.files.iter().map(|file| file.bytes).sum::<u64>();
+                    for file in &manifest.files {
+                        let grant = operation
+                            .sources
+                            .get(&file.source_id)
+                            .context("Missing artifact authorization")?;
+                        downloader
+                            .download(
+                                config,
+                                journal,
+                                &operation.operation_id,
+                                file,
+                                grant,
+                                &staging.join(&file.path),
+                            )
+                            .await?;
+                        bytes += file.bytes;
+                        progress(
                             journal,
+                            output,
                             &operation.operation_id,
-                            file,
-                            grant,
-                            &staging.join(&file.path),
+                            "downloading",
+                            bytes,
+                            Some(total),
                         )
                         .await?;
-                    bytes += file.bytes;
-                    progress(
-                        journal,
-                        output,
-                        &operation.operation_id,
-                        "downloading",
-                        bytes,
-                        Some(total),
-                    )
-                    .await?;
+                    }
+                    lifecycle_fs::atomic(
+                        &staging.join("forest.manifest.json"),
+                        &serde_json::to_vec(signed)?,
+                    )?;
+                    validate_staging(&staging, manifest)?;
                 }
-                lifecycle_fs::atomic(
-                    &staging.join("forest.manifest.json"),
-                    &serde_json::to_vec(signed)?,
-                )?;
-                validate_staging(&staging, manifest)?;
                 lifecycle_fs::immutable_tree(&staging)?;
                 let parent = destination.parent().context("Missing installed parent")?;
                 super::config::reject_links(parent)?;

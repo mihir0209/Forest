@@ -24,7 +24,7 @@ fn signer(config: &WorkerConfig) -> (SigningService, Ed25519KeyPair) {
     )
     .unwrap();
     (
-        SigningService::new(Some(&STANDARD.encode(document.as_ref())), None, vec![]).unwrap(),
+        SigningService::new(Some(&STANDARD.encode(document.as_ref())), None, vec!["https://repository.test/".into()]).unwrap(),
         key,
     )
 }
@@ -348,5 +348,160 @@ fn release_verifier_authenticates_exact_raw_bytes_and_bounded_executable() {
         )
         .is_err()
     );
+    std::fs::remove_dir_all(config.root).unwrap();
+}
+
+#[tokio::test]
+async fn same_install_recovers_complete_and_partially_frozen_staging_but_rejects_corruption() {
+    for frozen_file in ["weights.gguf", "forest.manifest.json", "all"] {
+        let config = worker();
+        let (service, key) = signer(&config);
+        let signed_manifest = package(&config, &key, "v1", b"GGUF frozen fixture");
+        let mut op = operation(Action::InstallModel, Some(signed_manifest));
+        op.sources.insert(
+            "source".into(),
+            signing::SourceGrant {
+                url: "https://repository.test/model.gguf".into(),
+                expires_at: op.expires_at,
+            },
+        );
+        let mut config = config;
+        config.lifecycle.repository_bases = vec!["https://repository.test/".into()];
+        let signed = service.sign(op).unwrap();
+        let destination = package_path(&config, "pine", "v1").unwrap();
+        let staging = config
+            .root
+            .join("staging")
+            .join(&signed.operation.operation_id);
+        std::fs::rename(&destination, &staging).unwrap();
+        if frozen_file != "all" {
+            let path = staging.join(if frozen_file == "weights.gguf" {
+                "forest.manifest.json"
+            } else {
+                "weights.gguf"
+            });
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            #[cfg(windows)]
+            {
+                let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+                permissions.set_readonly(false);
+                std::fs::set_permissions(path, permissions).unwrap();
+            }
+        }
+        let mut journal = Journal::open(&config.root.join("state/operations.sqlite")).unwrap();
+        accept(&config, &mut journal, &signed).unwrap();
+        journal
+            .transition(
+                &signed.operation.operation_id,
+                OperationState::Running,
+                None,
+            )
+            .unwrap();
+        journal.interrupt_running().unwrap();
+        assert_eq!(
+            accept(&config, &mut journal, &signed).unwrap(),
+            BeginOutcome::Existing(OperationState::Interrupted)
+        );
+        let runtime = Runtime::new(config.clone(), Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        let (output, mut events) = mpsc::channel(32);
+        let (runtime, result) = run(
+            config.clone(),
+            runtime,
+            signed.clone(),
+            CancellationToken::new(),
+            output,
+        )
+        .await;
+        assert!(result.is_ok(), "frozen staging must commit: {result:?}");
+        assert!(destination.exists());
+        verify_package(&config, signed.operation.manifest.as_ref().unwrap()).unwrap();
+        assert!(
+            std::fs::metadata(destination.join("weights.gguf"))
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        assert_eq!(
+            journal
+                .get(&signed.operation.operation_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            OperationState::Succeeded
+        );
+        while events.try_recv().is_ok() {}
+        drop(runtime);
+        // A different interrupted install has frozen but invalid bytes. It must not commit.
+        let mut corrupt = signed.operation.clone();
+        corrupt.operation_id = protocol::identifier();
+        corrupt.nonce = protocol::identifier();
+        let corrupt = service.sign(corrupt).unwrap();
+        let staging = config
+            .root
+            .join("staging")
+            .join(&corrupt.operation.operation_id);
+        std::fs::rename(&destination, &staging).unwrap();
+        let artifact = staging.join("weights.gguf");
+        std::fs::remove_file(&artifact).unwrap();
+        std::fs::write(&artifact, b"GGUF corrupt fixture").unwrap();
+        lifecycle_fs::immutable_tree(&staging).unwrap();
+        accept(&config, &mut journal, &corrupt).unwrap();
+        journal
+            .transition(
+                &corrupt.operation.operation_id,
+                OperationState::Running,
+                None,
+            )
+            .unwrap();
+        journal.interrupt_running().unwrap();
+        let runtime = Runtime::new(config.clone(), Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        let (output, mut corrupt_events) = mpsc::channel(32);
+        let (_, result) = run(
+            config.clone(),
+            runtime,
+            corrupt,
+            CancellationToken::new(),
+            output,
+        )
+        .await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Frozen staging bytes failed verification")
+        );
+        let mut observed = Vec::new();
+        while let Ok(event) = corrupt_events.try_recv() {
+            observed.push(event);
+        }
+        assert_eq!(observed.last().unwrap()["success"], false);
+        assert!(!destination.exists(), "unverified bytes must never install");
+        lifecycle_fs::remove_tree(&staging).unwrap();
+        std::fs::remove_dir_all(config.root).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn restart_runner_persists_nonterminal_intent_without_any_terminal_write_or_receipt() {
+    let config = worker();
+    let (service, _) = signer(&config);
+    let signed = service.sign(operation(Action::RestartAgent, None)).unwrap();
+    let runtime = Runtime::new(config.clone(), Arc::new(AtomicBool::new(false))).await.unwrap();
+    let (_, result, events) = execute_signed(&config, runtime, signed.clone()).await;
+    assert_eq!(result.unwrap()["restart_agent"],true);
+    assert_eq!(events.len(),1);
+    assert_eq!(events[0]["event_type"],"OP_PROGRESS");
+    let journal = Journal::open(&config.root.join("state/operations.sqlite")).unwrap();
+    assert_eq!(journal.get(&signed.operation.operation_id).unwrap().unwrap().state,OperationState::Running);
+    assert_eq!(journal.pending_restart().unwrap().as_deref(),Some(signed.operation.operation_id.as_str()));
+    drop(journal);
     std::fs::remove_dir_all(config.root).unwrap();
 }
