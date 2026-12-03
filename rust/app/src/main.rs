@@ -1,36 +1,7 @@
-pub mod auth;
-pub mod cache;
-pub mod circuit_breaker;
-pub mod cli;
-pub mod cluster;
-pub mod cli_tools_api;
-pub mod combo_router;
-pub mod config;
-pub mod custom_adapter;
-pub mod db;
-pub mod db_pg;
-pub mod embed;
-pub mod gemini;
-pub mod media;
-pub mod mitm;
-pub mod oauth_api;
-pub mod original;
-pub mod providers_extra_api;
-pub mod proxy;
-pub mod proxy_pools;
-pub mod ratelimit;
-pub mod responses;
-pub mod routes;
-pub mod sidecars_api;
-pub mod sse;
-pub mod sso_misc_api;
-pub mod token_refresh;
-pub mod token_saver;
-pub mod translator;
-pub mod tunnel;
-pub mod usage_extra_api;
-pub mod v1beta;
-pub mod worker;
+use ninerouter::{
+    cache, circuit_breaker, cli, combo_router, config, db, original, proxy, ratelimit, routes,
+    token_refresh,
+};
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -115,11 +86,15 @@ async fn main() -> anyhow::Result<()> {
 
     // 6. Initialize Original Next.js dashboard backend
     let original = original::Original::start().await;
-    tracing::info!("Original Next.js dashboard backend initialized at {}", original.base);
+    tracing::info!(
+        "Original Next.js dashboard backend initialized at {}",
+        original.base
+    );
 
     // 7. Compose Axum router
     let circuit_breaker = Arc::new(circuit_breaker::CircuitBreakerRegistry::default());
-    let combo_tracker = combo_router::ComboTracker::with_circuit_breakers(Arc::clone(&circuit_breaker));
+    let combo_tracker =
+        combo_router::ComboTracker::with_circuit_breakers(Arc::clone(&circuit_breaker));
     let token_cache = cache::TokenCache::default();
     let rate_limiter = Arc::new(ratelimit::RateLimiter::from_config(&config));
     let cleanup_interval = std::time::Duration::from_secs(config.rate_limit.cleanup_interval_secs);
