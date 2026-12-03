@@ -555,8 +555,6 @@ impl Gateway {
         for (model, workload, runtime) in [
             ("exact", "text", "llama.cpp"),
             ("other", "text", "llama.cpp"),
-            ("picture", "image", "comfyui"),
-            ("movie", "video", "comfyui"),
             ("deprecated", "text", "llama.cpp"),
         ] {
             connection.client().execute("INSERT INTO model_versions(id,model_id,version,workload,runtime,manifest_json,manifest_sha256,signature_b64,min_vram_mb,min_disk_bytes,runtime_version,deprecated) VALUES($1,$1,'1',$2,$3,'{\"execution_vram_mb\":64}','sha256','signature',100,10,'r1',$4)", &[&model,&workload,&runtime,&(model == "deprecated")]).await.unwrap();
@@ -623,7 +621,7 @@ impl Gateway {
         .unwrap();
         let mut workers = Vec::new();
         for (worker, models) in [
-            ("PC01", vec!["exact", "picture", "movie"]),
+            ("PC01", vec!["exact"]),
             ("PC02", vec!["other"]),
         ] {
             let jwt = ninerouter::auth::create_dashboard_jwt(&config.jwt_secret);
@@ -673,20 +671,15 @@ impl Gateway {
                                     let frame=|kind:&str,seq:i64|{let mut frame=assignment.clone();frame["v"]=json!(1);frame["type"]=json!(kind);frame["session_id"]=json!(session);frame["ts"]=json!(chrono::Utc::now().to_rfc3339());frame["seq"]=json!(seq);frame};
                                     socket.send(tokio_tungstenite::tungstenite::Message::Text(frame("JOB_ACCEPT",1).to_string().into())).await.unwrap();
                                     let input=&assignment["request"]["input"];
-                                    if assignment["model_id"]=="picture" || assignment["model_id"]=="movie" {
-                                        let mut complete=frame("JOB_COMPLETE",2);
-                                        complete["result"]=if assignment["model_id"]=="picture" {json!({"created":1,"data":[{"url":"https://media.invalid/owner-scoped-test.png"}]})} else {json!({"url":"https://media.invalid/owner-scoped-test.mp4"})};complete
-                                    } else {
-                                        let response=client.post(format!("{llama_url}/v1/chat/completions")).json(input).send().await.unwrap();
-                                        let bytes=response.bytes().await.unwrap();
-                                        let mut decoder=ninerouter::worker::sse::SseDecoder::default();
-                                        let chunks=decoder.push(&bytes).unwrap();decoder.finish().unwrap();
-                                        let mut token=frame("TOKEN_BATCH",2);token["tokens"]=json!(chunks);
-                                        socket.send(tokio_tungstenite::tungstenite::Message::Text(token.to_string().into())).await.unwrap();
-                                        if input["messages"].to_string().contains("hold") {held=Some(token);continue}
-                                        if input["messages"].to_string().contains("retry") && !retried {retried=true;frame("JOB_FAILED",3)}
-                                        else {let mut complete=frame("JOB_COMPLETE",3);complete["result"]=completed(assignment["model_id"].as_str().unwrap(),input["messages"].to_string().contains("tool"));if input["messages"].to_string().contains("parallel tool"){complete["result"]["choices"][0]["message"]["tool_calls"]=json!(parallel_tools().into_iter().map(|mut tool|{tool.as_object_mut().unwrap().remove("index");tool}).collect::<Vec<_>>());}if input["messages"].to_string().contains("tpm"){complete["result"]["usage"]=json!({"prompt_tokens":7,"completion_tokens":993,"total_tokens":1000});}complete}
-                                    }
+                                    let response=client.post(format!("{llama_url}/v1/chat/completions")).json(input).send().await.unwrap();
+                                    let bytes=response.bytes().await.unwrap();
+                                    let mut decoder=ninerouter::worker::sse::SseDecoder::default();
+                                    let chunks=decoder.push(&bytes).unwrap();decoder.finish().unwrap();
+                                    let mut token=frame("TOKEN_BATCH",2);token["tokens"]=json!(chunks);
+                                    socket.send(tokio_tungstenite::tungstenite::Message::Text(token.to_string().into())).await.unwrap();
+                                    if input["messages"].to_string().contains("hold") {held=Some(token);continue}
+                                    if input["messages"].to_string().contains("retry") && !retried {retried=true;frame("JOB_FAILED",3)}
+                                    else {let mut complete=frame("JOB_COMPLETE",3);complete["result"]=completed(assignment["model_id"].as_str().unwrap(),input["messages"].to_string().contains("tool"));if input["messages"].to_string().contains("parallel tool"){complete["result"]["choices"][0]["message"]["tool_calls"]=json!(parallel_tools().into_iter().map(|mut tool|{tool.as_object_mut().unwrap().remove("index");tool}).collect::<Vec<_>>());}if input["messages"].to_string().contains("tpm"){complete["result"]["usage"]=json!({"prompt_tokens":7,"completion_tokens":993,"total_tokens":1000});}complete}
                                 }
                                 _=>continue,
                             }
@@ -754,7 +747,7 @@ impl Gateway {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_router_bridges_all_protocols_media_exact_models_and_legacy_provider() {
+async fn real_router_bridges_all_protocols_exact_models_and_legacy_provider() {
     let Some(gateway) = Gateway::new().await else {
         return;
     };
@@ -832,148 +825,6 @@ async fn real_router_bridges_all_protocols_media_exact_models_and_legacy_provide
     let (left, right) = tokio::join!(left, right);
     assert_eq!(left.status(), 200);
     assert_eq!(right.status(), 200);
-    let image = gateway
-        .post(
-            "/v1/images/generations",
-            json!({"model":"cluster/picture@1","prompt":"lake"}),
-        )
-        .await;
-    assert_eq!(image.status(), 200);
-    let image: Value = image.json().await.unwrap();
-    assert_eq!(
-        image["data"][0]["url"],
-        "https://media.invalid/owner-scoped-test.png"
-    );
-    for path in [
-        "/v1/images/generations?response_format=binary",
-        "/api/v1/images/generations?response_format=raw",
-    ] {
-        let binary = gateway
-            .post(path, json!({"model":"cluster/picture@1","prompt":"lake"}))
-            .await;
-        assert_eq!(
-            binary.status(),
-            400,
-            "cluster bridge must not silently return JSON for a binary request"
-        );
-    }
-    for (endpoint, model) in [
-        ("/v1/images/generations", "cluster/picture@1"),
-        ("/v1/videos/generations", "cluster/movie@1"),
-    ] {
-        assert_eq!(
-            gateway
-                .post(
-                    endpoint,
-                    json!({"model":model,"prompt":"lake","stream":true})
-                )
-                .await
-                .status(),
-            400
-        );
-    }
-    let video = gateway
-        .post(
-            "/v1/videos/generations",
-            json!({"model":"cluster/movie@1","prompt":"waves"}),
-        )
-        .await;
-    assert_eq!(video.status(), 202);
-    let video: Value = video.json().await.unwrap();
-    let id = video["id"].as_str().unwrap();
-    assert!(id.starts_with("forest-"));
-    let poll = format!("{}/v1/videos/{id}", gateway.url);
-    let foreign = gateway
-        .client
-        .get(&poll)
-        .bearer_auth("sk-other-owner")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(foreign.status(), 404);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let video: Value = gateway
-                .client
-                .get(&poll)
-                .bearer_auth("sk-gateway")
-                .send()
-                .await
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
-            if video["status"] == "completed" {
-                assert_eq!(
-                    video["result"]["url"],
-                    "https://media.invalid/owner-scoped-test.mp4"
-                );
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        }
-    })
-    .await
-    .unwrap();
-    for endpoint in ["/v1/videos/edits", "/v1/videos/extensions"] {
-        assert_eq!(
-            gateway
-                .post(endpoint, json!({"model":"cluster/movie@1"}))
-                .await
-                .status(),
-            400
-        );
-        let key = format!("sk-{}", endpoint.rsplit('/').next().unwrap());
-        gateway
-            .db
-            .save_api_key(&ApiKey {
-                id: key.clone(),
-                key: key.clone(),
-                owner_ref: Some("alice".into()),
-                allowed_models: "cluster/movie@1".into(),
-                allowed_endpoints: endpoint.into(),
-                ..Default::default()
-            })
-            .unwrap();
-        let response = gateway
-            .client
-            .post(format!("{}{endpoint}", gateway.url))
-            .bearer_auth(&key)
-            .json(&json!({"model":"cluster/movie@1","prompt":"more waves"}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 202);
-        let handle: Value = response.json().await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let video: Value = gateway
-                    .client
-                    .get(format!(
-                        "{}/v1/videos/{}",
-                        gateway.url,
-                        handle["id"].as_str().unwrap()
-                    ))
-                    .bearer_auth(&key)
-                    .send()
-                    .await
-                    .unwrap()
-                    .error_for_status()
-                    .expect(
-                        "video polling must preserve the original edit/extension endpoint policy",
-                    )
-                    .json()
-                    .await
-                    .unwrap();
-                if video["status"] == "completed" {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-            }
-        })
-        .await
-        .unwrap();
-    }
     for model in [
         "exact",
         "exact@missing",

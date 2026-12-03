@@ -365,6 +365,7 @@ async fn completed_attempt_stays_cancellable_until_terminal_write_and_cleanup_ac
         let result = super::super::registered_session(
             &config,
             "session".into(),
+            Arc::new(zeroize::Zeroizing::new("test-credential".into())),
             sink,
             UnboundedReceiverStream::new(source),
             &mut runtime,

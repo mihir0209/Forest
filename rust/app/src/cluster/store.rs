@@ -511,7 +511,7 @@ impl Cluster {
         guard(&transaction, &self.owner).await?;
         let job_row = transaction
             .query_opt(
-                "SELECT status,cancel_requested,deadline_at>now(),model_id,model_version FROM jobs WHERE id=$1 FOR UPDATE",
+                "SELECT status,cancel_requested,deadline_at>now(),model_id,model_version,workload FROM jobs WHERE id=$1 FOR UPDATE",
                 &[&job],
             )
             .await?
@@ -547,6 +547,10 @@ impl Cluster {
             }
             "TOKEN_BATCH" => {
                 ensure!(
+                    !matches!(job_row.get::<_, &str>(5), "image" | "video"),
+                    "media bytes cannot use token batches"
+                );
+                ensure!(
                     row.get::<_, &str>(0) == "RUNNING" && frame.data["tokens"].is_array(),
                     "invalid token batch"
                 );
@@ -554,6 +558,29 @@ impl Cluster {
             }
             "JOB_PROGRESS" => {
                 ensure!(row.get::<_, &str>(0) == "RUNNING", "attempt not running");
+                if matches!(job_row.get::<_, &str>(5), "image" | "video") {
+                    ensure!(
+                        frame
+                            .data
+                            .as_object()
+                            .is_some_and(|object| object.keys().all(|key| [
+                                "job_id",
+                                "attempt_id",
+                                "lease_id",
+                                "seq",
+                                "stage",
+                                "progress"
+                            ]
+                            .contains(&key.as_str())))
+                            && frame.data["stage"]
+                                .as_str()
+                                .is_some_and(|stage| stage.len() <= 64)
+                            && frame.data["progress"]
+                                .as_u64()
+                                .is_some_and(|pct| pct <= 100),
+                        "invalid media progress metadata"
+                    );
+                }
                 ("progress", None)
             }
             "JOB_COMPLETE" => {
@@ -571,15 +598,30 @@ impl Cluster {
             )
             .await?;
         let mut payload = frame.data.clone();
+        if frame.kind == "JOB_COMPLETE" {
+            let mut result = frame.data.get("result").cloned().unwrap_or(Value::Null);
+            super::media::settle_job_media(
+                &transaction,
+                job,
+                attempt,
+                worker,
+                &frame.session_id,
+                job_row.get(5),
+                &mut result,
+            )
+            .await?;
+            payload["result"] = result;
+        }
         if let Some(status) = status {
             payload["status"] = json!(status);
         }
-        event(&transaction, job, Some(attempt), seq, kind, payload).await?;
+        event(&transaction, job, Some(attempt), seq, kind, payload.clone()).await?;
         if let Some(status) = status {
             transaction.execute("UPDATE job_attempts SET status=$2,started_at=COALESCE(started_at,now()),ended_at=CASE WHEN $2='RUNNING' THEN NULL ELSE now() END WHERE attempt_id=$1", &[&attempt,&status]).await?;
-            transaction.execute("UPDATE jobs SET status=$2,started_at=COALESCE(started_at,now()),completed_at=CASE WHEN $2 IN ('SUCCEEDED','CANCELLED','FAILED') THEN now() ELSE NULL END,result_json=CASE WHEN $2='SUCCEEDED' THEN $3::text::jsonb ELSE result_json END WHERE id=$1", &[&job,&status,&frame.data.get("result").unwrap_or(&Value::Null).to_string()]).await?;
+            transaction.execute("UPDATE jobs SET status=$2,started_at=COALESCE(started_at,now()),completed_at=CASE WHEN $2 IN ('SUCCEEDED','CANCELLED','FAILED') THEN now() ELSE NULL END,result_json=CASE WHEN $2='SUCCEEDED' THEN $3::text::jsonb ELSE result_json END WHERE id=$1", &[&job,&status,&payload.get("result").unwrap_or(&Value::Null).to_string()]).await?;
             if status != "RUNNING" {
                 if frame.kind == "JOB_FAILED" {
+                    transaction.execute("UPDATE media_upload_grants SET state='expired',expires_at=now() WHERE attempt_id=$1 AND state IN ('authorized','verified')", &[&attempt]).await?;
                     transaction
                         .execute(
                             "UPDATE worker_models SET is_loaded=false WHERE worker_id=$1",

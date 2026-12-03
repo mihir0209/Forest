@@ -18,6 +18,7 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 pub fn router(state: AppState, cluster: Arc<Cluster>) -> Router {
     Router::new()
         .merge(super::lifecycle_api::router())
+        .merge(super::media::router())
         .route("/ready", get(ready))
         .route("/v1/admin/workers", get(workers))
         .route("/v1/admin/workers/enroll", post(enroll))

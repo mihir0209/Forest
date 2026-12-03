@@ -1,4 +1,6 @@
 pub mod api;
+pub mod media;
+mod media_storage;
 pub mod gateway;
 mod gateway_request;
 mod gateway_stream;

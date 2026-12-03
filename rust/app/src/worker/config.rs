@@ -15,6 +15,48 @@ pub struct WorkerConfig {
     pub llama: Option<LlamaConfig>,
     #[serde(default)]
     pub lifecycle: LifecycleConfig,
+    #[serde(default)]
+    pub comfyui: Option<ComfyUiConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComfyUiConfig {
+    pub runtime_version: String,
+    pub python_sha256: String,
+    pub main_sha256: String,
+    pub extra_paths_sha256: String,
+    pub workflows: Vec<ApprovedWorkflow>,
+    pub runtime_files: Vec<RuntimeFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeFile {
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovedWorkflow {
+    pub model_id: String,
+    pub version: String,
+    pub manifest_sha256: String,
+    pub workload: String,
+    pub template: PathBuf,
+    pub template_sha256: String,
+    pub checkpoint: PathBuf,
+    pub checkpoint_sha256: String,
+    pub checkpoint_name: String,
+    pub output_format: String,
+    pub prompt_node: String,
+    pub seed_node: String,
+    pub seed_input: String,
+    pub steps_node: String,
+    pub width_node: String,
+    pub height_node: String,
+    pub checkpoint_node: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +119,7 @@ impl WorkerConfig {
         let config = Self {
             worker_id: worker_id.into(), control_url: control_url.into(), root,
             heartbeat_secs: 5, runtime_templates: RuntimeTemplates::default(), llama: None, lifecycle:LifecycleConfig::default(),
+            comfyui: None,
         };
         config.validate()?;
         Ok(config)
@@ -110,6 +153,99 @@ impl WorkerConfig {
                 validate_digest(&model.sha256)?;
                 validate_digest(&model.manifest_sha256)?;
                 anyhow::ensure!(!model.model_id.is_empty() && model.model_id.len() <= 128 && !model.version.is_empty() && model.version.len() <= 128 && identities.insert((&model.model_id, &model.version)), "Invalid or duplicate model identity");
+            }
+        }
+        if let Some(comfy) = &self.comfyui {
+            anyhow::ensure!(
+                !comfy.runtime_version.is_empty()
+                    && comfy.runtime_version.len() <= 128
+                    && !comfy.workflows.is_empty()
+                    && comfy.workflows.len() <= 128,
+                "Invalid ComfyUI inventory"
+            );
+            for digest in [
+                &comfy.python_sha256,
+                &comfy.main_sha256,
+                &comfy.extra_paths_sha256,
+            ] {
+                validate_digest(digest)?;
+            }
+            anyhow::ensure!(
+                !comfy.runtime_files.is_empty() && comfy.runtime_files.len() <= 100_000,
+                "Pinned ComfyUI runtime tree is required"
+            );
+            let mut paths = std::collections::HashSet::new();
+            for file in &comfy.runtime_files {
+                relative_path(&file.path)?;
+                validate_digest(&file.sha256)?;
+                anyhow::ensure!(
+                    file.path.starts_with("runtimes/ComfyUI") && paths.insert(&file.path),
+                    "Invalid runtime pin"
+                );
+            }
+            let mut identities = std::collections::HashSet::new();
+            for workflow in &comfy.workflows {
+                anyhow::ensure!(
+                    !workflow.model_id.is_empty()
+                        && workflow.model_id.len() <= 128
+                        && !workflow.version.is_empty()
+                        && workflow.version.len() <= 128
+                        && ["seed", "noise_seed"].contains(&workflow.seed_input.as_str()),
+                    "Invalid workflow identity or seed binding"
+                );
+                anyhow::ensure!(
+                    ["image", "video"].contains(&workflow.workload.as_str())
+                        && identities.insert((&workflow.model_id, &workflow.version)),
+                    "Invalid or duplicate ComfyUI workload identity"
+                );
+                validate_digest(&workflow.manifest_sha256)?;
+                validate_digest(&workflow.template_sha256)?;
+                validate_digest(&workflow.checkpoint_sha256)?;
+                relative_path(&workflow.template)?;
+                relative_path(&workflow.checkpoint)?;
+                anyhow::ensure!(
+                    workflow.template.starts_with("runtimes/ComfyUI/workflows")
+                        && workflow
+                            .template
+                            .extension()
+                            .is_some_and(|ext| ext == "json")
+                        && workflow.checkpoint.starts_with("models")
+                        && workflow
+                            .checkpoint
+                            .extension()
+                            .is_some_and(|extension| extension == "safetensors"),
+                    "ComfyUI files must be approved workflow JSON and safetensors under managed roots"
+                );
+                anyhow::ensure!(
+                    ["png", "webp", "mp4", "webm"].contains(&workflow.output_format.as_str())
+                        && ((workflow.workload == "image"
+                            && ["png", "webp"].contains(&workflow.output_format.as_str()))
+                            || (workflow.workload == "video"
+                                && ["mp4", "webm"].contains(&workflow.output_format.as_str()))),
+                    "Workflow output format does not match workload"
+                );
+                anyhow::ensure!(
+                    [
+                        &workflow.prompt_node,
+                        &workflow.seed_node,
+                        &workflow.steps_node,
+                        &workflow.width_node,
+                        &workflow.height_node,
+                        &workflow.checkpoint_node
+                    ]
+                    .iter()
+                    .all(|id| !id.is_empty()
+                        && id.len() <= 32
+                        && id.bytes().all(|byte| byte.is_ascii_alphanumeric())),
+                    "Invalid workflow node ID"
+                );
+                anyhow::ensure!(
+                    !workflow.checkpoint_name.is_empty()
+                        && workflow.checkpoint_name.len() <= 240
+                        && !workflow.checkpoint_name.contains(['/', '\\', ':'])
+                        && !workflow.checkpoint_name.contains(".."),
+                    "Invalid approved checkpoint name"
+                );
             }
         }
         if self.runtime_templates.llama_port == 0 || self.runtime_templates.comfyui_port == 0

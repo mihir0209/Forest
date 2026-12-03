@@ -250,7 +250,7 @@ async fn cluster_schema_bootstrap_is_idempotent_and_enforces_relations() {
     let count: i64 = client.query_one("SELECT count(*) FROM roles", &[]).await.unwrap().get(0);
     assert_eq!(count, 3);
     let version: String = client.query_one("SELECT value FROM \"_meta\" WHERE key='cluster_schema_version'", &[]).await.unwrap().get(0);
-    assert_eq!(version, "7");
+    assert_eq!(version, "8");
     client.batch_execute("INSERT INTO users(id,email) VALUES ('u1','one@example.test'),('u2','two@example.test');
         INSERT INTO workers(id) VALUES ('PC01');
         INSERT INTO model_versions(id,model_id,version,workload,runtime,manifest_json,manifest_sha256,signature_b64,min_vram_mb,min_disk_bytes,runtime_version)

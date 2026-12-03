@@ -1,4 +1,4 @@
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -116,6 +116,20 @@ CREATE TABLE IF NOT EXISTS media_assets (
     duration_secs DOUBLE PRECISION CHECK(duration_secs >= 0), delivery_meta_json JSONB NOT NULL DEFAULT '{}',
     expires_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(provider,public_id)
 );
+CREATE TABLE IF NOT EXISTS media_upload_grants (
+    id TEXT PRIMARY KEY, asset_id TEXT NOT NULL UNIQUE,
+    job_id TEXT NOT NULL REFERENCES jobs(id), attempt_id TEXT NOT NULL REFERENCES job_attempts(attempt_id),
+    worker_id TEXT NOT NULL REFERENCES workers(id), session_id TEXT NOT NULL REFERENCES worker_sessions(session_id),
+    user_id TEXT NOT NULL REFERENCES users(id), workload TEXT NOT NULL CHECK(workload IN ('image','video')),
+    resource_type TEXT NOT NULL CHECK(resource_type IN ('image','video')), format TEXT NOT NULL,
+    object_key TEXT NOT NULL UNIQUE, sha256 TEXT NOT NULL CHECK(sha256 ~ '^[0-9a-f]{64}$'),
+    bytes BIGINT NOT NULL CHECK(bytes > 0), artifact_index INTEGER NOT NULL CHECK(artifact_index BETWEEN 0 AND 31),
+    state TEXT NOT NULL CHECK(state IN ('authorized','verified','settled','expired')),
+    expires_at TIMESTAMPTZ NOT NULL, verified_at TIMESTAMPTZ, settled_at TIMESTAMPTZ,
+    remote_etag TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(attempt_id,artifact_index),
+    FOREIGN KEY(job_id,attempt_id) REFERENCES job_attempts(job_id,attempt_id)
+);
 CREATE TABLE IF NOT EXISTS telegram_admins (
     telegram_user_id BIGINT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), username TEXT,
     active BOOLEAN NOT NULL DEFAULT TRUE, last_update_id BIGINT, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -158,6 +172,8 @@ CREATE INDEX IF NOT EXISTS idx_deployment_targets_worker ON deployment_targets(w
 CREATE INDEX IF NOT EXISTS idx_operation_events_resume ON operation_events(operation_id,id);
 CREATE INDEX IF NOT EXISTS idx_media_assets_owner ON media_assets(user_id,job_id);
 CREATE INDEX IF NOT EXISTS idx_media_assets_expiry ON media_assets(expires_at);
+CREATE INDEX IF NOT EXISTS idx_media_grants_owner_expiry ON media_upload_grants(user_id,expires_at) WHERE state IN ('authorized','verified');
+CREATE INDEX IF NOT EXISTS idx_media_grants_attempt ON media_upload_grants(attempt_id,state);
 CREATE INDEX IF NOT EXISTS idx_telegram_nonces_expiry ON telegram_nonces(expires_at) WHERE consumed_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox(created_at,id) WHERE dispatched_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_audit_log_actor_time ON audit_log(actor_user_id,created_at DESC);
@@ -188,7 +204,7 @@ CREATE TABLE IF NOT EXISTS operation_confirmations (
     nonce_hash TEXT PRIMARY KEY, actor TEXT NOT NULL, request_sha256 TEXT NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL, consumed_at TIMESTAMPTZ
 );
-INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','7') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','8') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
 "#;
 
 pub async fn migrate(client: &mut tokio_postgres::Client) -> anyhow::Result<()> {

@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 #[path = "inference.rs"]
 mod inference;
 #[path = "runtime_logs.rs"]
-mod logs;
+pub(super) mod logs;
 
 #[derive(Default, Debug)]
 pub struct OffloadEvidence {
@@ -138,6 +138,8 @@ pub struct Runtime {
     config: WorkerConfig,
     inventory: Vec<ApprovedModel>,
     managed: Vec<(crate::cluster::signing::SignedManifest,bool)>,
+    workflows: Vec<super::config::ApprovedWorkflow>,
+    comfy: Option<super::comfyui::ComfyRuntime>,
     child: Option<SupervisedChild>,
     loaded: Option<(String, String)>,
     loaded_models: watch::Sender<Value>,
@@ -153,10 +155,18 @@ impl Runtime {
         let checked = config.clone();
         let inventory = tokio::task::spawn_blocking(move || verify_inventory(&checked)).await??;
         let managed = super::operations::managed(&config,false)?;
+        let workflows = super::comfyui::verified_workflows(&config, &managed)?;
+        let comfy = config
+            .comfyui
+            .clone()
+            .map(|settings| super::comfyui::ComfyRuntime::new(&config, settings))
+            .transpose()?;
         Ok(Self {
             config,
             inventory,
             managed,
+            workflows,
+            comfy,
             child: None,
             loaded: None,
             loaded_models: watch::channel(json!([])).0,
@@ -180,10 +190,21 @@ impl Runtime {
             .map(|runtime| runtime.runtime_version.as_str())
             .unwrap_or("");
         let mut records = self.inventory.iter().map(|model| json!({"model_id":model.model_id,"version":model.version,"manifest_sha256":model.manifest_sha256,"runtime_version":runtime_version,"verified":true,"active":super::operations::is_active(&self.config,&model.model_id,&model.version),"is_loaded":self.loaded.as_ref().is_some_and(|loaded| loaded.0 == model.model_id && loaded.1 == model.version)})).collect::<Vec<_>>();
-        for (signed,_) in &self.managed {
-            let model=&signed.manifest;
-            if !records.iter().any(|record|record["model_id"]==model.model_id && record["version"]==model.version) {
-                records.push(json!({"model_id":model.model_id,"version":model.version,"manifest_sha256":model.digest().unwrap_or_default(),"runtime_version":model.runtime_version,"verified":true,"active":false,"is_loaded":false}));
+        for (signed, active) in &self.managed {
+            let model = &signed.manifest;
+            if model.runtime == "comfyui"
+                && !self.workflows.iter().any(|workflow| {
+                    workflow.model_id == model.model_id
+                        && workflow.version == model.version
+                        && workflow.manifest_sha256 == signed.manifest.digest().unwrap_or_default()
+                })
+            {
+                continue;
+            }
+            if !records.iter().any(|record| {
+                record["model_id"] == model.model_id && record["version"] == model.version
+            }) {
+                records.push(json!({"model_id":model.model_id,"version":model.version,"manifest_sha256":model.digest().unwrap_or_default(),"runtime_version":model.runtime_version,"verified":true,"active":active,"is_loaded":self.loaded.as_ref().is_some_and(|loaded|loaded.0==model.model_id&&loaded.1==model.version)}));
             }
         }
         json!(records)
@@ -193,6 +214,7 @@ impl Runtime {
         let config=self.config.clone();
         self.inventory=tokio::task::spawn_blocking(move ||verify_inventory(&config)).await??;
         self.managed=super::operations::managed(&self.config,false)?;
+        self.workflows = super::comfyui::verified_workflows(&self.config, &self.managed)?;
         Ok(())
     }
 
@@ -206,13 +228,36 @@ impl Runtime {
         self.inventory
             .iter()
             .any(|entry| entry.model_id == model && entry.version == version)
+            || self
+                .workflows
+                .iter()
+                .any(|workflow| workflow.model_id == model && workflow.version == version)
+    }
+
+    pub fn supports_workload(&self, workload: &str, model: &str, version: &str) -> bool {
+        if workload == "text" {
+            self.inventory
+                .iter()
+                .any(|entry| entry.model_id == model && entry.version == version)
+        } else {
+            self.workflows.iter().any(|workflow| {
+                workflow.workload == workload
+                    && workflow.model_id == model
+                    && workflow.version == version
+            })
+        }
     }
 
     pub fn healthy(&mut self) -> bool {
-        let live = self
+        let llama_live = self
             .child
             .as_mut()
             .is_some_and(|child| matches!(child.child_mut().try_wait(), Ok(None)));
+        let comfy_live = self
+            .comfy
+            .as_mut()
+            .is_some_and(super::comfyui::ComfyRuntime::healthy);
+        let live = llama_live || comfy_live;
         let healthy = live
             && !self
                 .evidence
@@ -235,6 +280,9 @@ impl Runtime {
         if let Some(mut child) = self.child.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), child.terminate()).await;
         }
+        if let Some(comfy) = self.comfy.as_mut() {
+            comfy.stop().await;
+        }
         for task in self.log_tasks.drain(..) {
             task.abort();
             let _ = task.await;
@@ -248,6 +296,89 @@ impl Runtime {
             .is_some_and(|model| model.0 == model_id && model.1 == version)
             && self.healthy()
         {
+            return Ok(());
+        }
+        if let Some(workflow) = self
+            .workflows
+            .iter()
+            .find(|workflow| workflow.model_id == model_id && workflow.version == version)
+            .cloned()
+        {
+            self.stop().await;
+            self.evidence = Arc::new(Mutex::new(OffloadEvidence::default()));
+            let checked = self.config.clone();
+            let managed = self.managed.clone();
+            tokio::task::spawn_blocking(move || {
+                super::comfyui::verified_workflows(&checked, &managed)
+            })
+            .await??;
+            let before = Telemetry::sample(&self.config.root).await;
+            ensure!(
+                before.gpu_memory_available(),
+                "GPU telemetry unavailable; CPU fallback forbidden"
+            );
+            let comfy = self.comfy.as_mut().context("ComfyUI is not configured")?;
+            if let Err(error) = comfy.ensure_running().await {
+                self.stop().await;
+                return Err(error);
+            }
+            let warmup = crate::cluster::protocol::identifier();
+            let (progress, _) = mpsc::channel(1);
+            let artifacts = tokio::time::timeout(
+                Duration::from_secs(180),
+                comfy.execute(
+                    &workflow,
+                    &json!({"prompt":"warmup","steps":1,"seed":0,"width":64,"height":64}),
+                    "warmup",
+                    &warmup,
+                    progress,
+                    CancellationToken::new(),
+                ),
+            )
+            .await
+            .context("ComfyUI warmup timed out")??;
+            let after = Telemetry::sample(&self.config.root).await.vram_used_mb();
+            ensure!(
+                before
+                    .vram_used_mb()
+                    .zip(after)
+                    .is_some_and(|(before, after)| after > before),
+                "ComfyUI warmup did not prove GPU allocation"
+            );
+            for artifact in artifacts {
+                tokio::fs::remove_file(artifact.path).await?;
+            }
+            self.loaded = Some((model_id.into(), version.into()));
+            self.served_model = Some(workflow.model_id.clone());
+            let runtime_version = self
+                .config
+                .comfyui
+                .as_ref()
+                .context("ComfyUI config missing")?
+                .runtime_version
+                .clone();
+            self.loaded_models.send_replace(json!([{"model_id":workflow.model_id,"version":workflow.version,"manifest_sha256":workflow.manifest_sha256,"runtime_version":runtime_version,"verified":true,"is_loaded":true}]));
+            self.healthy.store(true, Ordering::Release);
+            let client = self.client.clone();
+            let port = self.config.runtime_templates.comfyui_port;
+            let healthy = self.healthy.clone();
+            let loaded = self.loaded_models.clone();
+            self.log_tasks.push(tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if !client
+                        .get(format!("http://127.0.0.1:{port}/system_stats"))
+                        .timeout(Duration::from_secs(2))
+                        .send()
+                        .await
+                        .is_ok_and(|response| response.status().is_success())
+                    {
+                        healthy.store(false, Ordering::Release);
+                        loaded.send_replace(json!([]));
+                        break;
+                    }
+                }
+            }));
             return Ok(());
         }
         self.stop().await;
@@ -461,6 +592,53 @@ impl Runtime {
             _ = lease_expired(&mut lease, deadline) => Err(anyhow::anyhow!("Attempt lease/deadline expired")),
             result = operation => result,
         };
+        if result.is_err() {
+            self.stop().await;
+        }
+        result
+    }
+
+    pub async fn execute_media(
+        &mut self,
+        model: &str,
+        version: &str,
+        input: Value,
+        job: &str,
+        attempt: &str,
+        worker: &str,
+        session: &str,
+        token: &str,
+        cancel: CancellationToken,
+        mut lease: watch::Receiver<tokio::time::Instant>,
+        deadline: tokio::time::Instant,
+        output: mpsc::Sender<Value>,
+    ) -> Result<Value> {
+        let operation = async {
+            self.prepare(model, version).await?;
+            let workflow = self
+                .workflows
+                .iter()
+                .find(|workflow| workflow.model_id == model && workflow.version == version)
+                .context("Exact ComfyUI workload not installed")?
+                .clone();
+            let artifacts = self
+                .comfy
+                .as_mut()
+                .context("ComfyUI runtime is not configured")?
+                .execute(&workflow, &input, job, attempt, output, cancel.clone())
+                .await?;
+            super::comfyui::upload_artifacts(
+                &self.config,
+                worker,
+                session,
+                token,
+                job,
+                attempt,
+                artifacts,
+            )
+            .await
+        };
+        let result = tokio::select! {biased;_=cancel.cancelled()=>Err(anyhow::anyhow!("Attempt cancelled")),_ = lease_expired(&mut lease,deadline)=>Err(anyhow::anyhow!("Attempt lease/deadline expired")),result=operation=>result};
         if result.is_err() {
             self.stop().await;
         }
