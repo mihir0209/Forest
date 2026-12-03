@@ -7,6 +7,9 @@ pub mod scheduler;
 pub mod schema;
 pub mod store;
 pub mod ws;
+pub mod signing;
+pub mod deployments;
+mod lifecycle_api;
 
 use crate::db_pg::{PgLivePool, PgPooledClient};
 use serde_json::Value;
@@ -25,6 +28,7 @@ pub struct Cluster {
     pub(crate) transports: dashmap::DashMap<String, (String, mpsc::Sender<Value>)>,
     pub(crate) events_tx: broadcast::Sender<()>,
     pub(crate) model_limiter: Option<Arc<crate::ratelimit::RateLimiter>>,
+    pub(crate) signing: Option<Arc<signing::SigningService>>,
 }
 
 impl Cluster {
@@ -45,7 +49,14 @@ impl Cluster {
             transports: dashmap::DashMap::new(),
             events_tx: broadcast::channel(256).0,
             model_limiter,
+            signing: signing::SigningService::from_env().ok().map(Arc::new),
         })
+    }
+
+    pub fn with_signing(pool: Arc<PgLivePool>, signing: signing::SigningService) -> Arc<Self> {
+        let mut cluster = Self::new(Some(pool));
+        Arc::get_mut(&mut cluster).expect("new cluster is exclusive").signing = Some(Arc::new(signing));
+        cluster
     }
 
     pub fn is_ready(&self) -> bool {

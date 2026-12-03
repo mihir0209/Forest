@@ -2,7 +2,7 @@ use super::{
     Cluster,
     protocol::{self, Frame},
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use tokio_postgres::{Row, Transaction};
 
@@ -187,6 +187,7 @@ impl Cluster {
                 &[&worker],
             )
             .await?;
+        transaction.execute("UPDATE deployment_targets t SET status='CANCELLED',updated_at=now() FROM deployments d WHERE t.deployment_id=d.id AND d.status='CANCELLED' AND t.worker_id=$1 AND t.status='RUNNING' AND t.session_id IS DISTINCT FROM $2",&[&worker,&session]).await?;
         for model in models {
             ensure!(model["verified"] == true, "unverified inventory entry");
             let model_id = string(model, "model_id")?;
@@ -195,7 +196,8 @@ impl Cluster {
             let runtime = string(model, "runtime_version")?;
             ensure!(transaction.query_opt("SELECT id FROM model_versions WHERE model_id=$1 AND version=$2 AND manifest_sha256=$3 AND runtime_version=$4 AND NOT deprecated", &[&model_id,&version,&hash,&runtime]).await?.is_some(), "unknown or unverified model version");
             let loaded = false;
-            transaction.execute("INSERT INTO worker_models(worker_id,model_id,version,state,is_loaded,verified_at) VALUES($1,$2,$3,'active',$4,now()) ON CONFLICT(worker_id,model_id,version) DO UPDATE SET state='active',is_loaded=$4,verified_at=now()", &[&worker,&model_id,&version,&loaded]).await?;
+            let state = if model.get("active").map(|active|active.as_bool().context("Invalid active inventory flag")).transpose()?.unwrap_or(true) {"active"} else {"installed"};
+            transaction.execute("INSERT INTO worker_models(worker_id,model_id,version,state,is_loaded,verified_at) VALUES($1,$2,$3,$4,$5,now()) ON CONFLICT(worker_id,model_id,version) DO UPDATE SET state=$4,is_loaded=$5,verified_at=now()", &[&worker,&model_id,&version,&state,&loaded]).await?;
         }
         transaction
             .execute(

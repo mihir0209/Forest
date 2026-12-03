@@ -1,4 +1,4 @@
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -178,7 +178,17 @@ ALTER TABLE workers ADD COLUMN IF NOT EXISTS capacity INTEGER NOT NULL DEFAULT 1
 ALTER TABLE workers ADD COLUMN IF NOT EXISTS runtime_healthy BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 3 CHECK(max_attempts BETWEEN 1 AND 5);
-INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','6') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+ALTER TABLE deployments ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ NOT NULL DEFAULT now()+interval '1 day';
+ALTER TABLE deployments ADD COLUMN IF NOT EXISTS failure_threshold INTEGER NOT NULL DEFAULT 1 CHECK(failure_threshold BETWEEN 1 AND 14);
+ALTER TABLE deployment_targets ADD COLUMN IF NOT EXISTS envelope_json JSONB;
+ALTER TABLE deployment_targets ADD COLUMN IF NOT EXISTS seq_high_water BIGINT NOT NULL DEFAULT 0 CHECK(seq_high_water>=0);
+ALTER TABLE deployment_targets ADD COLUMN IF NOT EXISTS session_id TEXT REFERENCES worker_sessions(session_id);
+ALTER TABLE deployment_targets ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS operation_confirmations (
+    nonce_hash TEXT PRIMARY KEY, actor TEXT NOT NULL, request_sha256 TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL, consumed_at TIMESTAMPTZ
+);
+INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','7') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
 "#;
 
 pub async fn migrate(client: &mut tokio_postgres::Client) -> anyhow::Result<()> {

@@ -68,7 +68,10 @@ impl Journal {
                 attempt_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, lease_id TEXT NOT NULL,
                 session_id TEXT NOT NULL, assignment_sha256 TEXT NOT NULL,
                 state TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0,
-                result TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);")?;
+                result TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS operation_outbox (
+                operation_id TEXT NOT NULL REFERENCES operations(operation_id), seq INTEGER NOT NULL,
+                kind TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(operation_id,seq));")?;
         Ok(Self { connection })
     }
 
@@ -107,6 +110,29 @@ impl Journal {
     pub fn advance_sequence(&self, operation_id: &str, sequence: i64) -> anyhow::Result<bool> {
         anyhow::ensure!(sequence > 0, "Operation sequence must be positive");
         Ok(self.connection.execute("UPDATE operations SET seq_high_water=?2 WHERE operation_id=?1 AND seq_high_water < ?2", params![operation_id, sequence])? == 1)
+    }
+
+    pub fn operation_event(&mut self, operation: &str, kind: &str, mut data: serde_json::Value, terminal: Option<OperationState>) -> anyhow::Result<serde_json::Value> {
+        anyhow::ensure!(matches!(kind, "OP_PROGRESS" | "OP_RESULT"), "Invalid operation event type");
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sequence: i64 = transaction.query_row("UPDATE operations SET seq_high_water=seq_high_water+1 WHERE operation_id=?1 AND seq_high_water<1024 RETURNING seq_high_water", [operation], |row| row.get(0))?;
+        data["operation_id"] = serde_json::json!(operation);
+        data["seq"] = serde_json::json!(sequence);
+        data["event_type"] = serde_json::json!(kind);
+        let payload = serde_json::to_string(&data)?;
+        anyhow::ensure!(payload.len() <= 65536, "Operation event exceeds bound");
+        transaction.execute("INSERT INTO operation_outbox(operation_id,seq,kind,payload) VALUES(?1,?2,?3,?4)", params![operation,sequence,kind,payload])?;
+        if let Some(state) = terminal {
+            transaction.execute("UPDATE operations SET state=?2,result=?3,updated_at=CURRENT_TIMESTAMP WHERE operation_id=?1", params![operation,state.name(),payload])?;
+        }
+        transaction.commit()?;
+        Ok(data)
+    }
+
+    pub fn operation_events(&self, operation: &str, after: i64) -> anyhow::Result<Vec<serde_json::Value>> {
+        let mut statement = self.connection.prepare("SELECT payload FROM operation_outbox WHERE operation_id=?1 AND seq>?2 ORDER BY seq LIMIT 1024")?;
+        let rows = statement.query_map(params![operation,after], |row| row.get::<_,String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
     }
 
     pub fn checkpoint(&self, operation_id: &str, file_path: &str, bytes: u64, etag: Option<&str>) -> anyhow::Result<()> {

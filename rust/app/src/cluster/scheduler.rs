@@ -113,6 +113,9 @@ impl Cluster {
         self.last_loop
             .store(chrono::Utc::now().timestamp(), Ordering::Release);
         let _ = self.events_tx.send(());
+        for frame in self.reconcile_deployments().await? {
+            self.send(frame["worker_id"].as_str().unwrap_or_default(), frame["session_id"].as_str().unwrap_or_default(),frame.clone()).await;
+        }
         Ok(())
     }
 
@@ -130,7 +133,7 @@ impl Cluster {
                 continue;
             };
             let disk: i64 = job.get(6);
-            let worker=transaction.query_opt("SELECT w.id,w.active_session_id,CASE WHEN m.is_loaded THEN $6::bigint ELSE $3::bigint END FROM workers w JOIN worker_sessions s ON s.session_id=w.active_session_id JOIN worker_credentials c ON c.id=s.credential_id JOIN worker_models m ON m.worker_id=w.id AND m.model_id=$1 AND m.version=$2 WHERE w.status='online' AND NOT w.drained AND w.runtime_healthy AND w.last_heartbeat_at>now()-interval '20 seconds' AND s.status='active' AND s.registered AND s.master_id=$5 AND c.revoked_at IS NULL AND m.state='active' AND m.verified_at IS NOT NULL AND w.disk_free_bytes >= $4::bigint AND w.capacity > COALESCE((SELECT sum(l.slots_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0) AND w.vram_free_mb-COALESCE((SELECT sum(l.vram_mb_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0) >= CASE WHEN m.is_loaded THEN $6::bigint ELSE $3::bigint END ORDER BY m.is_loaded DESC,w.id LIMIT 1 FOR UPDATE OF w SKIP LOCKED", &[&model,&version,&cold_vram,&disk,&self.owner,&execution_vram]).await?;
+            let worker=transaction.query_opt("SELECT w.id,w.active_session_id,CASE WHEN m.is_loaded THEN $6::bigint ELSE $3::bigint END FROM workers w JOIN worker_sessions s ON s.session_id=w.active_session_id JOIN worker_credentials c ON c.id=s.credential_id JOIN worker_models m ON m.worker_id=w.id AND m.model_id=$1 AND m.version=$2 WHERE w.status='online' AND NOT w.drained AND w.runtime_healthy AND w.last_heartbeat_at>now()-interval '20 seconds' AND s.status='active' AND s.registered AND s.master_id=$5 AND c.revoked_at IS NULL AND m.state='active' AND m.verified_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM deployment_targets t WHERE t.worker_id=w.id AND t.status='RUNNING') AND w.disk_free_bytes >= $4::bigint AND w.capacity > COALESCE((SELECT sum(l.slots_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0) AND w.vram_free_mb-COALESCE((SELECT sum(l.vram_mb_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0) >= CASE WHEN m.is_loaded THEN $6::bigint ELSE $3::bigint END ORDER BY m.is_loaded DESC,w.id LIMIT 1 FOR UPDATE OF w SKIP LOCKED", &[&model,&version,&cold_vram,&disk,&self.owner,&execution_vram]).await?;
             let Some(worker) = worker else { continue };
             let id: &str = job.get(0);
             let worker_id: &str = worker.get(0);

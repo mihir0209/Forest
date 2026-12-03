@@ -135,9 +135,10 @@ async fn run(
                 let Ok(frame)=frame else {break};
                 if frame.session_id!=session {break;}
                 let response=match frame.kind.as_str() {
-                    "REGISTER" if !registered=>match cluster.register(&worker,&session,&frame.data).await {Ok(reconcile)=>{registered=true;heartbeat_by=tokio::time::Instant::now()+Duration::from_secs(20);Ok(Some(reconcile))},Err(err)=>Err(err)},
+                    "REGISTER"=>match cluster.register(&worker,&session,&frame.data).await {Ok(reconcile)=>{registered=true;heartbeat_by=tokio::time::Instant::now()+Duration::from_secs(20);Ok(Some(reconcile))},Err(err)=>Err(err)},
                     "HEARTBEAT" if registered=>match cluster.heartbeat(&worker,&session,&frame.data).await {Ok(renew)=>{heartbeat_by=tokio::time::Instant::now()+Duration::from_secs(20);Ok(Some(renew))},Err(err)=>Err(err)},
                     "JOB_ACCEPT"|"JOB_REJECT"|"TOKEN_BATCH"|"JOB_PROGRESS"|"JOB_COMPLETE"|"JOB_FAILED" if registered=>cluster.apply_frame(&worker,&frame).await.map(|_|None),
+                    "OP_PROGRESS"|"OP_RESULT" if registered=>cluster.apply_operation_frame(&worker,&frame).await.map(|_|None),
                     _=>Err(anyhow::anyhow!("unexpected worker frame")),
                 };
                 match response {Ok(Some(frame))=>if !matches!(tokio::time::timeout(Duration::from_secs(5),sink.send(Message::Text(frame.to_string().into()))).await,Ok(Ok(()))){break},Ok(None)=>(),Err(_)=>break}

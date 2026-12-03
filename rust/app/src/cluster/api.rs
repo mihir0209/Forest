@@ -17,6 +17,7 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 
 pub fn router(state: AppState, cluster: Arc<Cluster>) -> Router {
     Router::new()
+        .merge(super::lifecycle_api::router())
         .route("/ready", get(ready))
         .route("/v1/admin/workers", get(workers))
         .route("/v1/admin/workers/enroll", post(enroll))
@@ -27,7 +28,7 @@ pub fn router(state: AppState, cluster: Arc<Cluster>) -> Router {
         .route("/v1/jobs/{id}/events", get(events))
         .route("/v1/jobs/{id}/cancel", post(cancel))
         .route("/ws/v1/workers", get(super::ws::upgrade))
-        .layer(DefaultBodyLimit::max(131_072))
+        .layer(DefaultBodyLimit::max(262_144))
         .layer(middleware::from_fn(boundary))
         .layer(Extension(cluster))
         .with_state(state)

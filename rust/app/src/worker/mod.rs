@@ -6,6 +6,9 @@ pub mod connection;
 pub mod runtime;
 pub mod sse;
 pub mod telemetry;
+pub mod operations;
+mod downloads;
+mod lifecycle_fs;
 
 use anyhow::{bail, Context};
 use config::WorkerConfig;
@@ -15,6 +18,14 @@ use zeroize::Zeroizing;
 
 pub async fn dispatch(args: &[String]) -> anyhow::Result<()> {
     let command = args.first().map(String::as_str).unwrap_or("help");
+    if command=="verify-release" {
+        anyhow::ensure!(args.len()==9,"Usage: 9r worker verify-release --public-key PATH --manifest PATH --signature PATH --binary PATH");
+        let mut paths=std::collections::HashMap::new();
+        for pair in args[1..].chunks_exact(2) {anyhow::ensure!(["--public-key","--manifest","--signature","--binary"].contains(&pair[0].as_str()) && paths.insert(pair[0].as_str(),std::path::Path::new(&pair[1])).is_none(),"Invalid release verifier arguments");}
+        operations::verify_release(paths["--public-key"],paths["--manifest"],paths["--signature"],paths["--binary"])?;
+        println!("Signed release verified");
+        return Ok(());
+    }
     if matches!(command, "help" | "--help" | "-h") || args.iter().skip(1).any(|value| matches!(value.as_str(), "--help" | "-h")) {
         println!("9r worker init --worker-id PC01 --control-url wss://master/ws/v1/workers [--root PATH] [--token-stdin]\n9r worker run|status|install-service|uninstall-service [--config PATH]");
         return Ok(());

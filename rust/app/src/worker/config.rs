@@ -13,6 +13,20 @@ pub struct WorkerConfig {
     pub runtime_templates: RuntimeTemplates,
     #[serde(default)]
     pub llama: Option<LlamaConfig>,
+    #[serde(default)]
+    pub lifecycle: LifecycleConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LifecycleConfig {
+    pub repository_bases: Vec<String>,
+    pub max_bytes_per_second: u64,
+    pub max_storage_bytes: u64,
+}
+
+impl Default for LifecycleConfig {
+    fn default() -> Self { Self { repository_bases:Vec::new(),max_bytes_per_second:16*1024*1024,max_storage_bytes:1<<40 } }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,7 +76,7 @@ impl WorkerConfig {
     pub fn new(worker_id: &str, control_url: &str, root: PathBuf) -> anyhow::Result<Self> {
         let config = Self {
             worker_id: worker_id.into(), control_url: control_url.into(), root,
-            heartbeat_secs: 5, runtime_templates: RuntimeTemplates::default(), llama: None,
+            heartbeat_secs: 5, runtime_templates: RuntimeTemplates::default(), llama: None, lifecycle:LifecycleConfig::default(),
         };
         config.validate()?;
         Ok(config)
@@ -70,6 +84,8 @@ impl WorkerConfig {
 
     pub fn validate(&self) -> anyhow::Result<()> {
         validate_worker_id(&self.worker_id)?;
+        anyhow::ensure!((1024..=1024*1024*1024).contains(&self.lifecycle.max_bytes_per_second) && self.lifecycle.max_storage_bytes>0 && self.lifecycle.max_storage_bytes<=crate::cluster::signing::MAX_PACKAGE_BYTES && self.lifecycle.repository_bases.len()<=16, "Invalid lifecycle limits");
+        for base in &self.lifecycle.repository_bases { anyhow::ensure!(crate::cluster::signing::https_url(base)?.query().is_none(), "Repository base cannot contain credentials"); }
         let url = url::Url::parse(&self.control_url).context("Invalid control URL")?;
         if url.scheme() != "wss" || url.host_str().is_none() || !url.username().is_empty()
             || self.control_url.split_once("://").map(|(_, tail)| tail.split('/').next().unwrap_or("").contains('@')).unwrap_or(true)

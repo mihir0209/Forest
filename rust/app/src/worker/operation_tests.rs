@@ -1,0 +1,352 @@
+use super::*;
+#[cfg(unix)]
+use crate as worker_fixture_api;
+use crate::cluster::{
+    protocol,
+    signing::{Manifest, ModelFile, Operation, SigningService},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, atomic::AtomicBool},
+};
+#[cfg(unix)]
+#[path = "../../tests/fixtures/worker.rs"]
+mod fixture;
+
+fn signer(config: &WorkerConfig) -> (SigningService, Ed25519KeyPair) {
+    let document = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let key = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
+    std::fs::write(
+        config.root.join("config/deployment-public.pem"),
+        STANDARD.encode(key.public_key().as_ref()),
+    )
+    .unwrap();
+    (
+        SigningService::new(Some(&STANDARD.encode(document.as_ref())), None, vec![]).unwrap(),
+        key,
+    )
+}
+
+fn worker() -> WorkerConfig {
+    let config = WorkerConfig::new(
+        "PC01",
+        "wss://master.test/ws/v1/workers",
+        std::env::temp_dir().join(format!("forest-operation-{}", protocol::identifier())),
+    )
+    .unwrap();
+    config.create_layout().unwrap();
+    config
+}
+
+fn operation(action: Action, manifest: Option<SignedManifest>) -> Operation {
+    let now = chrono::Utc::now().timestamp();
+    Operation {
+        operation_id: protocol::identifier(),
+        nonce: protocol::identifier(),
+        target_worker_id: "PC01".into(),
+        action,
+        manifest_sha256: manifest
+            .as_ref()
+            .map(|signed| signed.manifest.digest().unwrap())
+            .unwrap_or_default(),
+        issued_at: now,
+        expires_at: now + 600,
+        model_id: manifest
+            .as_ref()
+            .map(|signed| signed.manifest.model_id.clone()),
+        version: manifest
+            .as_ref()
+            .map(|signed| signed.manifest.version.clone()),
+        manifest,
+        sources: BTreeMap::new(),
+    }
+}
+
+fn package(
+    config: &WorkerConfig,
+    key: &Ed25519KeyPair,
+    version: &str,
+    body: &[u8],
+) -> SignedManifest {
+    let manifest = Manifest {
+        model_id: "pine".into(),
+        version: version.into(),
+        runtime: "llama.cpp".into(),
+        workload: "text".into(),
+        runtime_version: "fixture-1".into(),
+        min_vram_mb: 100,
+        min_disk_bytes: body.len() as u64,
+        execution_vram_mb: Some(json!(20)),
+        files: vec![ModelFile {
+            path: "weights.gguf".into(),
+            source_id: "source".into(),
+            bytes: body.len() as u64,
+            sha256: signing::sha256(body),
+        }],
+    };
+    let signed = SignedManifest {
+        signature_b64: STANDARD.encode(key.sign(&signing::canonical(&manifest).unwrap()).as_ref()),
+        manifest,
+    };
+    let destination = package_path(config, "pine", version).unwrap();
+    std::fs::create_dir_all(&destination).unwrap();
+    std::fs::write(destination.join("weights.gguf"), body).unwrap();
+    std::fs::write(
+        destination.join("forest.manifest.json"),
+        serde_json::to_vec(&signed).unwrap(),
+    )
+    .unwrap();
+    lifecycle_fs::immutable_tree(&destination).unwrap();
+    signed
+}
+
+async fn execute_signed(
+    config: &WorkerConfig,
+    runtime: Runtime,
+    signed: SignedOperation,
+) -> (Runtime, Result<Value>, Vec<Value>) {
+    let mut journal = Journal::open(&config.root.join("state/operations.sqlite")).unwrap();
+    assert_eq!(
+        accept(config, &mut journal, &signed).unwrap(),
+        BeginOutcome::New
+    );
+    let (output, mut events) = mpsc::channel(32);
+    let task = tokio::spawn(run(
+        config.clone(),
+        runtime,
+        signed,
+        CancellationToken::new(),
+        output,
+    ));
+    let mut observed = Vec::new();
+    while let Some(event) = events.recv().await {
+        observed.push(event);
+    }
+    let (runtime, result) = task.await.unwrap();
+    (runtime, result, observed)
+}
+
+#[tokio::test]
+async fn durable_operation_replay_nonce_and_signature_guards_survive_restart() {
+    let config = worker();
+    let (service, key) = signer(&config);
+    let signed = service.sign(operation(Action::GetStatus, None)).unwrap();
+    let runtime = Runtime::new(config.clone(), Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    let (_, result, events) = execute_signed(&config, runtime, signed.clone()).await;
+    assert!(result.is_ok());
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["seq"], 1);
+    assert_eq!(events[1]["seq"], 2);
+    let mut reopened = Journal::open(&config.root.join("state/operations.sqlite")).unwrap();
+    assert_eq!(
+        accept(&config, &mut reopened, &signed).unwrap(),
+        BeginOutcome::Existing(OperationState::Succeeded)
+    );
+    assert_eq!(
+        reopened
+            .operation_events(&signed.operation.operation_id, 0)
+            .unwrap(),
+        events
+    );
+    let mut reused = signed.operation.clone();
+    reused.operation_id = protocol::identifier();
+    assert!(accept(&config, &mut reopened, &service.sign(reused).unwrap()).is_err());
+    let mut modified = signed.clone();
+    modified.operation.action = Action::Drain;
+    assert!(accept(&config, &mut reopened, &modified).is_err());
+    for (worker, issued, expires) in [("PC02", -1, 600), ("PC01", 100, 600), ("PC01", -600, -1)] {
+        let mut invalid = operation(Action::GetStatus, None);
+        invalid.target_worker_id = worker.into();
+        let now = chrono::Utc::now().timestamp();
+        invalid.issued_at = now + issued;
+        invalid.expires_at = now + expires;
+        let signed = SignedOperation {
+            signature_b64: STANDARD
+                .encode(key.sign(&signing::canonical(&invalid).unwrap()).as_ref()),
+            operation: invalid,
+        };
+        assert!(accept(&config, &mut reopened, &signed).is_err());
+    }
+    let fresh = service.sign(operation(Action::GetStatus, None)).unwrap();
+    accept(&config, &mut reopened, &fresh).unwrap();
+    reopened
+        .transition(&fresh.operation.operation_id, OperationState::Running, None)
+        .unwrap();
+    drop(reopened);
+    let mut restarted = Journal::open(&config.root.join("state/operations.sqlite")).unwrap();
+    assert_eq!(restarted.interrupt_running().unwrap(), 1);
+    assert_eq!(
+        accept(&config, &mut restarted, &fresh).unwrap(),
+        BeginOutcome::Existing(OperationState::Interrupted)
+    );
+    std::fs::remove_dir_all(config.root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn health_tested_atomic_switch_rolls_back_and_signed_unload_delete_drain_resume_share_runtime()
+ {
+    let fixture = fixture::Fixture::new("lifecycle").await;
+    let config = &fixture.config;
+    let (service, key) = signer(config);
+    let good = package(config, &key, "v1", b"GGUF good fixture");
+    let bad = package(config, &key, "v2", b"GGUFfail fixture");
+    let mut runtime = Runtime::new(config.clone(), Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    assert!(
+        runtime
+            .inventory()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| record["model_id"] == "pine" && record["active"] == false)
+    );
+    let switched = execute_signed(
+        config,
+        runtime,
+        service
+            .sign(operation(Action::SwitchModel, Some(good.clone())))
+            .unwrap(),
+    )
+    .await;
+    runtime = switched.0;
+    assert!(switched.1.is_ok());
+    assert!(runtime.healthy());
+    let initial_pid = fixture::wait_file(&config.root.join("runtime.pid"))
+        .await
+        .trim()
+        .parse::<i32>()
+        .unwrap();
+    let pointer = lifecycle_fs::read(&config.root.join("state/active-models.json"), 65536).unwrap();
+    assert_eq!(
+        active_models(config).unwrap().current.unwrap().version,
+        "v1"
+    );
+    let rollback = execute_signed(
+        config,
+        runtime,
+        service
+            .sign(operation(Action::SwitchModel, Some(bad.clone())))
+            .unwrap(),
+    )
+    .await;
+    runtime = rollback.0;
+    assert!(rollback.1.is_err());
+    assert!(
+        rollback
+            .2
+            .iter()
+            .any(|event| event["stage"] == "rolled_back")
+    );
+    assert!(
+        runtime.healthy(),
+        "previous runtime must pass readiness after rollback"
+    );
+    assert_eq!(
+        lifecycle_fs::read(&config.root.join("state/active-models.json"), 65536).unwrap(),
+        pointer
+    );
+    fixture::assert_process_stopped(initial_pid).await;
+    let failed_delete = execute_signed(
+        config,
+        runtime,
+        service
+            .sign(operation(Action::DeleteModel, Some(good.clone())))
+            .unwrap(),
+    )
+    .await;
+    runtime = failed_delete.0;
+    assert!(failed_delete.1.is_err());
+    assert!(config.root.join("models/pine/v1/weights.gguf").exists());
+    let unloaded = execute_signed(
+        config,
+        runtime,
+        service
+            .sign(operation(Action::UnloadModel, Some(good.clone())))
+            .unwrap(),
+    )
+    .await;
+    runtime = unloaded.0;
+    assert!(unloaded.1.is_ok());
+    assert_eq!(*runtime.loaded_models().borrow(), json!([]));
+    assert!(active_models(config).unwrap().current.is_none());
+    let deleted = execute_signed(
+        config,
+        runtime,
+        service
+            .sign(operation(Action::DeleteModel, Some(good)))
+            .unwrap(),
+    )
+    .await;
+    runtime = deleted.0;
+    assert!(deleted.1.is_ok());
+    assert!(!config.root.join("models/pine/v1").exists());
+    let drained = execute_signed(
+        config,
+        runtime,
+        service.sign(operation(Action::Drain, None)).unwrap(),
+    )
+    .await;
+    runtime = drained.0;
+    assert!(drained.1.is_ok());
+    assert!(active_models(config).unwrap().drained);
+    let resumed = execute_signed(
+        config,
+        runtime,
+        service.sign(operation(Action::Resume, None)).unwrap(),
+    )
+    .await;
+    runtime = resumed.0;
+    assert!(resumed.1.is_ok());
+    assert!(!active_models(config).unwrap().drained);
+    runtime.stop().await;
+}
+
+#[test]
+fn release_verifier_authenticates_exact_raw_bytes_and_bounded_executable() {
+    let config = worker();
+    let (_, key) = signer(&config);
+    let binary = config.root.join("9r-windows-x64.exe");
+    std::fs::write(&binary, b"trusted signed executable fixture").unwrap();
+    let manifest = config.root.join("release.json");
+    let signature = config.root.join("release.json.sig");
+    let bytes=serde_json::to_vec_pretty(&json!({"format":"forest-release-v1","filename":"9r-windows-x64.exe","bytes":std::fs::metadata(&binary).unwrap().len(),"sha256":downloads::file_hash(&binary).unwrap()})).unwrap();
+    std::fs::write(&manifest, &bytes).unwrap();
+    std::fs::write(&signature, key.sign(&bytes).as_ref()).unwrap();
+    verify_release(
+        &config.root.join("config/deployment-public.pem"),
+        &manifest,
+        &signature,
+        &binary,
+    )
+    .unwrap();
+    let mut changed = bytes.clone();
+    changed.push(b'\n');
+    std::fs::write(&manifest, changed).unwrap();
+    assert!(
+        verify_release(
+            &config.root.join("config/deployment-public.pem"),
+            &manifest,
+            &signature,
+            &binary
+        )
+        .is_err()
+    );
+    std::fs::write(&manifest, bytes).unwrap();
+    std::fs::write(&binary, b"modified").unwrap();
+    assert!(
+        verify_release(
+            &config.root.join("config/deployment-public.pem"),
+            &manifest,
+            &signature,
+            &binary
+        )
+        .is_err()
+    );
+    std::fs::remove_dir_all(config.root).unwrap();
+}

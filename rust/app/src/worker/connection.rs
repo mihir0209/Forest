@@ -55,6 +55,23 @@ impl<T> Drop for AbortTask<T> {
     }
 }
 
+struct OperationTask {
+    signed: crate::cluster::signing::SignedOperation,
+    task: Option<JoinHandle<(Runtime,Result<Value>)>>,
+    cancel: CancellationToken,
+    terminal: Option<Value>,
+    restart: bool,
+}
+
+impl Drop for OperationTask {
+    fn drop(&mut self) {self.cancel.cancel(); if let Some(task)=&self.task {task.abort();}}
+}
+
+#[derive(Debug)]
+struct RestartAgent;
+impl std::fmt::Display for RestartAgent {fn fmt(&self,formatter:&mut std::fmt::Formatter<'_>)->std::fmt::Result {formatter.write_str("Signed agent restart requested")}}
+impl std::error::Error for RestartAgent {}
+
 pub async fn run(config: WorkerConfig) -> Result<()> {
     config.validate()?;
     let shutdown = CancellationToken::new();
@@ -64,7 +81,7 @@ pub async fn run(config: WorkerConfig) -> Result<()> {
         signal.cancel();
     }));
     let url = config.control_url.clone();
-    run_inner(config, url, shutdown).await
+    run_restarting(config,url,shutdown,true).await
 }
 
 /// Explicit transport for integration tests; never selected by CLI/configuration.
@@ -90,7 +107,20 @@ pub async fn run_loopback_test(
             && parsed.fragment().is_none(),
         "Test WebSocket must be explicit IP loopback without credentials/query"
     );
-    run_inner(config, url.into(), shutdown).await
+    run_restarting(config,url.into(),shutdown,false).await
+}
+
+async fn run_restarting(mut config:WorkerConfig,mut url:String,shutdown:CancellationToken,reload:bool)->Result<()> {
+    loop {
+        let result=run_inner(config.clone(),url.clone(),shutdown.clone()).await;
+        if result.as_ref().is_err_and(|error|error.downcast_ref::<RestartAgent>().is_some()) && !shutdown.is_cancelled() {
+            let path=config.root.join("config/worker.json");
+            if reload || path.exists() {config=WorkerConfig::load(&path)?;}
+            if reload {url=config.control_url.clone();}
+            continue;
+        }
+        return result;
+    }
 }
 
 async fn run_inner(config: WorkerConfig, url: String, shutdown: CancellationToken) -> Result<()> {
@@ -132,8 +162,12 @@ async fn run_inner(config: WorkerConfig, url: String, shutdown: CancellationToke
             runtime.stop().await;
         }
         journal.interrupt_attempts()?;
+        journal.interrupt_running()?;
         if shutdown.is_cancelled() {
             break;
+        }
+        if result.as_ref().is_err_and(|error|error.downcast_ref::<RestartAgent>().is_some()) {
+            return result;
         }
         if result.as_ref().is_err_and(|error| {
             error
@@ -271,11 +305,22 @@ async fn registered_session(
     )));
     let (batches_tx, mut batches) = mpsc::channel::<Value>(32);
     let mut active: Option<Active> = None;
+    let mut operation: Option<OperationTask> = None;
+    let (operation_tx,mut operation_events)=mpsc::channel::<Value>(32);
     let mut reconciled = false;
     let mut master_by = Instant::now() + Duration::from_secs(20);
     let mut monitor = tokio::time::interval(Duration::from_secs(1));
     let result = async {
         loop {
+            if active.is_none() && operation.as_ref().is_some_and(|operation|operation.task.is_none() && operation.terminal.is_none()) {
+                let pending=operation.as_mut().context("Missing operation")?;
+                let owned=runtime.take().context("Runtime missing")?;
+                let signed=pending.signed.clone();
+                let config=config.clone();
+                let cancel=pending.cancel.clone();
+                let output=operation_tx.clone();
+                pending.task=Some(tokio::spawn(super::operations::run(config,owned,signed,cancel,output)));
+            }
             // A completed task can still have unsent output. Keep its fence
             // alive until the writer confirms its terminal write, and clean up
             // before replacing queued success with one cancellation/failure ack.
@@ -297,9 +342,17 @@ async fn registered_session(
                 result = &mut writer.0 => { result??; bail!("Control writer stopped"); }
                 terminal = terminals.recv() => {
                     let attempt = terminal.context("Control writer receipt channel closed")?;
+                    if let Some(id)=attempt.strip_prefix("operation:") {
+                        if operation.as_ref().is_some_and(|operation|operation.signed.operation.operation_id==id && operation.task.is_none()) {
+                            let restart=operation.take().is_some_and(|operation|operation.restart);
+                            if restart {return Err(RestartAgent.into());}
+                            if active.is_none() && runtime.as_mut().is_some_and(|runtime|!runtime.healthy()) {start_warmup(runtime,&mut active)?;}
+                        }
+                        continue;
+                    }
                     ensure!(active.as_ref().and_then(|active| active.identity.as_ref()).is_some_and(|identity| identity.attempt_id == attempt), "Unexpected terminal write receipt");
                     active.take();
-                    if runtime.as_mut().is_some_and(|runtime| !runtime.healthy()) { start_warmup(runtime, &mut active)?; }
+                    if operation.is_none() && runtime.as_mut().is_some_and(|runtime| !runtime.healthy()) { start_warmup(runtime, &mut active)?; }
                 }
                 frame = source.next() => {
                     let frame = match frame { Some(Ok(Message::Text(text))) => Frame::decode_master(&text)?, Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue, _ => bail!("Control connection closed") };
@@ -313,7 +366,7 @@ async fn registered_session(
                             }
                             reconciled = true;
                             master_by = Instant::now() + Duration::from_secs(20);
-                            if active.is_none() { start_warmup(runtime, &mut active)?; }
+                            if active.is_none() && operation.is_none() { start_warmup(runtime, &mut active)?; }
                         }
                         "LEASE_RENEW" if reconciled => {
                             master_by = Instant::now() + Duration::from_secs(20);
@@ -333,7 +386,7 @@ async fn registered_session(
                             let identity = AttemptIdentity { job_id:frame.field("job_id")?.into(), attempt_id:frame.field("attempt_id")?.into(), lease_id:frame.field("lease_id")?.into(), session_id:session.clone() };
                             ensure!(frame.data["worker_id"] == config.worker_id, "Assignment worker mismatch");
                             if !matches!(journal.begin_attempt(&identity, &frame.data)?, BeginOutcome::New) { continue; }
-                            let can_run = active.is_none() && healthy.load(Ordering::Acquire) && frame.data["request"]["workload"] == "text" && runtime.as_ref().is_some_and(|runtime| runtime.supports(frame.data["model_id"].as_str().unwrap_or(""), frame.data["model_version"].as_str().unwrap_or("")));
+                            let can_run = operation.is_none() && active.is_none() && healthy.load(Ordering::Acquire) && frame.data["request"]["workload"] == "text" && super::operations::is_active(config,frame.data["model_id"].as_str().unwrap_or(""),frame.data["model_version"].as_str().unwrap_or("")) && runtime.as_ref().is_some_and(|runtime| runtime.supports(frame.data["model_id"].as_str().unwrap_or(""), frame.data["model_version"].as_str().unwrap_or("")));
                             if !can_run {
                                 emit(&outgoing, &identity, "JOB_REJECT", json!({"reason":"Worker busy, workload unsupported, or exact model unavailable"}), None)?;
                                 journal.finish_attempt(&identity.attempt_id, OperationState::Failed, None)?;
@@ -360,8 +413,41 @@ async fn registered_session(
                                 if active.identity.as_ref().is_some_and(|identity| matches_attempt(&frame.data, identity)) { active.cancelled_by_master = true; active.cancel.cancel(); }
                             }
                         }
+                        "MODEL_OPERATION" if reconciled => {
+                            let signed:crate::cluster::signing::SignedOperation=serde_json::from_value(frame.data["signed"].clone()).context("Invalid signed operation")?;
+                            ensure!(operation.as_ref().is_none_or(|pending|pending.signed.operation.operation_id==signed.operation.operation_id),"Another signed operation is pending");
+                            let outcome=super::operations::accept(config,journal,&signed)?;
+                            let id=&signed.operation.operation_id;
+                            if operation.is_some() {continue;}
+                            for event in journal.operation_events(id,0)? {emit_operation(&outgoing,&session,event).await?;}
+                            if matches!(outcome,BeginOutcome::Existing(OperationState::Succeeded|OperationState::Failed)) {continue;}
+                            if let Some(active)=active.as_ref().filter(|active|active.identity.is_none()) {active.cancel.cancel();}
+                            operation=Some(OperationTask {signed,task:None,cancel:CancellationToken::new(),terminal:None,restart:false});
+                        }
                         _ => bail!("Unexpected or unsigned master command"),
                     }
+                }
+                event=operation_events.recv(), if operation.is_some()=>{
+                    let event=event.context("Operation output closed")?;
+                    if event["event_type"]=="OP_RESULT" {
+                        operation.as_mut().context("Missing operation")?.terminal=Some(event);
+                    } else {emit_operation(&outgoing,&session,event).await?;}
+                }
+                completed=operation_finished(&mut operation)=>{
+                    let (returned,result)=completed?;
+                    let pending=operation.as_mut().context("Missing operation result")?;
+                    pending.task.take();
+                    pending.restart=result.as_ref().is_ok_and(|result|result["restart_agent"]==true);
+                    *runtime=Some(returned);
+                    while let Ok(event)=operation_events.try_recv() {
+                        if event["event_type"]=="OP_RESULT" {pending.terminal=Some(event);} else {emit_operation(&outgoing,&session,event).await?;}
+                    }
+                    let metrics=telemetry.borrow().clone();
+                    let register=json!({"models":runtime.as_ref().context("Runtime missing")?.inventory(),"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":[]});
+                    emit_raw(&outgoing,&session,"REGISTER",register).await?;
+                    let terminal=match pending.terminal.clone() {Some(terminal)=>terminal,None=>journal.operation_event(&pending.signed.operation.operation_id,"OP_RESULT",json!({"stage":"failed","success":false,"error_code":"operation_failed"}),Some(OperationState::Failed))?};
+                    pending.terminal=Some(terminal.clone());
+                    emit_operation(&outgoing,&session,terminal).await?;
                 }
                 result = finished(&mut active) => {
                     let (mut returned, outcome) = result?;
@@ -401,6 +487,15 @@ async fn registered_session(
             }
         }
     }.await;
+    if let Some(mut pending)=operation.take() {
+        pending.cancel.cancel();
+        if let Some(task)=pending.task.as_mut() {
+            match tokio::time::timeout(Duration::from_secs(3),&mut *task).await {
+                Ok(Ok((mut returned,_)))=>{returned.stop().await;*runtime=Some(returned);},
+                _=>{task.abort();let _=task.await;}
+            }
+        }
+    }
     if let Some(mut pending) = active.take() {
         pending.cancel.cancel();
         if let Some(task) = pending.task.as_mut() {
@@ -422,7 +517,7 @@ async fn registered_session(
 fn start_warmup(runtime: &mut Option<Runtime>, active: &mut Option<Active>) -> Result<()> {
     let owned = runtime.as_ref().context("Runtime missing")?;
     let inventory = owned.inventory();
-    let Some(model) = inventory.as_array().and_then(|models| models.first()) else {
+    let Some(model) = inventory.as_array().and_then(|models| models.iter().find(|model|model["active"]!=false)) else {
         return Ok(());
     };
     let model_id = model["model_id"]
@@ -455,6 +550,19 @@ fn start_warmup(runtime: &mut Option<Runtime>, active: &mut Option<Active>) -> R
         failure_queued: false,
     });
     Ok(())
+}
+
+async fn operation_finished(operation:&mut Option<OperationTask>)->Result<(Runtime,Result<Value>)> {
+    match operation.as_mut().and_then(|operation|operation.task.as_mut()) {Some(task)=>Ok(task.await?),None=>std::future::pending().await}
+}
+
+async fn emit_raw(outgoing:&mpsc::Sender<writer::Outbound>,session:&str,kind:&str,data:Value)->Result<()> {
+    outgoing.send(writer::Outbound {identity:AttemptIdentity {job_id:String::new(),attempt_id:String::new(),lease_id:String::new(),session_id:session.into()},kind:kind.into(),data,fence:None}).await.context("Operation socket queue closed")
+}
+
+async fn emit_operation(outgoing:&mpsc::Sender<writer::Outbound>,session:&str,mut event:Value)->Result<()> {
+    let kind=event.as_object_mut().and_then(|event|event.remove("event_type")).and_then(|kind|kind.as_str().map(str::to_owned)).context("Invalid durable operation event")?;
+    emit_raw(outgoing,session,&kind,event).await
 }
 
 async fn finished(active: &mut Option<Active>) -> Result<(Runtime, Result<Value>)> {

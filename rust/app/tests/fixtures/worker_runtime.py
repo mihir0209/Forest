@@ -14,10 +14,10 @@ assert len(args) == 12, args
 assert args[0] == "-m" and args[2:4] == ["--host", "127.0.0.1"]
 assert args[4] == "--port" and args[6:8] == ["-ngl", "99"]
 assert args[8] == "-c" and args[10:12] == ["--parallel", "1"]
-assert pathlib.Path(args[1]) in [root / "models/tree.gguf", root / "models/tree2.gguf"]
+assert pathlib.Path(args[1]) in [root / "models/tree.gguf", root / "models/tree2.gguf"] or (mode == "lifecycle" and pathlib.Path(args[1]).is_relative_to(root / "models"))
 root.joinpath("runtime.pid").write_text(str(os.getpid()))
 root.joinpath("runtime.args").write_text(json.dumps(args))
-if mode == "crash":
+if mode == "crash" or (mode == "lifecycle" and pathlib.Path(args[1]).read_bytes().startswith(b"GGUFfail")):
     sys.exit(12)
 descendant = subprocess.Popen(["/bin/sleep", "300"])
 root.joinpath("descendant.pid").write_text(str(descendant.pid))

@@ -110,6 +110,7 @@ pub fn verify_file(root: &Path, relative: &Path, hash: &str, immutable: bool) ->
 
 pub fn verify_inventory(config: &WorkerConfig) -> Result<Vec<ApprovedModel>> {
     config.validate()?;
+    let managed = super::operations::managed_llama(config)?;
     let Some(llama) = &config.llama else {
         return Ok(Vec::new());
     };
@@ -126,12 +127,17 @@ pub fn verify_inventory(config: &WorkerConfig) -> Result<Vec<ApprovedModel>> {
             models.push(model.clone());
         }
     }
+    for model in managed {
+        ensure!(!models.iter().any(|existing|existing.model_id==model.model_id && existing.version==model.version), "Managed and configured model identity conflict");
+        models.push(model);
+    }
     Ok(models)
 }
 
 pub struct Runtime {
     config: WorkerConfig,
     inventory: Vec<ApprovedModel>,
+    managed: Vec<(crate::cluster::signing::SignedManifest,bool)>,
     child: Option<SupervisedChild>,
     loaded: Option<(String, String)>,
     loaded_models: watch::Sender<Value>,
@@ -146,9 +152,11 @@ impl Runtime {
     pub async fn new(config: WorkerConfig, healthy: Arc<AtomicBool>) -> Result<Self> {
         let checked = config.clone();
         let inventory = tokio::task::spawn_blocking(move || verify_inventory(&checked)).await??;
+        let managed = super::operations::managed(&config,false)?;
         Ok(Self {
             config,
             inventory,
+            managed,
             child: None,
             loaded: None,
             loaded_models: watch::channel(json!([])).0,
@@ -171,7 +179,21 @@ impl Runtime {
             .as_ref()
             .map(|runtime| runtime.runtime_version.as_str())
             .unwrap_or("");
-        json!(self.inventory.iter().map(|model| json!({"model_id":model.model_id,"version":model.version,"manifest_sha256":model.manifest_sha256,"runtime_version":runtime_version,"verified":true,"is_loaded":self.loaded.as_ref().is_some_and(|loaded| loaded.0 == model.model_id && loaded.1 == model.version)})).collect::<Vec<_>>())
+        let mut records = self.inventory.iter().map(|model| json!({"model_id":model.model_id,"version":model.version,"manifest_sha256":model.manifest_sha256,"runtime_version":runtime_version,"verified":true,"active":super::operations::is_active(&self.config,&model.model_id,&model.version),"is_loaded":self.loaded.as_ref().is_some_and(|loaded| loaded.0 == model.model_id && loaded.1 == model.version)})).collect::<Vec<_>>();
+        for (signed,_) in &self.managed {
+            let model=&signed.manifest;
+            if !records.iter().any(|record|record["model_id"]==model.model_id && record["version"]==model.version) {
+                records.push(json!({"model_id":model.model_id,"version":model.version,"manifest_sha256":model.digest().unwrap_or_default(),"runtime_version":model.runtime_version,"verified":true,"active":false,"is_loaded":false}));
+            }
+        }
+        json!(records)
+    }
+
+    pub async fn refresh_inventory(&mut self) -> Result<()> {
+        let config=self.config.clone();
+        self.inventory=tokio::task::spawn_blocking(move ||verify_inventory(&config)).await??;
+        self.managed=super::operations::managed(&self.config,false)?;
+        Ok(())
     }
 
     /// At most one proved loaded identity; independent control writers can observe

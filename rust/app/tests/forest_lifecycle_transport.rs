@@ -1,0 +1,269 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::{SinkExt, StreamExt};
+use ninerouter::{
+    cluster::{
+        protocol,
+        signing::{Action, Operation, SignedOperation, SigningService},
+    },
+    worker::{
+        config::WorkerConfig, connection::run_loopback_test, journal::Journal,
+        operations::active_models, process::InstanceLock, secrets,
+    },
+};
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, time::Duration};
+use tokio_util::sync::CancellationToken;
+type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+async fn read(socket: &mut Socket) -> Value {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            match socket.next().await.unwrap().unwrap() {
+                tokio_tungstenite::tungstenite::Message::Text(text) => {
+                    return serde_json::from_str(&text).unwrap();
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+async fn send(socket: &mut Socket, kind: &str, session: &str, data: Value) {
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            protocol::envelope(kind, session, data).to_string().into(),
+        ))
+        .await
+        .unwrap();
+}
+
+async fn handshake(listener: &tokio::net::TcpListener, token: &str) -> (Socket, String) {
+    let (socket, _) = tokio::time::timeout(Duration::from_secs(8), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+    let auth = read(&mut socket).await;
+    assert_eq!(auth["type"], "AUTH");
+    assert_eq!(auth["token"], token);
+    let session = protocol::identifier();
+    send(
+        &mut socket,
+        "AUTH_OK",
+        &session,
+        json!({"worker_id":"PC01","heartbeat_seconds":5,"stale_seconds":20}),
+    )
+    .await;
+    assert_eq!(read(&mut socket).await["type"], "REGISTER");
+    send(
+        &mut socket,
+        "RECONCILE",
+        &session,
+        json!({"attempts":[],"unknown_attempt_action":"cancel"}),
+    )
+    .await;
+    (socket, session)
+}
+
+fn signed(service: &SigningService, action: Action) -> SignedOperation {
+    let now = chrono::Utc::now().timestamp();
+    service
+        .sign(Operation {
+            operation_id: protocol::identifier(),
+            target_worker_id: "PC01".into(),
+            action,
+            manifest_sha256: String::new(),
+            issued_at: now,
+            expires_at: now + 600,
+            nonce: protocol::identifier(),
+            model_id: None,
+            version: None,
+            manifest: None,
+            sources: BTreeMap::new(),
+        })
+        .unwrap()
+}
+
+async fn result(socket: &mut Socket, session: &str, operation: &SignedOperation) -> Vec<Value> {
+    let mut events = Vec::new();
+    loop {
+        let frame = read(socket).await;
+        assert_eq!(frame["session_id"], session);
+        match frame["type"].as_str().unwrap() {
+            "REGISTER" => {
+                send(
+                    socket,
+                    "RECONCILE",
+                    session,
+                    json!({"attempts":[],"unknown_attempt_action":"cancel"}),
+                )
+                .await
+            }
+            "HEARTBEAT" => send(socket, "LEASE_RENEW", session, json!({"leases":[]})).await,
+            "OP_PROGRESS" | "OP_RESULT" => {
+                assert_eq!(frame["operation_id"], operation.operation.operation_id);
+                let terminal = frame["type"] == "OP_RESULT";
+                events.push(frame);
+                if terminal {
+                    return events;
+                }
+            }
+            unexpected => panic!("unexpected native worker event: {unexpected}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_signed_transport_replays_durably_and_restart_reloads_config_credentials_without_overlap()
+ {
+    let root = std::env::temp_dir().join(format!(
+        "forest-signed-transport-{}",
+        protocol::identifier()
+    ));
+    let mut config =
+        WorkerConfig::new("PC01", "wss://master.test/ws/v1/workers", root.clone()).unwrap();
+    config.create_layout().unwrap();
+    let document = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let key = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
+    std::fs::write(
+        root.join("config/deployment-public.pem"),
+        STANDARD.encode(key.public_key().as_ref()),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("config/worker.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    secrets::store_token(&root.join("config/worker.token"), b"old-test-token").unwrap();
+    let service =
+        SigningService::new(Some(&STANDARD.encode(document.as_ref())), None, vec![]).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws/v1/workers", listener.local_addr().unwrap());
+    let shutdown = CancellationToken::new();
+    let worker_config = config.clone();
+    let worker_url = url.clone();
+    let worker_shutdown = shutdown.clone();
+    let worker = tokio::spawn(async move {
+        run_loopback_test(worker_config, &worker_url, worker_shutdown).await
+    });
+    let (mut socket, session) = handshake(&listener, "old-test-token").await;
+    assert!(InstanceLock::acquire(&root).is_err());
+    let drain = signed(&service, Action::Drain);
+    send(
+        &mut socket,
+        "MODEL_OPERATION",
+        &session,
+        json!({"signed":drain}),
+    )
+    .await;
+    let first = result(&mut socket, &session, &drain).await;
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0]["seq"], 1);
+    assert_eq!(first[1]["seq"], 2);
+    assert_eq!(first[1]["success"], true);
+    assert!(active_models(&config).unwrap().drained);
+    send(
+        &mut socket,
+        "MODEL_OPERATION",
+        &session,
+        json!({"signed":drain}),
+    )
+    .await;
+    let replay = result(&mut socket, &session, &drain).await;
+    assert_eq!(replay.len(), 2);
+    assert_eq!(replay[1]["seq"], 2);
+    let resume = signed(&service, Action::Resume);
+    send(
+        &mut socket,
+        "MODEL_OPERATION",
+        &session,
+        json!({"signed":resume}),
+    )
+    .await;
+    assert_eq!(
+        result(&mut socket, &session, &resume).await.last().unwrap()["success"],
+        true
+    );
+    assert!(!active_models(&config).unwrap().drained);
+    config.runtime_templates.max_context = 8192;
+    std::fs::write(
+        root.join("config/worker.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    secrets::replace_token(&root.join("config/worker.token"), b"new-test-token").unwrap();
+    let restart = signed(&service, Action::RestartAgent);
+    send(
+        &mut socket,
+        "MODEL_OPERATION",
+        &session,
+        json!({"signed":restart}),
+    )
+    .await;
+    let restarted = result(&mut socket, &session, &restart).await;
+    assert_eq!(
+        restarted.last().unwrap()["result"]["restart_mode"],
+        "worker_subsystem"
+    );
+    assert_eq!(
+        restarted.last().unwrap()["result"]["os_process_restarted"],
+        false
+    );
+    let (mut new_socket, new_session) = handshake(&listener, "new-test-token").await;
+    assert_ne!(session, new_session);
+    assert!(InstanceLock::acquire(&root).is_err());
+    send(
+        &mut new_socket,
+        "MODEL_OPERATION",
+        &new_session,
+        json!({"signed":restart}),
+    )
+    .await;
+    assert_eq!(
+        result(&mut new_socket, &new_session, &restart)
+            .await
+            .last()
+            .unwrap()["seq"],
+        2
+    );
+    let status = signed(&service, Action::GetStatus);
+    send(
+        &mut new_socket,
+        "MODEL_OPERATION",
+        &new_session,
+        json!({"signed":status}),
+    )
+    .await;
+    assert_eq!(
+        result(&mut new_socket, &new_session, &status)
+            .await
+            .last()
+            .unwrap()["result"]["runtime_context_limit"],
+        8192
+    );
+    let journal = Journal::open(&root.join("state/operations.sqlite")).unwrap();
+    assert_eq!(
+        journal
+            .operation_events(&restart.operation.operation_id, 0)
+            .unwrap()
+            .len(),
+        2
+    );
+    send(&mut new_socket, "DRAIN", &new_session, json!({})).await;
+    let (mut third, third_session) = handshake(&listener, "new-test-token").await;
+    assert_ne!(new_session, third_session);
+    assert!(!active_models(&config).unwrap().drained);
+    shutdown.cancel();
+    let _ = third.close(None).await;
+    tokio::time::timeout(Duration::from_secs(4), worker)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(InstanceLock::acquire(&root).is_ok());
+    std::fs::remove_dir_all(root).unwrap();
+}
