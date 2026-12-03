@@ -3,6 +3,7 @@ use super::{
     process::SupervisedChild,
     runtime::{bounded_json, verify_file},
 };
+use crate::media::validation::valid_magic;
 use anyhow::{Context, Result, ensure};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -13,7 +14,10 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
 use tokio_tungstenite::{
     connect_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
@@ -37,6 +41,63 @@ pub struct Artifact {
     pub bytes: u64,
     pub sha256: String,
     pub index: u32,
+}
+
+#[derive(Clone)]
+pub(super) struct ExecutionScope {
+    cancel: CancellationToken,
+    lease: Option<watch::Receiver<Instant>>,
+    deadline: Instant,
+}
+
+impl ExecutionScope {
+    pub(super) fn new(
+        cancel: CancellationToken,
+        lease: watch::Receiver<Instant>,
+        deadline: Instant,
+    ) -> Self {
+        Self {
+            cancel,
+            lease: Some(lease),
+            deadline,
+        }
+    }
+
+    pub(super) fn unleased(cancel: CancellationToken) -> Self {
+        Self {
+            cancel,
+            lease: None,
+            deadline: Instant::now() + Duration::from_secs(300),
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        ensure!(!self.cancel.is_cancelled(), "ComfyUI execution cancelled");
+        ensure!(Instant::now() < self.deadline, "ComfyUI deadline expired");
+        if let Some(lease) = &self.lease {
+            ensure!(
+                lease.has_changed().is_ok() && Instant::now() < *lease.borrow(),
+                "ComfyUI lease expired"
+            );
+        }
+        Ok(())
+    }
+
+    async fn stopped(&self) {
+        if let Some(mut lease) = self.lease.clone() {
+            tokio::select! {
+                biased;
+                _ = self.cancel.cancelled() => (),
+                _ = super::runtime::lease_expired(&mut lease, self.deadline) => (),
+            }
+        } else {
+            tokio::select! {
+                biased;
+                _ = self.cancel.cancelled() => (),
+                _ = tokio::time::sleep_until(self.deadline) => (),
+            }
+        }
+    }
 }
 
 pub struct ComfyRuntime {
@@ -80,25 +141,38 @@ impl ComfyRuntime {
                 .is_some_and(|child| matches!(child.child_mut().try_wait(), Ok(None)))
     }
 
-    pub async fn ensure_running(&mut self) -> Result<()> {
+    pub(super) async fn ensure_running(&mut self, scope: &ExecutionScope) -> Result<()> {
+        scope.check()?;
         if self.healthy() && self.probe().await.is_ok() {
+            scope.check()?;
             return Ok(());
         }
         self.stop().await;
-        verify_runtime_tree(&self.root, &self.config)?;
-        for (relative, digest) in [
-            (
-                "runtimes/ComfyUI/python_embeded/python.exe",
-                self.config.python_sha256.as_str(),
-            ),
-            ("runtimes/ComfyUI/main.py", self.config.main_sha256.as_str()),
-            (
-                "runtimes/ComfyUI/extra_model_paths.yaml",
-                self.config.extra_paths_sha256.as_str(),
-            ),
-        ] {
-            verify_file(&self.root, Path::new(relative), digest, true)?;
+        let root = self.root.clone();
+        let config = self.config.clone();
+        let verification = tokio::task::spawn_blocking(move || {
+            verify_runtime_tree(&root, &config)?;
+            for (relative, digest) in [
+                (
+                    "runtimes/ComfyUI/python_embeded/python.exe",
+                    config.python_sha256.as_str(),
+                ),
+                ("runtimes/ComfyUI/main.py", config.main_sha256.as_str()),
+                (
+                    "runtimes/ComfyUI/extra_model_paths.yaml",
+                    config.extra_paths_sha256.as_str(),
+                ),
+            ] {
+                verify_file(&root, Path::new(relative), digest, true)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+        tokio::select! {
+            biased;
+            _ = scope.stopped() => anyhow::bail!("ComfyUI startup verification cancelled or expired"),
+            result = verification => result??,
         }
+        scope.check()?;
         let mut command = tokio::process::Command::new(
             self.root.join("runtimes/ComfyUI/python_embeded/python.exe"),
         );
@@ -180,31 +254,39 @@ impl ComfyRuntime {
         Ok(())
     }
 
-    pub async fn execute(
+    pub(super) async fn execute(
         &mut self,
         workflow: &ApprovedWorkflow,
         input: &Value,
         job: &str,
         attempt: &str,
         output: mpsc::Sender<Value>,
-        cancel: CancellationToken,
+        scope: ExecutionScope,
     ) -> Result<Vec<Artifact>> {
-        verify_file(
-            &self.root,
-            &workflow.template,
-            &workflow.template_sha256,
-            true,
-        )?;
-        verify_file(
-            &self.root,
-            &workflow.checkpoint,
-            &workflow.checkpoint_sha256,
-            true,
-        )?;
-        self.ensure_running().await?;
-        let execution = self
-            .execute_inner(workflow, input, job, attempt, output, cancel.clone())
-            .await;
+        let operation = async {
+            scope.check()?;
+            let root = self.root.clone();
+            let approved = workflow.clone();
+            tokio::task::spawn_blocking(move || {
+                verify_file(&root, &approved.template, &approved.template_sha256, true)?;
+                verify_file(
+                    &root,
+                    &approved.checkpoint,
+                    &approved.checkpoint_sha256,
+                    true,
+                )
+            })
+            .await??;
+            scope.check()?;
+            self.ensure_running(&scope).await?;
+            self.execute_inner(workflow, input, job, attempt, output, &scope)
+                .await
+        };
+        let execution = tokio::select! {
+            biased;
+            _ = scope.stopped() => Err(anyhow::anyhow!("ComfyUI verification or execution cancelled or expired")),
+            result = operation => result,
+        };
         if execution.is_err() {
             self.interrupt().await;
             self.stop().await;
@@ -219,8 +301,9 @@ impl ComfyRuntime {
         job: &str,
         attempt: &str,
         output: mpsc::Sender<Value>,
-        cancel: CancellationToken,
+        scope: &ExecutionScope,
     ) -> Result<Vec<Artifact>> {
+        scope.check()?;
         ensure!(
             safe_identity(job) && safe_identity(attempt),
             "Unsafe job output path"
@@ -265,6 +348,7 @@ impl ComfyRuntime {
         let (mut socket, _) = connect_async_with_config(&ws_url, Some(websocket_config), false)
             .await
             .context("Cannot connect to loopback ComfyUI progress socket")?;
+        scope.check()?;
         let response = self
             .client
             .post(format!("http://127.0.0.1:{}/prompt", self.port))
@@ -331,7 +415,7 @@ impl ComfyRuntime {
             let history = self.history(&prompt_id).await?;
             self.fetch_outputs(&history, workflow, job, attempt).await
         };
-        tokio::select! {biased;_=cancel.cancelled()=>{self.interrupt().await;Err(anyhow::anyhow!("ComfyUI job cancelled"))},result=progress=>result}
+        progress.await
     }
 
     async fn history(&self, prompt_id: &str) -> Result<Value> {
@@ -523,16 +607,6 @@ async fn save_output(
     })
 }
 
-fn valid_magic(format: &str, bytes: &[u8]) -> bool {
-    match format {
-        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "jpg" | "jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-        "webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-        "mp4" => bytes.len() >= 8 && &bytes[4..8] == b"ftyp",
-        "webm" => bytes.starts_with(b"\x1aE\xdf\xa3"),
-        _ => false,
-    }
-}
 fn safe_identity(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128

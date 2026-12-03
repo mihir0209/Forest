@@ -96,27 +96,9 @@ pub async fn upload_artifacts(
                             .is_some_and(|ip| ip.is_loopback()),
                 "Presigned storage URL must use HTTPS"
             );
-            let mut request = client
+            let request = client
                 .put(parsed)
-                .header(reqwest::header::CONTENT_LENGTH, artifact.bytes);
-            for header in target["headers"]
-                .as_array()
-                .context("Upload headers missing")?
-            {
-                let name = header[0].as_str().context("Invalid upload header")?;
-                let value = header[1].as_str().context("Invalid upload header")?;
-                ensure!(
-                    [
-                        "content-length",
-                        "content-type",
-                        "if-none-match",
-                        "x-amz-checksum-sha256"
-                    ]
-                    .contains(&name),
-                    "Unexpected presigned upload header"
-                );
-                request = request.header(name, value);
-            }
+                .headers(upload_headers(target, artifact.bytes)?);
             let file = tokio::fs::File::open(&artifact.path).await?;
             let stream = tokio_util::io::ReaderStream::new(file);
             match request
@@ -160,6 +142,41 @@ pub async fn upload_artifacts(
     }
     ensure!(!receipts.is_empty(), "No verified media receipts");
     Ok(json!({"media":receipts}))
+}
+
+fn upload_headers(target: &Value, bytes: u64) -> Result<reqwest::header::HeaderMap> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    for header in target["headers"]
+        .as_array()
+        .context("Upload headers missing")?
+    {
+        let name = header[0].as_str().context("Invalid upload header")?;
+        let value = header[1].as_str().context("Invalid upload header")?;
+        ensure!(
+            [
+                "content-length",
+                "content-type",
+                "if-none-match",
+                "x-amz-checksum-sha256"
+            ]
+            .contains(&name),
+            "Unexpected presigned upload header"
+        );
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())?;
+        let value = reqwest::header::HeaderValue::from_str(value)?;
+        ensure!(
+            headers.insert(name, value).is_none(),
+            "Duplicate presigned upload header"
+        );
+    }
+    ensure!(
+        headers
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            == Some(bytes.to_string().as_str()),
+        "Signed upload length does not match verified artifact"
+    );
+    Ok(headers)
 }
 
 async fn post_master(
@@ -263,4 +280,106 @@ fn verify_artifact(path: &Path, expected_bytes: u64, expected_hash: &str) -> Res
         "Output hash changed before upload"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn signed_upload_headers_reject_wrong_missing_or_duplicate_lengths() {
+        for headers in [
+            json!([["content-length", "19"]]),
+            json!([["content-type", "image/png"]]),
+            json!([["content-length", "18"], ["content-length", "18"]]),
+            json!([["content-length", "018"]]),
+        ] {
+            assert!(upload_headers(&json!({"headers":headers}), 18).is_err());
+        }
+        let headers = upload_headers(&json!({"headers":[["content-length","18"],["content-type","image/png"],["if-none-match","*"]]}), 18).unwrap();
+        assert_eq!(
+            headers
+                .get_all(reqwest::header::CONTENT_LENGTH)
+                .iter()
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn signed_put_emits_one_content_length_on_the_wire() {
+        let bytes = b"\x89PNG\r\n\x1a\nwire image";
+        let root = std::env::temp_dir().join(format!(
+            "forest-upload-wire-{}",
+            crate::cluster::protocol::identifier()
+        ));
+        let path = root.join("outputs/job/attempt/0.png");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let storage = format!("http://{}/object", listener.local_addr().unwrap());
+        let wire = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let end = loop {
+                request.push(socket.read_u8().await.unwrap());
+                assert!(request.len() < 16384);
+                if request.ends_with(b"\r\n\r\n") {
+                    break request.len();
+                }
+            };
+            let mut body = vec![0; bytes.len()];
+            socket.read_exact(&mut body).await.unwrap();
+            assert_eq!(body, bytes);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            String::from_utf8(request[..end].to_vec()).unwrap()
+        });
+        let master = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let control = format!("ws://{}", master.local_addr().unwrap());
+        let app = axum::Router::new()
+            .route("/v1/worker/media-upload", axum::routing::post(move || {
+                let storage = storage.clone();
+                async move { axum::Json(json!({"grant_id":"grant","asset_id":"asset","upload":{"url":storage,"headers":[["content-length",bytes.len().to_string()],["content-type","image/png"],["if-none-match","*"]]}})) }
+            }))
+            .route("/v1/worker/media-upload/grant/receipt", axum::routing::post(|| async { axum::Json(json!({"durable":true,"asset_id":"asset"})) }));
+        let server = tokio::spawn(async move { axum::serve(master, app).await.unwrap() });
+        let mut config =
+            WorkerConfig::new("PC01", "wss://master.example/ws/v1/workers", root.clone()).unwrap();
+        config.control_url = control;
+        upload_artifacts(
+            &config,
+            "PC01",
+            "session",
+            "credential",
+            "job",
+            "attempt",
+            vec![Artifact {
+                path,
+                format: "png".into(),
+                bytes: bytes.len() as u64,
+                sha256: crate::cluster::signing::sha256(bytes),
+                index: 0,
+            }],
+        )
+        .await
+        .unwrap();
+        let request = wire.await.unwrap();
+        server.abort();
+        std::fs::remove_dir_all(root).unwrap();
+        let lengths = request
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            lengths.len(),
+            1,
+            "each signed header must be serialized once: {request}"
+        );
+        assert_eq!(lengths[0].1.trim(), bytes.len().to_string());
+    }
 }

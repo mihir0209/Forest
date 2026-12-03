@@ -290,6 +290,11 @@ impl Runtime {
     }
 
     pub async fn prepare(&mut self, model_id: &str, version: &str) -> Result<()> {
+        self.prepare_scoped(model_id, version, &super::comfyui::ExecutionScope::unleased(CancellationToken::new())).await
+    }
+
+    async fn prepare_scoped(&mut self, model_id: &str, version: &str, scope: &super::comfyui::ExecutionScope) -> Result<()> {
+        scope.check()?;
         if self
             .loaded
             .as_ref()
@@ -312,13 +317,14 @@ impl Runtime {
                 super::comfyui::verified_workflows(&checked, &managed)
             })
             .await??;
+            scope.check()?;
             let before = Telemetry::sample(&self.config.root).await;
             ensure!(
                 before.gpu_memory_available(),
                 "GPU telemetry unavailable; CPU fallback forbidden"
             );
             let comfy = self.comfy.as_mut().context("ComfyUI is not configured")?;
-            if let Err(error) = comfy.ensure_running().await {
+            if let Err(error) = comfy.ensure_running(scope).await {
                 self.stop().await;
                 return Err(error);
             }
@@ -332,7 +338,7 @@ impl Runtime {
                     "warmup",
                     &warmup,
                     progress,
-                    CancellationToken::new(),
+                    scope.clone(),
                 ),
             )
             .await
@@ -613,8 +619,9 @@ impl Runtime {
         deadline: tokio::time::Instant,
         output: mpsc::Sender<Value>,
     ) -> Result<Value> {
+        let scope = super::comfyui::ExecutionScope::new(cancel.clone(), lease.clone(), deadline);
         let operation = async {
-            self.prepare(model, version).await?;
+            self.prepare_scoped(model, version, &scope).await?;
             let workflow = self
                 .workflows
                 .iter()
@@ -625,7 +632,7 @@ impl Runtime {
                 .comfy
                 .as_mut()
                 .context("ComfyUI runtime is not configured")?
-                .execute(&workflow, &input, job, attempt, output, cancel.clone())
+                .execute(&workflow, &input, job, attempt, output, scope.clone())
                 .await?;
             super::comfyui::upload_artifacts(
                 &self.config,

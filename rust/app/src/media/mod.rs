@@ -3,6 +3,7 @@ pub mod embeddings;
 pub mod images;
 pub mod videos;
 pub mod web;
+pub(crate) mod validation;
 
 pub use audio::{audio_options_handler, speech_handler, transcriptions_handler};
 pub use embeddings::embeddings_handler;

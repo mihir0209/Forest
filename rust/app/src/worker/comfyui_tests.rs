@@ -140,7 +140,7 @@ impl Fixture {
     }
     async fn run(&mut self, attempt: &str) -> Result<Vec<Artifact>> {
         let (output, _) = mpsc::channel(8);
-        self.runtime.execute(&self.workflow,&json!({"prompt":" hello\u{0000} world ","seed":7,"steps":2,"size":"512x768","checkpoint":"ignored-client-value"}),"job",attempt,output,CancellationToken::new()).await
+        self.runtime.execute(&self.workflow,&json!({"prompt":" hello\u{0000} world ","seed":7,"steps":2,"size":"512x768","checkpoint":"ignored-client-value"}),"job",attempt,output,ExecutionScope::unleased(CancellationToken::new())).await
     }
 }
 impl Drop for Fixture {
@@ -253,7 +253,7 @@ async fn actual_loopback_comfy_http_ws_image_and_video_flow_matches_prompt_and_m
         let mut fixture =
             Fixture::start(format, filename, bytes.clone(), false, false, false).await;
         let (output, mut progress) = mpsc::channel(8);
-        let artifacts=fixture.runtime.execute(&fixture.workflow,&json!({"prompt":" hello\u{0000} world ","seed":7,"steps":2,"size":"512x768","checkpoint":"ignored"}),"job","attempt",output,CancellationToken::new()).await.unwrap();
+        let artifacts=fixture.runtime.execute(&fixture.workflow,&json!({"prompt":" hello\u{0000} world ","seed":7,"steps":2,"size":"512x768","checkpoint":"ignored"}),"job","attempt",output,ExecutionScope::unleased(CancellationToken::new())).await.unwrap();
         assert_eq!(artifacts.len(), 1);
         assert_eq!(std::fs::read(&artifacts[0].path).unwrap(), bytes);
         assert!(
@@ -329,7 +329,7 @@ async fn rejects_unsafe_names_wrong_magic_oversize_and_execution_error() {
                     "job",
                     "attempt",
                     output,
-                    CancellationToken::new()
+                    ExecutionScope::unleased(CancellationToken::new())
                 )
                 .await
                 .is_err()
@@ -371,7 +371,7 @@ async fn cancellation_interrupts_and_terminates_owned_process_before_slot_reuse(
             "job",
             "attempt",
             output,
-            cancel,
+            ExecutionScope::unleased(cancel),
         ),
     )
     .await
@@ -381,6 +381,210 @@ async fn cancellation_interrupts_and_terminates_owned_process_before_slot_reuse(
     assert!(fixture.state.interrupts.load(Ordering::SeqCst) > 0);
     assert!(fixture.runtime.child.is_none());
     assert!(!fixture.runtime.healthy());
+}
+
+#[test]
+fn cancellation_while_verification_is_queued_never_submits_a_prompt() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut fixture = Fixture::start(
+            "png",
+            "image.png",
+            b"\x89PNG\r\n\x1a\nimage".to_vec(),
+            false,
+            false,
+            false,
+        )
+        .await;
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            entered.send(()).unwrap();
+            blocked.recv().unwrap();
+        });
+        ready.await.unwrap();
+        let cancel = CancellationToken::new();
+        let (output, _) = mpsc::channel(8);
+        let input = json!({"prompt":"test"});
+        let result = {
+            let operation = fixture.runtime.execute(
+                &fixture.workflow,
+                &input,
+                "job",
+                "attempt",
+                output,
+                ExecutionScope::unleased(cancel.clone()),
+            );
+            tokio::pin!(operation);
+            assert!(futures_util::poll!(&mut operation).is_pending());
+            cancel.cancel();
+            tokio::time::timeout(Duration::from_secs(1), &mut operation).await
+        };
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        assert!(
+            result
+                .expect("cancellation must not wait for verification")
+                .is_err()
+        );
+        assert!(
+            fixture.state.submitted.lock().unwrap().is_none(),
+            "cancelled verification must not submit a prompt"
+        );
+        assert!(
+            fixture.runtime.child.is_none(),
+            "cancellation must stop the owned runtime"
+        );
+    });
+}
+
+#[test]
+fn lease_or_deadline_expiry_during_verification_never_submits_a_prompt() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        for expire_lease in [true, false] {
+            let mut fixture = Fixture::start(
+                "png",
+                "image.png",
+                b"\x89PNG\r\n\x1a\nimage".to_vec(),
+                false,
+                false,
+                false,
+            )
+            .await;
+            let (entered, ready) = tokio::sync::oneshot::channel();
+            let (release, blocked) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                entered.send(()).unwrap();
+                blocked.recv().unwrap();
+            });
+            ready.await.unwrap();
+            let deadline = Instant::now() + Duration::from_millis(100);
+            let (lease, receiver) = watch::channel(Instant::now() + Duration::from_secs(30));
+            let scope = ExecutionScope::new(CancellationToken::new(), receiver, deadline);
+            let (output, _) = mpsc::channel(8);
+            let input = json!({"prompt":"test"});
+            let result = {
+                let operation = fixture.runtime.execute(
+                    &fixture.workflow,
+                    &input,
+                    "job",
+                    "attempt",
+                    output,
+                    scope,
+                );
+                tokio::pin!(operation);
+                assert!(futures_util::poll!(&mut operation).is_pending());
+                if expire_lease {
+                    lease.send_replace(Instant::now() - Duration::from_secs(1));
+                } else {
+                    tokio::time::sleep_until(deadline).await;
+                }
+                tokio::time::timeout(Duration::from_secs(1), &mut operation).await
+            };
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert!(
+                result
+                    .expect("expiry must not wait for verification")
+                    .is_err()
+            );
+            assert!(fixture.state.client.lock().unwrap().is_none());
+            assert!(fixture.state.submitted.lock().unwrap().is_none());
+            assert!(fixture.runtime.child.is_none());
+        }
+    });
+}
+
+#[test]
+fn cancelled_cold_verification_cannot_start_a_process_after_unblocking() {
+    use std::os::unix::fs::PermissionsExt;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut fixture = Fixture::start(
+            "png",
+            "image.png",
+            b"\x89PNG\r\n\x1a\nimage".to_vec(),
+            false,
+            false,
+            false,
+        )
+        .await;
+        fixture.runtime.stop().await;
+        std::fs::create_dir_all(fixture.root.join("runtimes/ComfyUI/python_embeded")).unwrap();
+        for (relative, bytes) in [
+            (
+                "runtimes/ComfyUI/python_embeded/python.exe",
+                b"#!/bin/sh\nprintf started > started\nsleep 60\n".as_slice(),
+            ),
+            ("runtimes/ComfyUI/main.py", b"approved main".as_slice()),
+            ("runtimes/ComfyUI/extra_model_paths.yaml", b"{}".as_slice()),
+        ] {
+            let path = fixture.root.join(relative);
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        let mut pins = Vec::new();
+        for relative in [
+            "runtimes/ComfyUI/python_embeded/python.exe",
+            "runtimes/ComfyUI/main.py",
+            "runtimes/ComfyUI/extra_model_paths.yaml",
+            "runtimes/ComfyUI/workflows/approved.json",
+        ] {
+            pins.push(crate::worker::config::RuntimeFile {
+                path: relative.into(),
+                sha256: crate::cluster::signing::sha256(
+                    &std::fs::read(fixture.root.join(relative)).unwrap(),
+                ),
+            });
+        }
+        fixture.runtime.config.python_sha256 = pins[0].sha256.clone();
+        fixture.runtime.config.main_sha256 = pins[1].sha256.clone();
+        fixture.runtime.config.extra_paths_sha256 = pins[2].sha256.clone();
+        fixture.runtime.config.runtime_files = pins;
+        verify_runtime_tree(&fixture.root, &fixture.runtime.config).unwrap();
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            entered.send(()).unwrap();
+            blocked.recv().unwrap();
+        });
+        ready.await.unwrap();
+        let cancel = CancellationToken::new();
+        let scope = ExecutionScope::unleased(cancel.clone());
+        let result = {
+            let operation = fixture.runtime.ensure_running(&scope);
+            tokio::pin!(operation);
+            assert!(futures_util::poll!(&mut operation).is_pending());
+            cancel.cancel();
+            tokio::time::timeout(Duration::from_secs(1), &mut operation).await
+        };
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        assert!(
+            result
+                .expect("cold verification must be cancellable")
+                .is_err()
+        );
+        assert!(fixture.runtime.child.is_none());
+        assert!(!fixture.root.join("runtimes/ComfyUI/started").exists());
+        assert!(fixture.state.submitted.lock().unwrap().is_none());
+    });
 }
 
 #[test]

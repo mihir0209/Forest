@@ -1,3 +1,4 @@
+use crate::media::validation::valid_magic;
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use chrono::Utc;
@@ -353,17 +354,6 @@ impl S3Storage {
 #[cfg(test)]
 #[path = "media_storage_tests.rs"]
 pub(crate) mod fixture;
-
-fn valid_magic(format: &str, bytes: &[u8]) -> bool {
-    match format {
-        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "jpg" | "jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-        "webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-        "mp4" => bytes.len() >= 8 && &bytes[4..8] == b"ftyp",
-        "webm" => bytes.starts_with(b"\x1aE\xdf\xa3"),
-        _ => false,
-    }
-}
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), data)

@@ -287,3 +287,32 @@ async fn signed_http_put_is_create_only_and_remote_bytes_are_independently_prove
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn remote_content_with_correct_hash_but_wrong_magic_is_rejected() {
+    let fixture = StorageFixture::start().await;
+    let storage = fixture.storage();
+    let bytes = b"not a PNG despite a matching authorized hash";
+    let hash = crate::cluster::signing::sha256(bytes);
+    let target = storage
+        .authorize_put(
+            "forest/owner/wrong-magic",
+            bytes.len() as u64,
+            &hash,
+            "image/png",
+        )
+        .unwrap();
+    let mut request = reqwest::Client::new().put(&target.url);
+    for (name, value) in target.headers {
+        request = request.header(name, value);
+    }
+    assert_eq!(
+        request.body(bytes.to_vec()).send().await.unwrap().status(),
+        200
+    );
+    let error = storage
+        .verify_remote("forest/owner/wrong-magic", bytes.len() as u64, &hash, "png")
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Remote media format mismatch");
+}
