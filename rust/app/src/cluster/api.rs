@@ -57,7 +57,7 @@ async fn boundary(request: axum::http::Request<Body>, next: Next) -> Response {
     next.run(request).await
 }
 
-fn same_origin(headers: &HeaderMap, origin: &str) -> bool {
+pub(crate) fn same_origin(headers: &HeaderMap, origin: &str) -> bool {
     let Ok(origin) = url::Url::parse(origin) else {
         return false;
     };
@@ -87,6 +87,15 @@ pub(crate) fn failure(status: StatusCode, message: &str) -> Response {
 }
 pub(crate) fn error(error: anyhow::Error) -> Response {
     let message = error.to_string();
+    if message == "cluster job failed" {
+        return failure(StatusCode::BAD_GATEWAY, "cluster job failed");
+    }
+    if message == "cluster job cancelled" {
+        return failure(StatusCode::CONFLICT, "cluster job cancelled");
+    }
+    if message == "user disabled" {
+        return failure(StatusCode::FORBIDDEN, "cluster actor disabled");
+    }
     let status = if message.contains("unavailable")
         || message.contains("recover")
         || message.contains("ownership")
@@ -267,23 +276,28 @@ async fn submit(
     headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> Response {
-    let actor = match actor(&state, &headers) {
-        Ok(actor) => actor,
+    let (actor, key) = match super::gateway::identity(&state, &headers) {
+        Ok(identity) => identity,
         Err(response) => return response,
     };
-    if admin(&state, &headers).is_err() {
-        let Some(key) = crate::auth::extract_api_key(&headers)
-            .and_then(|raw| state.db.get_api_key_by_key(&raw).ok().flatten())
-        else {
-            return failure(StatusCode::UNAUTHORIZED, "invalid API key");
-        };
-        if state
-            .db
-            .check_model_allowed(&key, request["model_id"].as_str().unwrap_or_default())
-            .is_err()
-        {
-            return failure(StatusCode::FORBIDDEN, "model forbidden");
+    let model = format!(
+        "cluster/{}@{}",
+        request["model_id"].as_str().unwrap_or_default(),
+        request["model_version"].as_str().unwrap_or_default()
+    );
+    if let Some(key) = &key {
+        if let Err(response) = super::gateway::policy(&state, key, &model, "/v1/jobs") {
+            return response;
         }
+    }
+    if let Err(response) = state.rate_limiter.check_model_rate_limit(
+        &model,
+        (request["input"].to_string().len() / 4).max(10) as u64,
+    ) {
+        return response;
+    }
+    if let Err(response) = state.rate_limiter.check_ip_headers(&headers) {
+        return response;
     }
     let idempotency = match headers
         .get("idempotency-key")
@@ -293,7 +307,10 @@ async fn submit(
         Ok(key) => key,
         Err(_) => return failure(StatusCode::BAD_REQUEST, "invalid idempotency key"),
     };
-    match cluster.submit(&actor, idempotency, &request).await {
+    match cluster
+        .submit_guarded(&actor, idempotency, &request, key.as_ref())
+        .await
+    {
         Ok(job) => (StatusCode::ACCEPTED, Json(job)).into_response(),
         Err(err) => error(err),
     }

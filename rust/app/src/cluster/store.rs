@@ -134,6 +134,12 @@ impl Cluster {
         let session_id = protocol::identifier();
         transaction.execute("INSERT INTO worker_sessions(session_id,worker_id,status,master_id,credential_id) VALUES($1,$2,'active',$3,$4)", &[&session_id,&worker,&self.owner,&credential_id]).await?;
         transaction.execute("UPDATE workers SET active_session_id=$2,status='offline',runtime_healthy=false,last_heartbeat_at=now() WHERE id=$1", &[&worker,&session_id]).await?;
+        transaction
+            .execute(
+                "UPDATE worker_models SET is_loaded=false WHERE worker_id=$1",
+                &[&worker],
+            )
+            .await?;
         self.fence_transport(worker);
         transaction.commit().await?;
         Ok(WorkerAuth {
@@ -188,7 +194,7 @@ impl Cluster {
             let hash = string(model, "manifest_sha256")?;
             let runtime = string(model, "runtime_version")?;
             ensure!(transaction.query_opt("SELECT id FROM model_versions WHERE model_id=$1 AND version=$2 AND manifest_sha256=$3 AND runtime_version=$4 AND NOT deprecated", &[&model_id,&version,&hash,&runtime]).await?.is_some(), "unknown or unverified model version");
-            let loaded = model["is_loaded"].as_bool().unwrap_or(false);
+            let loaded = false;
             transaction.execute("INSERT INTO worker_models(worker_id,model_id,version,state,is_loaded,verified_at) VALUES($1,$2,$3,'active',$4,now()) ON CONFLICT(worker_id,model_id,version) DO UPDATE SET state='active',is_loaded=$4,verified_at=now()", &[&worker,&model_id,&version,&loaded]).await?;
         }
         transaction
@@ -224,6 +230,32 @@ impl Cluster {
         let healthy = data
             .get("runtime_healthy")
             .map(|value| value.as_bool().unwrap_or(false));
+        let loaded = data.get("loaded_models").cloned().unwrap_or(json!([]));
+        let loaded = loaded
+            .as_array()
+            .filter(|models| models.len() <= 1)
+            .ok_or_else(|| anyhow::anyhow!("invalid loaded inventory"))?;
+        ensure!(
+            healthy == Some(true) || loaded.is_empty(),
+            "unhealthy loaded inventory"
+        );
+        transaction
+            .execute(
+                "UPDATE worker_models SET is_loaded=false WHERE worker_id=$1",
+                &[&worker],
+            )
+            .await?;
+        for model in loaded {
+            ensure!(
+                model["verified"] == true && model["is_loaded"] == true,
+                "unverified loaded inventory"
+            );
+            let model_id = string(model, "model_id")?;
+            let version = string(model, "version")?;
+            let hash = string(model, "manifest_sha256")?;
+            let runtime = string(model, "runtime_version")?;
+            ensure!(transaction.execute("UPDATE worker_models m SET is_loaded=true FROM model_versions v WHERE m.worker_id=$1 AND m.model_id=$2 AND m.version=$3 AND m.state='active' AND m.verified_at IS NOT NULL AND v.model_id=m.model_id AND v.version=m.version AND v.manifest_sha256=$4 AND v.runtime_version=$5 AND NOT v.deprecated", &[&worker,&model_id,&version,&hash,&runtime]).await? == 1, "unknown or unverified loaded inventory");
+        }
         transaction.execute("UPDATE workers SET last_heartbeat_at=now(),vram_free_mb=LEAST(vram_total_mb,COALESCE($2,vram_free_mb)),disk_free_bytes=COALESCE($3,disk_free_bytes),runtime_healthy=COALESCE($4,runtime_healthy),updated_at=now() WHERE id=$1", &[&worker,&free,&disk,&healthy]).await?;
         let leases = transaction.query("UPDATE resource_leases l SET expires_at=LEAST(j.deadline_at,now()+interval '20 seconds') FROM job_attempts a,jobs j WHERE a.attempt_id=l.attempt_id AND j.id=a.job_id AND a.session_id=$1 AND a.status IN ('RESERVED','RUNNING') AND j.status IN ('RESERVED','RUNNING') AND NOT j.cancel_requested AND l.released_at IS NULL AND l.expires_at>now() RETURNING json_build_object('lease_id',l.lease_id,'attempt_id',l.attempt_id,'expires_at',l.expires_at)::text", &[&session]).await?;
         let leases = leases.iter().map(row_json).collect::<Result<Vec<_>>>()?;
@@ -241,12 +273,19 @@ impl Cluster {
         guard(&transaction, &self.owner).await?;
         transaction.execute("UPDATE worker_sessions SET status='disconnected',disconnected_at=now() WHERE session_id=$1 AND worker_id=$2 AND master_id=$3 AND status='active'", &[&session,&worker,&self.owner]).await?;
         transaction.execute("UPDATE workers SET status='disconnected',runtime_healthy=false WHERE id=$1 AND active_session_id=$2", &[&worker,&session]).await?;
+        transaction.execute("UPDATE worker_models SET is_loaded=false WHERE worker_id=$1 AND EXISTS(SELECT 1 FROM workers WHERE id=$1 AND active_session_id=$2)", &[&worker,&session]).await?;
         transaction.commit().await?;
         Ok(())
     }
 }
 
 async fn revoke_in(transaction: &Transaction<'_>, worker: &str) -> Result<()> {
+    transaction
+        .execute(
+            "UPDATE worker_models SET is_loaded=false WHERE worker_id=$1",
+            &[&worker],
+        )
+        .await?;
     transaction.execute("UPDATE worker_credentials SET revoked_at=now() WHERE worker_id=$1 AND revoked_at IS NULL", &[&worker]).await?;
     transaction.execute("UPDATE worker_sessions SET status='fenced',disconnected_at=now() WHERE worker_id=$1 AND status='active'", &[&worker]).await?;
     transaction
@@ -284,6 +323,16 @@ fn metric(data: &Value, name: &str, max: i64) -> Result<i64> {
 
 impl Cluster {
     pub async fn submit(&self, actor: &str, key: Option<&str>, request: &Value) -> Result<Value> {
+        self.submit_guarded(actor, key, request, None).await
+    }
+
+    pub(crate) async fn submit_guarded(
+        &self,
+        actor: &str,
+        key: Option<&str>,
+        request: &Value,
+        api_key: Option<&crate::db::ApiKey>,
+    ) -> Result<Value> {
         ensure!(request.to_string().len() <= 131_072, "request too large");
         let model = string(request, "model_id")?;
         let version = string(request, "model_version")?;
@@ -327,8 +376,25 @@ impl Cluster {
         if let Some(key) = key {
             if let Some(row) = transaction.query_opt("SELECT row_to_json(j)::text FROM jobs j WHERE user_id=$1 AND idempotency_key=$2", &[&actor,&key]).await? { let job=row_json(&row)?; ensure!(job["request_json"]==*request,"idempotency conflict"); return Ok(job); }
         }
-        ensure!(transaction.query_opt("SELECT id FROM model_versions WHERE model_id=$1 AND version=$2 AND workload=$3 AND NOT deprecated", &[&model,&version,&workload]).await?.is_some(),"model/version/workload unavailable");
-        let counts = transaction.query_one("SELECT count(*) FILTER(WHERE status IN ('QUEUED','RESERVED','RUNNING','INTERRUPTED')), count(*) FILTER(WHERE created_at>=date_trunc('day',now())) FROM jobs WHERE user_id=$1", &[&actor]).await?;
+        if let Some(api_key) = api_key {
+            transaction
+                .execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('forest-api-key:'||$1,0))",
+                    &[&api_key.id],
+                )
+                .await?;
+            if api_key.max_concurrent_requests > 0 {
+                let active: i64 = transaction.query_one("SELECT count(*) FROM jobs WHERE api_key_id=$1 AND (status IN ('QUEUED','RESERVED','RUNNING','INTERRUPTED') OR EXISTS(SELECT 1 FROM job_attempts a JOIN resource_leases l USING(attempt_id) WHERE a.job_id=jobs.id AND l.released_at IS NULL AND l.expires_at>now()))", &[&api_key.id]).await?.get(0);
+                ensure!(
+                    active < api_key.max_concurrent_requests,
+                    "API key concurrency quota exceeded"
+                );
+            }
+        }
+        let approved = transaction.query_opt("SELECT manifest_json::text,min_vram_mb FROM model_versions WHERE model_id=$1 AND version=$2 AND workload=$3 AND NOT deprecated", &[&model,&version,&workload]).await?.ok_or_else(|| anyhow::anyhow!("model/version/workload unavailable"))?;
+        let manifest: Value = serde_json::from_str(approved.get(0))?;
+        super::scheduler::execution_vram(&manifest, approved.get(1))?;
+        let counts = transaction.query_one("SELECT count(*) FILTER(WHERE status IN ('QUEUED','RESERVED','RUNNING','INTERRUPTED') OR EXISTS(SELECT 1 FROM job_attempts a JOIN resource_leases l USING(attempt_id) WHERE a.job_id=jobs.id AND l.released_at IS NULL AND l.expires_at>now())), count(*) FILTER(WHERE created_at>=date_trunc('day',now())) FROM jobs WHERE user_id=$1", &[&actor]).await?;
         ensure!(
             counts.get::<_, i64>(0) < policy["max_concurrent"].as_i64().unwrap_or(4).clamp(0, 100),
             "concurrency quota exceeded"
@@ -342,7 +408,8 @@ impl Cluster {
             "daily quota exceeded"
         );
         let id = protocol::identifier();
-        transaction.execute("INSERT INTO jobs(id,user_id,idempotency_key,workload,model_id,model_version,request_json,deadline_at) VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,now()+$8::bigint*interval '1 second')", &[&id,&actor,&key,&workload,&model,&version,&request.to_string(),&seconds]).await?;
+        let api_key_id = api_key.map(|key| key.id.as_str());
+        transaction.execute("INSERT INTO jobs(id,user_id,idempotency_key,workload,model_id,model_version,request_json,deadline_at,api_key_id) VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,now()+$8::bigint*interval '1 second',$9)", &[&id,&actor,&key,&workload,&model,&version,&request.to_string(),&seconds,&api_key_id]).await?;
         event(
             &transaction,
             &id,
@@ -442,7 +509,7 @@ impl Cluster {
         guard(&transaction, &self.owner).await?;
         let job_row = transaction
             .query_opt(
-                "SELECT status,cancel_requested,deadline_at>now() FROM jobs WHERE id=$1 FOR UPDATE",
+                "SELECT status,cancel_requested,deadline_at>now(),model_id,model_version FROM jobs WHERE id=$1 FOR UPDATE",
                 &[&job],
             )
             .await?
@@ -510,6 +577,20 @@ impl Cluster {
             transaction.execute("UPDATE job_attempts SET status=$2,started_at=COALESCE(started_at,now()),ended_at=CASE WHEN $2='RUNNING' THEN NULL ELSE now() END WHERE attempt_id=$1", &[&attempt,&status]).await?;
             transaction.execute("UPDATE jobs SET status=$2,started_at=COALESCE(started_at,now()),completed_at=CASE WHEN $2 IN ('SUCCEEDED','CANCELLED','FAILED') THEN now() ELSE NULL END,result_json=CASE WHEN $2='SUCCEEDED' THEN $3::text::jsonb ELSE result_json END WHERE id=$1", &[&job,&status,&frame.data.get("result").unwrap_or(&Value::Null).to_string()]).await?;
             if status != "RUNNING" {
+                if frame.kind == "JOB_FAILED" {
+                    transaction
+                        .execute(
+                            "UPDATE worker_models SET is_loaded=false WHERE worker_id=$1",
+                            &[&worker],
+                        )
+                        .await?;
+                    transaction
+                        .execute(
+                            "UPDATE workers SET runtime_healthy=false WHERE id=$1",
+                            &[&worker],
+                        )
+                        .await?;
+                }
                 transaction
                     .execute(
                         "UPDATE resource_leases SET released_at=now() WHERE lease_id=$1",
@@ -519,6 +600,25 @@ impl Cluster {
             }
         }
         transaction.commit().await?;
+        if frame.kind == "JOB_COMPLETE" {
+            if let Some(limiter) = &self.model_limiter {
+                let usage = &frame.data["result"]["usage"];
+                let tokens = usage["total_tokens"].as_u64().unwrap_or_else(|| {
+                    usage["prompt_tokens"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        .saturating_add(usage["completion_tokens"].as_u64().unwrap_or(0))
+                });
+                limiter.record_model_tokens(
+                    &format!(
+                        "cluster/{}@{}",
+                        job_row.get::<_, &str>(3),
+                        job_row.get::<_, &str>(4)
+                    ),
+                    tokens,
+                );
+            }
+        }
         let _ = self.events_tx.send(());
         Ok(true)
     }

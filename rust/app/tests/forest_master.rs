@@ -147,6 +147,14 @@ async fn durable_master_fences_enrollment_reservations_frames_cancel_and_recover
     let mut ack = frame("JOB_FAILED", 3);
     ack.data["cancelled"] = json!(true);
     cluster.apply_frame("PC01", &ack).await.unwrap();
+    cluster
+        .heartbeat(
+            "PC01",
+            &auth.session_id,
+            &json!({"runtime_healthy":true,"loaded_models":[]}),
+        )
+        .await
+        .unwrap();
     assert!(cluster.reserve().await.unwrap().is_some());
     let new_auth = cluster.connect_worker("PC01", &reconnect).await.unwrap();
     assert!(
@@ -280,6 +288,18 @@ async fn retry_resets_tokens_before_assignment_and_enforces_attempt_deadline_and
         1
     );
     assert_eq!(events.last().unwrap()["payload_json"]["status"], "QUEUED");
+    assert!(
+        cluster.reserve().await.unwrap().is_none(),
+        "lease expiry must require fresh runtime health before retry admission"
+    );
+    cluster
+        .heartbeat(
+            "PC01",
+            &auth.session_id,
+            &json!({"runtime_healthy":true,"loaded_models":[]}),
+        )
+        .await
+        .unwrap();
     let second = cluster.reserve().await.unwrap().unwrap();
     assert_ne!(assignment["attempt_id"], second["attempt_id"]);
     let mut stale = assignment.clone();

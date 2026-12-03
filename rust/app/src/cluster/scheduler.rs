@@ -23,6 +23,9 @@ impl Cluster {
         transaction.execute("INSERT INTO cluster_master(singleton,owner_id,renewed_at) VALUES(true,$1,now()) ON CONFLICT(singleton) DO UPDATE SET owner_id=$1,renewed_at=now()", &[&self.owner]).await?;
         transaction.execute("UPDATE worker_sessions SET status='fenced',disconnected_at=now() WHERE status='active' AND master_id IS DISTINCT FROM $1", &[&self.owner]).await?;
         transaction.execute("UPDATE workers SET status='offline',runtime_healthy=false WHERE active_session_id IN (SELECT session_id FROM worker_sessions WHERE status<>'active')", &[]).await?;
+        transaction
+            .execute("UPDATE worker_models SET is_loaded=false", &[])
+            .await?;
         reconcile(&transaction).await?;
         transaction.commit().await?;
         *ownership = Some(connection);
@@ -103,6 +106,7 @@ impl Cluster {
             "master ownership lost"
         );
         transaction.execute("UPDATE workers SET status='stale',runtime_healthy=false WHERE status='online' AND last_heartbeat_at<=now()-interval '20 seconds'", &[]).await?;
+        transaction.execute("UPDATE worker_models m SET is_loaded=false FROM workers w WHERE m.worker_id=w.id AND (w.status<>'online' OR NOT w.runtime_healthy)", &[]).await?;
         transaction.execute("UPDATE worker_sessions s SET status='fenced',disconnected_at=now() FROM workers w WHERE w.active_session_id=s.session_id AND w.status='stale' AND s.status='active'", &[]).await?;
         reconcile(&transaction).await?;
         transaction.commit().await?;
@@ -116,18 +120,23 @@ impl Cluster {
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
-        let jobs=transaction.query("SELECT j.id,j.model_id,j.model_version,j.request_json::text,EXTRACT(EPOCH FROM j.deadline_at)::bigint,m.min_vram_mb,m.min_disk_bytes FROM jobs j JOIN model_versions m ON m.model_id=j.model_id AND m.version=j.model_version WHERE j.status='QUEUED' AND NOT j.cancel_requested AND j.deadline_at>now() AND NOT m.deprecated AND (SELECT count(*) FROM job_attempts a WHERE a.job_id=j.id)<j.max_attempts ORDER BY j.priority+EXTRACT(EPOCH FROM(now()-j.created_at))/60-(SELECT count(*) FROM jobs active WHERE active.user_id=j.user_id AND active.status IN ('RESERVED','RUNNING')) DESC,j.created_at,j.id LIMIT 32 FOR UPDATE OF j SKIP LOCKED", &[]).await?;
+        let jobs=transaction.query("SELECT j.id,j.model_id,j.model_version,j.request_json::text,EXTRACT(EPOCH FROM j.deadline_at)::bigint,m.min_vram_mb,m.min_disk_bytes,m.manifest_json::text FROM jobs j JOIN model_versions m ON m.model_id=j.model_id AND m.version=j.model_version WHERE j.status='QUEUED' AND NOT j.cancel_requested AND j.deadline_at>now() AND NOT m.deprecated AND (SELECT count(*) FROM job_attempts a WHERE a.job_id=j.id)<j.max_attempts ORDER BY j.priority+EXTRACT(EPOCH FROM(now()-j.created_at))/60-(SELECT count(*) FROM jobs active WHERE active.user_id=j.user_id AND active.status IN ('RESERVED','RUNNING')) DESC,j.created_at,j.id LIMIT 32 FOR UPDATE OF j SKIP LOCKED", &[]).await?;
         for job in jobs {
             let model: &str = job.get(1);
             let version: &str = job.get(2);
-            let vram: i64 = job.get(5);
+            let cold_vram: i64 = job.get::<_, i64>(5).max(1);
+            let manifest: Value = serde_json::from_str(job.get(7))?;
+            let Ok(execution_vram) = execution_vram(&manifest, cold_vram) else {
+                continue;
+            };
             let disk: i64 = job.get(6);
-            let worker=transaction.query_opt("SELECT w.id,w.active_session_id FROM workers w JOIN worker_sessions s ON s.session_id=w.active_session_id JOIN worker_credentials c ON c.id=s.credential_id JOIN worker_models m ON m.worker_id=w.id AND m.model_id=$1 AND m.version=$2 WHERE w.status='online' AND NOT w.drained AND w.runtime_healthy AND w.last_heartbeat_at>now()-interval '20 seconds' AND s.status='active' AND s.registered AND s.master_id=$5 AND c.revoked_at IS NULL AND m.state='active' AND m.verified_at IS NOT NULL AND w.disk_free_bytes >= $4::bigint AND w.capacity > COALESCE((SELECT sum(l.slots_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0) AND LEAST(w.vram_free_mb,w.vram_total_mb-COALESCE((SELECT sum(l.vram_mb_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0)) >= $3::bigint ORDER BY m.is_loaded DESC,w.id LIMIT 1 FOR UPDATE OF w SKIP LOCKED", &[&model,&version,&vram,&disk,&self.owner]).await?;
+            let worker=transaction.query_opt("SELECT w.id,w.active_session_id,CASE WHEN m.is_loaded THEN $6::bigint ELSE $3::bigint END FROM workers w JOIN worker_sessions s ON s.session_id=w.active_session_id JOIN worker_credentials c ON c.id=s.credential_id JOIN worker_models m ON m.worker_id=w.id AND m.model_id=$1 AND m.version=$2 WHERE w.status='online' AND NOT w.drained AND w.runtime_healthy AND w.last_heartbeat_at>now()-interval '20 seconds' AND s.status='active' AND s.registered AND s.master_id=$5 AND c.revoked_at IS NULL AND m.state='active' AND m.verified_at IS NOT NULL AND w.disk_free_bytes >= $4::bigint AND w.capacity > COALESCE((SELECT sum(l.slots_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0) AND w.vram_free_mb-COALESCE((SELECT sum(l.vram_mb_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0) >= CASE WHEN m.is_loaded THEN $6::bigint ELSE $3::bigint END ORDER BY m.is_loaded DESC,w.id LIMIT 1 FOR UPDATE OF w SKIP LOCKED", &[&model,&version,&cold_vram,&disk,&self.owner,&execution_vram]).await?;
             let Some(worker) = worker else { continue };
             let id: &str = job.get(0);
             let worker_id: &str = worker.get(0);
             let session: &str = worker.get(1);
-            let capacity=transaction.query_one("SELECT w.capacity>COALESCE(sum(l.slots_reserved),0) AND LEAST(w.vram_free_mb,w.vram_total_mb-COALESCE(sum(l.vram_mb_reserved),0))>=$2::bigint FROM workers w LEFT JOIN resource_leases l ON l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now() WHERE w.id=$1 GROUP BY w.id", &[&worker_id,&vram]).await?;
+            let vram: i64 = worker.get(2);
+            let capacity=transaction.query_one("SELECT w.capacity>COALESCE(sum(l.slots_reserved),0) AND w.vram_free_mb-COALESCE(sum(l.vram_mb_reserved),0)>=$2::bigint FROM workers w LEFT JOIN resource_leases l ON l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now() WHERE w.id=$1 GROUP BY w.id", &[&worker_id,&vram]).await?;
             if !capacity.get::<_, bool>(0) {
                 continue;
             }
@@ -161,6 +170,48 @@ impl Cluster {
     }
 }
 
+pub(crate) fn execution_vram(manifest: &Value, cold_vram: i64) -> Result<i64> {
+    match manifest.get("execution_vram_mb") {
+        None => Ok(cold_vram.max(1)),
+        Some(value) => value
+            .as_i64()
+            .filter(|value| (0..=1_048_576).contains(value))
+            .map(|value| value.max(1))
+            .ok_or_else(|| anyhow::anyhow!("invalid execution VRAM profile")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loaded_execution_profile_requires_a_bounded_integer_and_positive_reservation() {
+        assert_eq!(execution_vram(&json!({}), 28672).unwrap(), 28672);
+        assert_eq!(execution_vram(&json!({}), 0).unwrap(), 1);
+        for (profile, expected) in [(0, 1), (1, 1), (1024, 1024), (1_048_576, 1_048_576)] {
+            assert_eq!(
+                execution_vram(&json!({"execution_vram_mb":profile}), 28672).unwrap(),
+                expected
+            );
+        }
+        for profile in [
+            json!(-1),
+            json!(1_048_577),
+            json!(1.5),
+            json!("1024"),
+            Value::Null,
+            json!(true),
+            json!(u64::MAX),
+        ] {
+            assert!(
+                execution_vram(&json!({"execution_vram_mb":profile}), 28672).is_err(),
+                "{profile}"
+            );
+        }
+    }
+}
+
 async fn reconcile(transaction: &Transaction<'_>) -> Result<()> {
     let jobs=transaction.query("SELECT j.id,j.status,j.cancel_requested,j.deadline_at<=now(),j.max_attempts FROM jobs j WHERE j.status IN ('QUEUED','RESERVED','RUNNING','INTERRUPTED') OR EXISTS(SELECT 1 FROM job_attempts a JOIN resource_leases l USING(attempt_id) WHERE a.job_id=j.id AND l.released_at IS NULL AND l.expires_at<=now()) ORDER BY j.id FOR UPDATE OF j SKIP LOCKED", &[]).await?;
     for job in jobs {
@@ -168,9 +219,22 @@ async fn reconcile(transaction: &Transaction<'_>) -> Result<()> {
         let old: &str = job.get(1);
         let cancelled: bool = job.get(2);
         let expired: bool = job.get(3);
-        let attempts=transaction.query("SELECT a.attempt_id FROM job_attempts a JOIN resource_leases l USING(attempt_id) WHERE a.job_id=$1 AND l.released_at IS NULL AND l.expires_at<=now() FOR UPDATE OF a,l", &[&id]).await?;
+        let attempts=transaction.query("SELECT a.attempt_id,a.worker_id FROM job_attempts a JOIN resource_leases l USING(attempt_id) WHERE a.job_id=$1 AND l.released_at IS NULL AND l.expires_at<=now() FOR UPDATE OF a,l", &[&id]).await?;
         for attempt in &attempts {
+            let worker: &str = attempt.get(1);
             let attempt: &str = attempt.get(0);
+            transaction
+                .execute(
+                    "UPDATE workers SET runtime_healthy=false WHERE id=$1",
+                    &[&worker],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "UPDATE worker_models SET is_loaded=false WHERE worker_id=$1",
+                    &[&worker],
+                )
+                .await?;
             transaction.execute("UPDATE job_attempts SET status=CASE WHEN $2 THEN 'CANCELLED' ELSE 'INTERRUPTED' END,ended_at=now(),error_reason='lease expired' WHERE attempt_id=$1 AND status IN ('RESERVED','RUNNING')", &[&attempt,&cancelled]).await?;
             transaction.execute("UPDATE resource_leases SET released_at=now() WHERE attempt_id=$1 AND released_at IS NULL", &[&attempt]).await?;
         }

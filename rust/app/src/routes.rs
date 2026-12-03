@@ -6695,7 +6695,7 @@ async fn internal_auth_middleware(
 }
 
 pub fn create_router(state: AppState) -> Router {
-    let cluster = crate::cluster::Cluster::new(state.db.pg_backend().map(|backend| backend.cluster_pool()));
+    let cluster = crate::cluster::Cluster::with_model_limiter(state.db.pg_backend().map(|backend| backend.cluster_pool()), Some(state.rate_limiter.clone()));
     if cluster.pool.is_some() {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let _guard = runtime.enter();
@@ -7402,7 +7402,8 @@ pub fn create_router(state: AppState) -> Router {
         // Reverse proxy fallback to original Next.js for UI, static assets, and full dashboard APIs
         .fallback(crate::original::proxy)
         // Shared state
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::cluster::gateway::bridge));
 
     if let Some(limit_bytes) = body_limit {
         router = router

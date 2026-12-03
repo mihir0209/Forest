@@ -1698,7 +1698,23 @@ impl PgLivePool {
 
         let client = match existing {
             Some(c) => c,
-            None => connect_raw_client(&self.config, true).await?,
+            None => {
+                // Clients are shared with synchronous callers; their drivers must
+                // outlive whichever runtime happened to acquire them first.
+                struct ConnectTask<T>(tokio::task::JoinHandle<T>);
+                impl<T> Drop for ConnectTask<T> {
+                    fn drop(&mut self) {
+                        self.0.abort();
+                    }
+                }
+                let config = self.config.clone();
+                let mut task = ConnectTask(self.runtime_handle().spawn(async move {
+                    connect_raw_client(&config, true).await
+                }));
+                (&mut task.0)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("Postgres connection task aborted: {}", error))??
+            }
         };
 
         Ok(PgPooledClient {

@@ -1,4 +1,7 @@
 pub mod api;
+pub mod gateway;
+mod gateway_request;
+mod gateway_stream;
 pub mod protocol;
 pub mod scheduler;
 pub mod schema;
@@ -21,10 +24,18 @@ pub struct Cluster {
     pub(crate) last_loop: AtomicI64,
     pub(crate) transports: dashmap::DashMap<String, (String, mpsc::Sender<Value>)>,
     pub(crate) events_tx: broadcast::Sender<()>,
+    pub(crate) model_limiter: Option<Arc<crate::ratelimit::RateLimiter>>,
 }
 
 impl Cluster {
     pub fn new(pool: Option<Arc<PgLivePool>>) -> Arc<Self> {
+        Self::with_model_limiter(pool, None)
+    }
+
+    pub(crate) fn with_model_limiter(
+        pool: Option<Arc<PgLivePool>>,
+        model_limiter: Option<Arc<crate::ratelimit::RateLimiter>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             pool,
             owner: protocol::identifier(),
@@ -33,6 +44,7 @@ impl Cluster {
             last_loop: AtomicI64::new(0),
             transports: dashmap::DashMap::new(),
             events_tx: broadcast::channel(256).0,
+            model_limiter,
         })
     }
 
