@@ -250,6 +250,131 @@ async fn heartbeat_loaded_identity_controls_headroom_and_unload_transactionally(
     let row = connection.client().query_one("SELECT w.vram_free_mb,l.vram_mb_reserved FROM workers w JOIN resource_leases l ON l.worker_id=w.id WHERE w.id='PC01' AND l.released_at IS NULL", &[]).await.unwrap();
     assert_eq!(row.get::<_, i64>(0), 4096);
     assert_eq!(row.get::<_, i64>(1), 1024);
+    db.save_api_key(&ApiKey {
+        id: "catalogue".into(),
+        key: "sk-catalogue".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let app_state = state(db.clone(), Arc::new(config.clone()));
+    let active = axum::Router::new()
+        .route(
+            "/v1/models",
+            axum::routing::get(ninerouter::routes::models_handler),
+        )
+        .with_state(app_state.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            app_state.clone(),
+            ninerouter::cluster::gateway::bridge,
+        ))
+        .layer(axum::Extension(cluster.clone()));
+    let standby = ninerouter::routes::create_router(app_state);
+    async fn available(router: &axum::Router) -> bool {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get("/v1/models")
+                    .header("authorization", "Bearer sk-catalogue")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["id"] == "cluster/exact@1")
+            .unwrap()["available"]
+            .as_bool()
+            .unwrap()
+    }
+    assert!(
+        available(&active).await,
+        "the owning Master has healthy loaded capacity"
+    );
+    assert!(
+        available(&standby).await,
+        "standby availability must use durable active Master authority"
+    );
+    for (ineligible, restore) in [
+        (
+            "UPDATE cluster_master SET renewed_at=now()-interval '21 seconds'",
+            "UPDATE cluster_master SET renewed_at=now()",
+        ),
+        (
+            "UPDATE worker_sessions SET master_id='former-master'",
+            "UPDATE worker_sessions SET master_id=(SELECT owner_id FROM cluster_master WHERE singleton)",
+        ),
+        (
+            "UPDATE worker_sessions SET status='disconnected'",
+            "UPDATE worker_sessions SET status='active'",
+        ),
+        (
+            "UPDATE worker_sessions SET registered=false",
+            "UPDATE worker_sessions SET registered=true",
+        ),
+        (
+            "UPDATE worker_credentials SET revoked_at=now()",
+            "UPDATE worker_credentials SET revoked_at=NULL",
+        ),
+        (
+            "UPDATE workers SET last_heartbeat_at=now()-interval '21 seconds'",
+            "UPDATE workers SET last_heartbeat_at=now()",
+        ),
+        (
+            "UPDATE workers SET status='offline'",
+            "UPDATE workers SET status='online'",
+        ),
+        (
+            "UPDATE workers SET runtime_healthy=false",
+            "UPDATE workers SET runtime_healthy=true",
+        ),
+        (
+            "UPDATE workers SET drained=true",
+            "UPDATE workers SET drained=false",
+        ),
+        (
+            "UPDATE workers SET disk_free_bytes=0",
+            "UPDATE workers SET disk_free_bytes=10000",
+        ),
+        (
+            "UPDATE worker_models SET verified_at=NULL",
+            "UPDATE worker_models SET verified_at=now()",
+        ),
+        (
+            "UPDATE worker_models SET state='installed'",
+            "UPDATE worker_models SET state='active'",
+        ),
+        (
+            "UPDATE worker_models SET is_loaded=false",
+            "UPDATE worker_models SET is_loaded=true",
+        ),
+        (
+            "UPDATE resource_leases SET slots_reserved=2",
+            "UPDATE resource_leases SET slots_reserved=1",
+        ),
+        (
+            "UPDATE resource_leases SET vram_mb_reserved=4096",
+            "UPDATE resource_leases SET vram_mb_reserved=1024",
+        ),
+    ] {
+        connection.client().batch_execute(ineligible).await.unwrap();
+        assert!(
+            !available(&standby).await,
+            "standby catalogue must fail closed: {ineligible}"
+        );
+        connection.client().batch_execute(restore).await.unwrap();
+        assert!(available(&standby).await, "restored eligibility: {restore}");
+    }
+
     let mut invalid = identity.clone();
     invalid["manifest_sha256"] = json!("wrong");
     assert!(
@@ -335,6 +460,8 @@ async fn heartbeat_loaded_identity_controls_headroom_and_unload_transactionally(
         !row.get::<_, bool>(0) && !row.get::<_, bool>(1),
         "cleanup acknowledgement must revoke loaded admission before a later heartbeat"
     );
+    drop(active);
+    drop(standby);
     drop(cluster);
     connection
         .client()
@@ -375,6 +502,10 @@ fn completed(model: &str, tool: bool) -> Value {
         json!({"role":"assistant","content":"loopback hello"})
     };
     json!({"id":"chatcmpl-loopback","object":"chat.completion","created":1,"model":model,"choices":[{"index":0,"message":message,"finish_reason":if tool {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}})
+}
+
+fn parallel_tools() -> Vec<Value> {
+    (0..8).rev().map(|index| json!({"index":index,"id":format!("call_tool_{index}"),"type":"function","function":{"name":format!("tool_{index}"),"arguments":format!("{{\"index\":{index}}}")}})).collect()
 }
 
 impl Gateway {
@@ -435,7 +566,7 @@ impl Gateway {
             .route("/v1/chat/completions", axum::routing::post(|axum::Json(body):axum::Json<Value>| async move {
                 assert_eq!(body["stream"], true);
                 let tool = body["messages"].to_string().contains("tool");
-                let deltas = if tool { vec![json!({"tool_calls":[{"index":0,"id":"call_weather","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}]}), json!({"tool_calls":[{"index":0,"function":{"arguments":"\"Paris\"}"}}]})] } else { vec![json!({"role":"assistant","content":"loopback "}),json!({"content":"hello"})] };
+                let deltas = if body["messages"].to_string().contains("parallel tool") { vec![json!({"tool_calls":parallel_tools()})] } else if tool { vec![json!({"tool_calls":[{"index":0,"id":"call_weather","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}]}), json!({"tool_calls":[{"index":0,"function":{"arguments":"\"Paris\"}"}}]})] } else { vec![json!({"role":"assistant","content":"loopback "}),json!({"content":"hello"})] };
                 let mut output = String::new();
                 for delta in deltas { output.push_str(&format!("data: {}\n\n",json!({"id":"chatcmpl-loopback","object":"chat.completion.chunk","created":1,"model":body["model"],"choices":[{"index":0,"delta":delta,"finish_reason":null}]}))); }
                 output.push_str(&format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",json!({"id":"chatcmpl-loopback","object":"chat.completion.chunk","created":1,"model":body["model"],"choices":[{"index":0,"delta":{},"finish_reason":if tool {"tool_calls"} else {"stop"}}]}),json!({"id":"chatcmpl-loopback","object":"chat.completion.chunk","created":1,"model":body["model"],"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}})));
@@ -554,7 +685,7 @@ impl Gateway {
                                         socket.send(tokio_tungstenite::tungstenite::Message::Text(token.to_string().into())).await.unwrap();
                                         if input["messages"].to_string().contains("hold") {held=Some(token);continue}
                                         if input["messages"].to_string().contains("retry") && !retried {retried=true;frame("JOB_FAILED",3)}
-                                        else {let mut complete=frame("JOB_COMPLETE",3);complete["result"]=completed(assignment["model_id"].as_str().unwrap(),input["messages"].to_string().contains("tool"));if input["messages"].to_string().contains("tpm"){complete["result"]["usage"]=json!({"prompt_tokens":7,"completion_tokens":993,"total_tokens":1000});}complete}
+                                        else {let mut complete=frame("JOB_COMPLETE",3);complete["result"]=completed(assignment["model_id"].as_str().unwrap(),input["messages"].to_string().contains("tool"));if input["messages"].to_string().contains("parallel tool"){complete["result"]["choices"][0]["message"]["tool_calls"]=json!(parallel_tools().into_iter().map(|mut tool|{tool.as_object_mut().unwrap().remove("index");tool}).collect::<Vec<_>>());}if input["messages"].to_string().contains("tpm"){complete["result"]["usage"]=json!({"prompt_tokens":7,"completion_tokens":993,"total_tokens":1000});}complete}
                                     }
                                 }
                                 _=>continue,
@@ -876,7 +1007,7 @@ async fn real_router_bridges_all_protocols_media_exact_models_and_legacy_provide
     );
     let standby =
         ninerouter::routes::create_router(state(gateway.db.clone(), Arc::new(Config::default())));
-    let legacy=standby.oneshot(request("/v1/chat/completions",json!({"model":"openai/legacy-fixture","messages":[{"role":"user","content":"hello standby"}]}),Some("sk-gateway"))).await.unwrap();
+    let legacy=standby.clone().oneshot(request("/v1/chat/completions",json!({"model":"openai/legacy-fixture","messages":[{"role":"user","content":"hello standby"}]}),Some("sk-gateway"))).await.unwrap();
     assert_eq!(
         legacy.status(),
         200,
@@ -912,6 +1043,188 @@ async fn real_router_bridges_all_protocols_media_exact_models_and_legacy_provide
             .iter()
             .any(|model| model["id"] == "cluster/deprecated@1")
     );
+    let response = standby
+        .oneshot(
+            Request::get("/v1/models")
+                .header("authorization", "Bearer sk-gateway")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let standby_models: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let cluster_models = |models: &Value| {
+        models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|model| model["owned_by"] == "cluster")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        cluster_models(&models),
+        cluster_models(&standby_models),
+        "a non-owning router must report the same healthy cluster availability as the active replica"
+    );
+
+    gateway.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_parallel_tool_completion_resume_has_no_duplicates_or_loss() {
+    fn semantic(event: ninerouter::sse::ServerSentEvent) -> Value {
+        let mut data: Value = serde_json::from_str(&event.data).unwrap();
+        if let Some(response) = data.get_mut("response").and_then(Value::as_object_mut) {
+            response.remove("created_at");
+        }
+        json!({"id":event.id,"event":event.event,"data":data})
+    }
+    let Some(gateway) = Gateway::new().await else {
+        return;
+    };
+    let body = json!({"model":"cluster/exact@1","stream":true,"input":"parallel tool"});
+    let response = gateway.post("/v1/responses", body.clone()).await;
+    assert_eq!(response.status(), 200);
+    let job = response.headers()["x-forest-job-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let mut stream = response.bytes_stream();
+    let mut parser = ninerouter::sse::SseParser::new();
+    let mut prefix = Vec::new();
+    let mut tools_closed = 0;
+    'receive: loop {
+        let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .expect("stream must reach partial completion")
+            .unwrap();
+        for event in parser.push(std::str::from_utf8(&bytes).unwrap()) {
+            if event.event.as_deref() == Some("response.output_item.done") {
+                tools_closed += 1;
+            }
+            prefix.push(semantic(event));
+            if tools_closed == 2 {
+                break 'receive;
+            }
+        }
+    }
+    drop(stream);
+    let cursor = prefix.last().unwrap()["id"].as_str().unwrap().to_owned();
+    let connection = gateway
+        .db
+        .pg_backend()
+        .unwrap()
+        .cluster_pool()
+        .acquire()
+        .await
+        .unwrap();
+    let complete: i64 = connection
+        .client()
+        .query_one(
+            "SELECT id FROM job_events WHERE job_id=$1 AND event_type='complete'",
+            &[&job],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        cursor,
+        format!("{complete}:3"),
+        "disconnect must land inside translated durable completion subevents"
+    );
+    let resumed = gateway
+        .client
+        .post(format!("{}/v1/responses", gateway.url))
+        .bearer_auth("sk-gateway")
+        .header("x-forest-job-id", &job)
+        .header("last-event-id", &cursor)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resumed.status(), 200);
+    let resumed = resumed.text().await.unwrap();
+    prefix.extend(
+        ninerouter::sse::SseParser::new()
+            .push(&resumed)
+            .into_iter()
+            .map(semantic),
+    );
+    let full = gateway
+        .client
+        .post(format!("{}/v1/responses", gateway.url))
+        .bearer_auth("sk-gateway")
+        .header("x-forest-job-id", &job)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(full.status(), 200);
+    let full = full.text().await.unwrap();
+    let full: Vec<Value> = ninerouter::sse::SseParser::new()
+        .push(&full)
+        .into_iter()
+        .map(semantic)
+        .collect();
+    assert_eq!(
+        prefix, full,
+        "partial delivery plus reconstructed replay must equal an uninterrupted semantic event stream"
+    );
+    for index in 0..8 {
+        let arguments: Vec<&Value> = prefix
+            .iter()
+            .filter(|event| {
+                event["event"] == "response.function_call_arguments.done"
+                    && event["data"]["item_id"] == format!("fc_call_tool_{index}")
+            })
+            .collect();
+        assert_eq!(
+            arguments.len(),
+            1,
+            "tool {index} arguments must neither repeat nor disappear"
+        );
+        assert_eq!(
+            arguments[0]["data"]["arguments"],
+            format!("{{\"index\":{index}}}")
+        );
+        let items: Vec<&Value> = prefix
+            .iter()
+            .filter(|event| {
+                event["event"] == "response.output_item.done"
+                    && event["data"]["item"]["call_id"] == format!("call_tool_{index}")
+            })
+            .collect();
+        assert_eq!(
+            items.len(),
+            1,
+            "tool {index} output must neither repeat nor disappear"
+        );
+    }
+    let completed: Vec<&Value> = prefix
+        .iter()
+        .filter(|event| event["event"] == "response.completed")
+        .collect();
+    assert_eq!(completed.len(), 1);
+    assert_eq!(
+        completed[0]["data"]["response"]["output"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+    assert_eq!(
+        completed[0]["data"]["response"]["usage"]["total_tokens"],
+        10
+    );
+    drop(connection);
     gateway.close().await;
 }
 

@@ -1560,12 +1560,14 @@ fn flush_stream_events(state: &mut ResponsesStreamState) -> Vec<ResponsesSseEven
         return Vec::new();
     }
     let mut events = Vec::new();
-    let msg_indices: Vec<u32> = state.msg_item_added.keys().copied().collect();
+    let mut msg_indices: Vec<u32> = state.msg_item_added.keys().copied().collect();
+    msg_indices.sort_unstable();
     for idx in msg_indices {
         close_message(state, idx, &mut events);
     }
     close_reasoning(state, &mut events);
-    let tc_indices: Vec<u32> = state.func_call_ids.keys().copied().collect();
+    let mut tc_indices: Vec<u32> = state.func_call_ids.keys().copied().collect();
+    tc_indices.sort_unstable();
     for idx in tc_indices {
         close_tool_call(state, idx, &mut events);
     }
@@ -1711,12 +1713,14 @@ pub fn translate_chat_chunk_to_responses_events(
         .map(|v| !v.is_null())
         .unwrap_or(false)
     {
-        let msg_indices: Vec<u32> = state.msg_item_added.keys().copied().collect();
+        let mut msg_indices: Vec<u32> = state.msg_item_added.keys().copied().collect();
+        msg_indices.sort_unstable();
         for i in msg_indices {
             close_message(state, i, &mut events);
         }
         close_reasoning(state, &mut events);
-        let tc_indices: Vec<u32> = state.func_call_ids.keys().copied().collect();
+        let mut tc_indices: Vec<u32> = state.func_call_ids.keys().copied().collect();
+        tc_indices.sort_unstable();
         for i in tc_indices {
             close_tool_call(state, i, &mut events);
         }
@@ -2768,6 +2772,76 @@ mod tests {
         assert_eq!(completed.data["response"]["output_text"], "Hello world");
         assert_eq!(completed.data["response"]["usage"]["input_tokens"], 12);
         assert_eq!(completed.data["response"]["usage"]["output_tokens"], 4);
+    }
+
+    #[test]
+    fn parallel_output_close_order_is_stable_for_finish_and_eof() {
+        for finish in [true, false] {
+            let close_events = || {
+                let mut state =
+                    ResponsesStreamState::new("exact", HashSet::from(["custom".into()]));
+                for index in (10..18).rev() {
+                    let chunk = json!({"id":"parallel","choices":[{"index":index,"delta":{"content":"text"}}]});
+                    translate_chat_chunk_to_responses_events(Some(&chunk), &mut state);
+                }
+                let tools: Vec<Value> = (0..8).rev().map(|index| json!({"index":index,"id":format!("call_{index}"),"function":{"name":if index % 2 == 0 {"custom"} else {"function"},"arguments":"{\"input\":\"x\"}"}})).collect();
+                let chunk =
+                    json!({"id":"parallel","choices":[{"index":99,"delta":{"tool_calls":tools}}]});
+                translate_chat_chunk_to_responses_events(Some(&chunk), &mut state);
+                let events = if finish {
+                    let chunk = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1}});
+                    translate_chat_chunk_to_responses_events(Some(&chunk), &mut state)
+                } else {
+                    translate_chat_chunk_to_responses_events(None, &mut state)
+                };
+                let closed: Vec<u64> = events
+                    .iter()
+                    .filter(|event| event.event == "response.output_item.done")
+                    .map(|event| event.data["output_index"].as_u64().unwrap())
+                    .collect();
+                assert_eq!(
+                    closed,
+                    vec![10, 11, 12, 13, 14, 15, 16, 17, 0, 1, 2, 3, 4, 5, 6, 7],
+                    "finish={finish}: close order must be stable across fresh replay state"
+                );
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| event.event == "response.custom_tool_call_input.done")
+                        .count(),
+                    4
+                );
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| event.event == "response.function_call_arguments.done")
+                        .count(),
+                    4
+                );
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| event.event == "response.completed")
+                        .count(),
+                    1
+                );
+                events
+                    .into_iter()
+                    .map(|event| {
+                        (
+                            event.event,
+                            event.data["output_index"].clone(),
+                            event.data["sequence_number"].clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                close_events(),
+                close_events(),
+                "finish={finish}: reconstructed adapters must emit identical semantic event sequences"
+            );
+        }
     }
 
     #[test]
