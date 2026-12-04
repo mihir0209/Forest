@@ -55,7 +55,10 @@ validation. No worker-supplied rate is accepted. Text runtime uses monotonic
 validation; already-warm preparation may be short), inference invocation through
 stream completion (`inference_ms`), first nonempty content/reasoning/tool delta
 from invocation (`first_token_ms`), and first-to-last content delta
-(`generation_ms`, possibly zero). Count comes from the runtime's completion
+(`generation_ms`, possibly zero). Tool output requires a nonempty ID, function
+name or arguments fragment; index-only/type-only records and empty strings do
+not start the first-output observation or extend the last-output observation.
+The worker and master use the same predicate. Count comes from the runtime's completion
 usage, never HTTP chunks, batches, text length or word counts. Missing usage
 stays absent. Media records prepare and inference through artifact production,
 excluding upload; it reports no text token count or rate. Durations exceeding the

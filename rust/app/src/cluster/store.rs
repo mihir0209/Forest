@@ -606,12 +606,7 @@ impl Cluster {
             .await?;
         let mut payload = frame.data.clone();
         if frame.kind == "TOKEN_BATCH" {
-            payload["_observed_text"] = json!(frame.data["tokens"].as_array().is_some_and(|tokens| tokens.iter().any(|token| {
-                token.as_str().is_some_and(|text| !text.is_empty()) || token["choices"].as_array().is_some_and(|choices| choices.iter().any(|choice| {
-                    ["content", "reasoning_content"].iter().any(|key| choice["delta"][key].as_str().is_some_and(|text| !text.is_empty()))
-                        || choice["delta"]["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty())
-                }))
-            })));
+            payload["_observed_text"] = json!(frame.data["tokens"].as_array().is_some_and(|tokens| tokens.iter().any(protocol::has_output)));
         }
         if frame.kind == "JOB_COMPLETE" {
             let mut result = frame.data.get("result").cloned().unwrap_or(Value::Null);

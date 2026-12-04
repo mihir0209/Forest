@@ -6,6 +6,21 @@ pub const MAX_FRAME_BYTES: usize = 262_144;
 pub const HEARTBEAT_SECONDS: u64 = 5;
 pub const STALE_SECONDS: i64 = 20;
 
+pub(crate) fn has_output(token: &Value) -> bool {
+    let nonempty = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+    nonempty(token) || token["choices"].as_array().is_some_and(|choices| {
+        choices.iter().any(|choice| {
+            let delta = &choice["delta"];
+            nonempty(&delta["content"]) || nonempty(&delta["reasoning_content"])
+                || delta["tool_calls"].as_array().is_some_and(|calls| {
+                    calls.iter().any(|call| nonempty(&call["id"])
+                        || nonempty(&call["function"]["name"])
+                        || nonempty(&call["function"]["arguments"]))
+                })
+        })
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Frame {
     pub v: u32,

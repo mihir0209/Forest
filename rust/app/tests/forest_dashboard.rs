@@ -413,3 +413,72 @@ async fn real_attempt_events_measure_boundaries_and_keep_retry_and_missing_metri
     );
     assert!(unavailable["attempts"][0]["ttft_ms"].is_null());
 }
+
+#[tokio::test]
+async fn empty_tool_fragments_never_mark_master_first_output() {
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    fixture.register().await;
+    let job = fixture.job().await;
+    let id = job["id"].as_str().unwrap();
+    let assignment = fixture.cluster.reserve().await.unwrap().unwrap();
+    fixture
+        .frame(&assignment, "JOB_ACCEPT", 1, json!({}))
+        .await
+        .unwrap();
+    let empty = json!({"tokens":[
+        {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0}]}}]},
+        {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":""}}]}}]},
+        {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"","type":"function","function":{"name":"","arguments":""}}]}}]}
+    ]});
+    fixture
+        .frame(&assignment, "TOKEN_BATCH", 2, empty.clone())
+        .await
+        .unwrap();
+    assert!(
+        fixture.get(&format!("/v1/jobs/{id}")).await["attempts"][0]["ttft_ms"].is_null(),
+        "empty tool fragments cannot start master TTFT"
+    );
+    fixture.frame(&assignment, "TOKEN_BATCH", 3, json!({"tokens":[{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}]}]})).await.unwrap();
+    let first_output =
+        fixture.get(&format!("/v1/jobs/{id}")).await["attempts"][0]["ttft_ms"].clone();
+    assert!(first_output.is_number());
+    fixture
+        .frame(&assignment, "TOKEN_BATCH", 4, empty.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.get(&format!("/v1/jobs/{id}")).await["attempts"][0]["ttft_ms"],
+        first_output
+    );
+    fixture.frame(&assignment, "TOKEN_BATCH", 5, json!({"tokens":[{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}]})).await.unwrap();
+    fixture
+        .frame(&assignment, "TOKEN_BATCH", 6, empty)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.get(&format!("/v1/jobs/{id}")).await["attempts"][0]["ttft_ms"],
+        first_output
+    );
+    let events = fixture.cluster.events(id, 0).await.unwrap();
+    let markers: Vec<_> = events
+        .iter()
+        .filter(|event| event["event_type"] == "token")
+        .map(|event| event["payload_json"]["_observed_text"].clone())
+        .collect();
+    assert_eq!(
+        markers,
+        vec![
+            json!(false),
+            json!(true),
+            json!(false),
+            json!(true),
+            json!(false)
+        ]
+    );
+    fixture.frame(&assignment, "JOB_COMPLETE", 7, json!({"result":{"choices":[{"message":{"tool_calls":[{"id":"call-1","type":"function","function":{"name":"grow","arguments":"{}"}}]}}]}})).await.unwrap();
+    let completed = fixture.get(&format!("/v1/jobs/{id}")).await;
+    assert_eq!(completed["status"], "SUCCEEDED");
+    assert_eq!(completed["attempts"][0]["ttft_ms"], first_output);
+}
