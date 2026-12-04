@@ -49,6 +49,9 @@ impl Cluster {
                 return;
             }
             drop(cluster);
+            // One supervised delivery batch at a time. Dropping this set when
+            // ownership/scheduling stops also cancels outstanding external I/O.
+            let mut delivery = tokio::task::JoinSet::new();
             'scheduler: loop {
                 let Some(cluster) = weak.upgrade() else { break };
                 if cluster.tick().await.is_err() {
@@ -59,7 +62,27 @@ impl Cluster {
                     );
                     break;
                 }
-                let _ = cluster.dispatch_alert_outbox().await;
+                while let Some(result) = delivery.try_join_next() {
+                    if result.is_err() {
+                        tracing::warn!("Forest notification task stopped; retrying independently");
+                    }
+                }
+                if delivery.is_empty() {
+                    let weak = weak.clone();
+                    delivery.spawn(async move {
+                        if let Some(cluster) = weak.upgrade() {
+                            // Keep batches shorter than the durable30s row lease.
+                            let result = tokio::time::timeout(
+                                std::time::Duration::from_secs(25),
+                                cluster.dispatch_alert_outbox(),
+                            ).await;
+                            if !matches!(result, Ok(Ok(_))) {
+                                tracing::warn!("Forest notification batch deferred");
+                            }
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    });
+                }
                 for _ in 0..32 {
                     match cluster.reserve().await {
                         Ok(Some(assignment)) => {

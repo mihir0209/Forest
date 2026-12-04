@@ -168,6 +168,15 @@ secret material and revokes all user sessions. Re-login is required. MFA key
 misconfiguration, tampering, future assurance, replay, expiration, logout,
 disable or role demotion fail closed.
 
+`POST /api/version/update` also requires an active persisted admin session with
+fresh MFA in PostgreSQL mode. Generic legacy/SSO JWTs, revoked or demoted users
+and automation tokens without a user session cannot pass this destructive gate.
+The dashboard must verify MFA first, then submit the update with the current
+cookie, approved Origin and CSRF token. Authentication failure returns 401;
+missing/stale assurance returns 403. This endpoint uses current session assurance,
+without a separate confirmation endpoint. The existing production-build check
+still applies after authorization. Noncluster update authentication is unchanged.
+
 ## Telegram and audit/outbox behavior
 
 Admin links a numeric ID using `POST /api/cluster/auth/telegram/link` with
@@ -207,5 +216,12 @@ deployments and actual worker JOB_FAILED events enqueue sanitized deduplicated
 alerts. Outbox dispatch claims rows with SKIP LOCKED, leases delivery, uses
 exponential retry/backoff and stops after eight attempts. Delivery is at least
 once; an HTTP success followed by a process crash can repeat a notification.
+The scheduler supervises one independent delivery batch at a time, with a 25-second
+batch deadline below its 30-second row lease; slow provider calls do not block
+master renewal, reservation or heartbeats. Timed-out or failed batches recover
+through the existing durable leases and retries. Each alert attempt intersects
+current active persisted admin recipients with both configured numeric ID
+restrictions. A restriction change applies to retries; malformed restrictive
+configuration excludes every recipient.
 The explicitly configured local fixture verifies `sendMessage` and
 `answerCallbackQuery`; it is not proof of real Telegram delivery.

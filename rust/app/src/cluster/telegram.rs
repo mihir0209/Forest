@@ -113,7 +113,7 @@ mod tests {
     }
 }
 
-fn env_allows(actor: i64) -> bool {
+pub(super) fn env_allows(actor: i64) -> bool {
     ["TELEGRAM_ADMIN_IDS", "TELEGRAM_ALLOWED_USER_IDS"]
         .into_iter()
         .all(|name| {

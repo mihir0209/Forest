@@ -1561,6 +1561,308 @@ async fn mfa_config_tampering_future_assurance_disable_and_reenrollment_fail_clo
 }
 
 #[tokio::test]
+async fn review_fix_slow_delivery_keeps_scheduler_live_beyond_twenty_seconds() {
+    let _credentials = credentials();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = calls.clone();
+    let transport = axum::Router::new().route(
+        "/{method}",
+        axum::routing::post(move || {
+            let observed = observed.clone();
+            async move {
+                observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                axum::Json(json!({"ok":true}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _transport = TestEnv::set(&[(
+        "FOREST_TELEGRAM_TEST_URL",
+        format!("http://{}", listener.local_addr().unwrap()),
+    )]);
+    let server = tokio::spawn(async move { axum::serve(listener, transport).await.unwrap() });
+    let Some((router, db, _)) = fixture().await else {
+        server.abort();
+        return;
+    };
+    ready(&router).await;
+    let pool = db.pg_backend().unwrap().cluster_pool();
+    pool.acquire().await.unwrap().client().batch_execute("INSERT INTO outbox(topic,payload_json) SELECT 'telegram.message','{\"chat_id\":1234,\"text\":\"slow fixture\"}'::jsonb FROM generate_series(1,8); INSERT INTO model_versions(id,model_id,version,workload,runtime,manifest_json,manifest_sha256,signature_b64,min_vram_mb,min_disk_bytes,runtime_version) VALUES('slow','slow','1','text','llama.cpp','{}','hash','signature',0,0,'fixture')").await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while calls.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let started = tokio::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(28) {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(
+            call(&router, "GET", "/ready", None, json!({})).await.0,
+            StatusCode::OK,
+            "slow delivery must not stop scheduler renewal"
+        );
+    }
+    let (status, _, job) = call(
+        &router,
+        "POST",
+        "/v1/jobs",
+        Some("security-fixture-bootstrap"),
+        json!({"workload":"text","model_id":"slow","model_version":"1","input":"hello"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "admission after28s: {job}");
+    let renewed = pool
+        .query(
+            "SELECT renewed_at>now()-interval '2 seconds' FROM cluster_master".into(),
+            vec![],
+        )
+        .unwrap();
+    assert!(renewed[0].get::<_, bool>(0));
+    assert!(
+        calls.load(std::sync::atomic::Ordering::SeqCst) >= 6,
+        "supervisor must start another real HTTP batch after the25s batch deadline"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn review_fix_version_update_uses_current_persisted_admin_and_fresh_mfa() {
+    let _credentials = credentials();
+    let _development = TestEnv::set(&[("NODE_ENV", "development".into())]);
+    let Some((router, db, config)) = fixture().await else {
+        return;
+    };
+    ready(&router).await;
+    for token in [
+        ninerouter::auth::create_dashboard_jwt(&config.jwt_secret),
+        ninerouter::sso_misc_api::create_dashboard_jwt_with_claims(
+            &config.jwt_secret,
+            json!({"oidcSub":"unbound"}),
+        ),
+    ] {
+        assert_eq!(
+            call(
+                &router,
+                "POST",
+                "/api/version/update",
+                Some(&token),
+                json!({})
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let (id, login) = create_login(&router, "updater@example.test", "admin").await;
+    let token = login["token"].as_str().unwrap();
+    let (status, _, denied) = call(
+        &router,
+        "POST",
+        "/api/version/update",
+        Some(token),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_ne!(
+        denied["message"], "Update is only available in production build (9router CLI)",
+        "unassured admin must fail before production boundary"
+    );
+    let (_, _, enrollment) = call(
+        &router,
+        "POST",
+        "/api/cluster/auth/mfa/enroll",
+        Some(token),
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            "/api/cluster/auth/mfa/verify",
+            Some(token),
+            json!({"code":totp(enrollment["secret"].as_str().unwrap(),0)})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (status, _, allowed) = call(
+        &router,
+        "POST",
+        "/api/version/update",
+        Some(token),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        allowed["message"], "Update is only available in production build (9router CLI)",
+        "assured admin passes auth, without invoking updater"
+    );
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            "/api/version/update",
+            Some("security-fixture-bootstrap"),
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN,
+        "automation token has no MFA"
+    );
+    let pool = db.pg_backend().unwrap().cluster_pool();
+    pool.execute(
+        "UPDATE cluster_sessions SET mfa_verified_at=now()-interval '6 minutes' WHERE user_id=$1"
+            .into(),
+        vec![id.clone().into()],
+    )
+    .unwrap();
+    let (_, _, stale) = call(
+        &router,
+        "POST",
+        "/api/version/update",
+        Some(token),
+        json!({}),
+    )
+    .await;
+    assert_ne!(stale["message"], allowed["message"]);
+    pool.execute(
+        "UPDATE users SET status='disabled' WHERE id=$1".into(),
+        vec![id.clone().into()],
+    )
+    .unwrap();
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            "/api/version/update",
+            Some(token),
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    pool.execute(
+        "UPDATE users SET status='active' WHERE id=$1".into(),
+        vec![id.clone().into()],
+    )
+    .unwrap();
+    pool.execute(
+        "UPDATE user_roles SET role_id='operator' WHERE user_id=$1".into(),
+        vec![id.clone().into()],
+    )
+    .unwrap();
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            "/api/version/update",
+            Some(token),
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    pool.execute(
+        "UPDATE user_roles SET role_id='admin' WHERE user_id=$1".into(),
+        vec![id.clone().into()],
+    )
+    .unwrap();
+    pool.execute(
+        "UPDATE cluster_sessions SET revoked_at=now() WHERE user_id=$1".into(),
+        vec![id.into()],
+    )
+    .unwrap();
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            "/api/version/update",
+            Some(token),
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn review_fix_alert_recipient_intersection_is_rechecked_on_retry() {
+    let _credentials = credentials();
+    let _restriction = TestEnv::set(&[
+        ("TELEGRAM_ADMIN_IDS", "1234,2345".into()),
+        ("TELEGRAM_ALLOWED_USER_IDS", "1234".into()),
+    ]);
+    let Some((_, db, cluster)) = controlled().await else {
+        return;
+    };
+    let pool = db.pg_backend().unwrap().cluster_pool();
+    pool.acquire().await.unwrap().client().batch_execute("INSERT INTO users(id)VALUES('alert-admin'),('alert-operator'); INSERT INTO user_roles VALUES('alert-admin','admin'),('alert-operator','operator'); INSERT INTO telegram_admins(telegram_user_id,user_id)VALUES(1234,'alert-admin'),(2345,'alert-admin'),(3456,'alert-operator'); INSERT INTO outbox(topic,dedup_key,payload_json)VALUES('alert.worker_offline','restricted-fixture','{}')").await.unwrap();
+    let calls = Arc::new(tokio::sync::Mutex::new(Vec::<i64>::new()));
+    let observed = calls.clone();
+    let transport = axum::Router::new().route(
+        "/sendMessage",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let observed = observed.clone();
+            async move {
+                observed
+                    .lock()
+                    .await
+                    .push(body["chat_id"].as_i64().unwrap());
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    axum::Json(json!({"ok":false})),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, transport).await.unwrap() });
+    assert_eq!(
+        cluster.dispatch_outbox_to_fixture(&endpoint).await.unwrap(),
+        1
+    );
+    assert_eq!(*calls.lock().await, vec![1234]);
+    let _changed = TestEnv::set(&[
+        ("TELEGRAM_ADMIN_IDS", "2345,3456".into()),
+        ("TELEGRAM_ALLOWED_USER_IDS", "2345,3456".into()),
+    ]);
+    pool.execute("UPDATE outbox SET available_at=now()-interval '1 second' WHERE dedup_key='restricted-fixture'".into(),vec![]).unwrap();
+    assert_eq!(
+        cluster.dispatch_outbox_to_fixture(&endpoint).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        *calls.lock().await,
+        vec![1234, 2345],
+        "retry must use current environment restriction and persisted admin role"
+    );
+    let _malformed = TestEnv::set(&[("TELEGRAM_ADMIN_IDS", "2345,invalid".into())]);
+    pool.execute("UPDATE outbox SET available_at=now()-interval '1 second' WHERE dedup_key='restricted-fixture'".into(),vec![]).unwrap();
+    assert_eq!(
+        cluster.dispatch_outbox_to_fixture(&endpoint).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        *calls.lock().await,
+        vec![1234, 2345],
+        "malformed restriction must disclose nothing"
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn outbox_local_http_protocol_retry_backoff_dedup_and_exhaustion() {
     let _environment = credentials();
     let Some((_router, db, cluster)) = controlled().await else {

@@ -510,7 +510,10 @@ fn is_local_request(headers: &HeaderMap) -> bool {
     true
 }
 
-fn verify_always_protected_auth(headers: &HeaderMap, jwt_secret: &str) -> bool {
+fn verify_always_protected_auth(headers: &HeaderMap, jwt_secret: &str, db: &crate::db::Database) -> bool {
+    if db.pg_backend().is_some() {
+        return auth::verify_internal_auth(headers, jwt_secret, db).is_ok();
+    }
     if auth::verify_admin_api_token(headers) {
         return true;
     }
@@ -3673,8 +3676,25 @@ pub async fn version_update_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if !verify_always_protected_auth(&headers, &state.config.jwt_secret) {
+    if !verify_always_protected_auth(&headers, &state.config.jwt_secret, &state.db) {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "Unauthorized" }));
+    }
+
+    if state.db.pg_backend().is_some() {
+        let assured = async {
+            let actor = crate::cluster::security::resolve(&state.db, &state.config.jwt_secret, &headers)?;
+            let session = actor.session_hash.as_deref().ok_or_else(|| anyhow::anyhow!("user session required"))?;
+            let pool = crate::cluster::security::pool(&state.db)?;
+            let mut connection = pool.acquire().await?;
+            let tx = connection.client_mut().transaction().await?;
+            crate::cluster::security::require_admin(&tx, &actor.id).await?;
+            crate::cluster::security_api::require_assurance(&tx, &actor.id, session).await?;
+            tx.commit().await
+                .map_err(anyhow::Error::from)
+        }.await;
+        if assured.is_err() {
+            return json_response(StatusCode::FORBIDDEN, json!({"error":"fresh actor-bound admin MFA assurance required"}));
+        }
     }
 
     if std::env::var("NODE_ENV").as_deref() != Ok("production") {

@@ -117,7 +117,7 @@ impl Cluster {
             let lease = protocol::identifier();
             tx.execute("UPDATE outbox SET attempts=attempts+1,locked_until=now()+interval '30 seconds',last_error=$2 WHERE id=$1", &[&id,&lease]).await?;
             let recipients = if topic.starts_with("alert.") {
-                tx.query("SELECT telegram_user_id FROM telegram_admins a JOIN users u ON u.id=a.user_id JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE a.active AND u.status='active' AND r.name='admin' ORDER BY telegram_user_id", &[]).await?.iter().map(|row|row.get::<_,i64>(0)).collect::<Vec<_>>()
+                tx.query("SELECT telegram_user_id FROM telegram_admins a JOIN users u ON u.id=a.user_id JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE a.active AND u.status='active' AND r.name='admin' ORDER BY telegram_user_id", &[]).await?.iter().map(|row|row.get::<_,i64>(0)).filter(|actor|super::telegram::env_allows(*actor)).collect::<Vec<_>>()
             } else {
                 vec![]
             };
