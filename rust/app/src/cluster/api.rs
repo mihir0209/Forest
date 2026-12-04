@@ -17,6 +17,8 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 
 pub fn router(state: AppState, cluster: Arc<Cluster>) -> Router {
     Router::new()
+        .merge(super::security_api::router())
+        .merge(super::telegram::router())
         .merge(super::lifecycle_api::router())
         .merge(super::media::router())
         .route("/ready", get(ready))
@@ -30,14 +32,21 @@ pub fn router(state: AppState, cluster: Arc<Cluster>) -> Router {
         .route("/v1/jobs/{id}/cancel", post(cancel))
         .route("/ws/v1/workers", get(super::ws::upgrade))
         .layer(DefaultBodyLimit::max(262_144))
-        .layer(middleware::from_fn(boundary))
+        .layer(middleware::from_fn_with_state(state.clone(), boundary))
         .layer(Extension(cluster))
         .with_state(state)
 }
 
-async fn boundary(request: axum::http::Request<Body>, next: Next) -> Response {
+async fn boundary(State(state): State<AppState>, request: axum::http::Request<Body>, next: Next) -> Response {
+    if state.db.pg_backend().is_some() {
+        let mutation = !matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+        if super::security::check_request_boundary(&state.db, &state.config.jwt_secret, request.headers(), mutation, request.uri().path()).is_err() {
+            return failure(StatusCode::FORBIDDEN, "origin or CSRF forbidden");
+        }
+        return next.run(request).await;
+    }
     if let Some(origin) = request.headers().get(header::ORIGIN) {
-        if !same_origin(request.headers(), origin.to_str().unwrap_or_default()) {
+        if !super::security::allowed_origin(request.headers(), origin.to_str().unwrap_or_default()) {
             return failure(
                 StatusCode::FORBIDDEN,
                 "cross-origin cluster request forbidden",
@@ -147,6 +156,10 @@ fn dashboard(headers: &HeaderMap, secret: &str) -> bool {
 }
 
 pub(crate) fn admin(state: &AppState, headers: &HeaderMap) -> Result<String, Response> {
+    if state.db.pg_backend().is_some() {
+        let actor = super::security::authenticate(state, headers)?;
+        return if actor.is_admin() { Ok(actor.id) } else { Err(failure(StatusCode::FORBIDDEN,"admin required")) };
+    }
     if crate::auth::verify_admin_api_token(headers) {
         return Ok("admin:token".into());
     }
@@ -160,6 +173,9 @@ pub(crate) fn admin(state: &AppState, headers: &HeaderMap) -> Result<String, Res
 }
 
 pub(crate) fn actor(state: &AppState, headers: &HeaderMap) -> Result<String, Response> {
+    if state.db.pg_backend().is_some() {
+        if let Ok(actor) = super::security::authenticate(state, headers) { return Ok(actor.id); }
+    }
     if let Ok(actor) = admin(state, headers) {
         return Ok(actor);
     }
@@ -180,6 +196,11 @@ pub(crate) fn actor(state: &AppState, headers: &HeaderMap) -> Result<String, Res
         .filter(|owner| !owner.is_empty())
         .map(|owner| format!("owner:{owner}"))
         .unwrap_or_else(|| format!("api-key:{}", key.id)))
+}
+
+pub(crate) fn fleet_reader(state:&AppState,headers:&HeaderMap)->Result<(),Response> {
+    if state.db.pg_backend().is_none(){return admin(state,headers).map(|_|());}
+    if super::security::authenticate(state,headers)?.can_read_fleet(){Ok(())}else{Err(failure(StatusCode::FORBIDDEN,"fleet read permission required"))}
 }
 
 async fn ready(Extension(cluster): Extension<Arc<Cluster>>) -> Response {
@@ -209,7 +230,7 @@ async fn workers(
     Extension(cluster): Extension<Arc<Cluster>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = admin(&state, &headers) {
+    if let Err(response) = fleet_reader(&state, &headers) {
         return response;
     }
     match cluster.workers(None).await {
@@ -223,7 +244,7 @@ async fn worker(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(response) = admin(&state, &headers) {
+    if let Err(response) = fleet_reader(&state, &headers) {
         return response;
     }
     match cluster.workers(Some(&id)).await {

@@ -27,6 +27,7 @@ impl Cluster {
             .execute("UPDATE worker_models SET is_loaded=false", &[])
             .await?;
         reconcile(&transaction).await?;
+        super::alerts::capture(&transaction).await?;
         transaction.commit().await?;
         *ownership = Some(connection);
         self.last_loop
@@ -58,6 +59,7 @@ impl Cluster {
                     );
                     break;
                 }
+                let _ = cluster.dispatch_alert_outbox().await;
                 for _ in 0..32 {
                     match cluster.reserve().await {
                         Ok(Some(assignment)) => {
@@ -116,6 +118,13 @@ impl Cluster {
         for frame in self.reconcile_deployments().await? {
             self.send(frame["worker_id"].as_str().unwrap_or_default(), frame["session_id"].as_str().unwrap_or_default(),frame.clone()).await;
         }
+        let mut connection=self.pool()?.acquire().await?;
+        let transaction=connection.client_mut().transaction().await?;
+        super::alerts::capture(&transaction).await?;
+        transaction.commit().await?;
+        drop(connection);
+        drop(ownership);
+        self.recover_telegram_updates().await?;
         Ok(())
     }
 

@@ -536,7 +536,29 @@ async fn loopback_worker_auth_register_reconnect_and_sse_resume_are_durable() {
     let initial = cluster.events(id, 0).await.unwrap();
     let cursor = initial[0]["id"].as_i64().unwrap();
     cluster.cancel("admin:dashboard", id).await.unwrap();
-    let jwt = ninerouter::auth::create_dashboard_jwt(&config.jwt_secret);
+    let credential = "master-fixture-secure-credential";
+    let hash = bcrypt::hash(credential, bcrypt::DEFAULT_COST).unwrap();
+    connection.client().execute("UPDATE users SET email='master-admin@example.test',password_hash=$1 WHERE id='admin:dashboard'", &[&hash]).await.unwrap();
+    connection.client().execute("INSERT INTO user_roles(user_id,role_id)VALUES('admin:dashboard','admin') ON CONFLICT DO NOTHING", &[]).await.unwrap();
+    let login = ninerouter::routes::create_router(state(db.clone(), config.clone()))
+        .oneshot(
+            Request::post("/api/cluster/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"email":"master-admin@example.test","password":credential}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login.status(), 200);
+    let login: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(login.into_body(), 1_000_000)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let jwt = login["token"].as_str().unwrap();
     let response = router
         .clone()
         .oneshot(

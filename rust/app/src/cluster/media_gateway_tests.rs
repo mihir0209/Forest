@@ -83,6 +83,19 @@ async fn real_router_media_routes_require_uploaded_verified_receipts_and_owner_d
         .unwrap();
     }
     let pool = db.pg_backend().unwrap().cluster_pool();
+    let admin_id = "media-fixture-admin";
+    let admin_hash = bcrypt::hash("media-fixture-secure-bootstrap", bcrypt::DEFAULT_COST).unwrap();
+    pool.execute(
+        "INSERT INTO users(id,email,password_hash)VALUES($1,'media-fixture-admin@example.test',$2)"
+            .into(),
+        vec![admin_id.into(), admin_hash.into()],
+    )
+    .unwrap();
+    pool.execute(
+        "INSERT INTO user_roles(user_id,role_id)VALUES($1,'admin')".into(),
+        vec![admin_id.into()],
+    )
+    .unwrap();
     let connection = pool.acquire().await.unwrap();
     for (model, workload) in [("picture", "image"), ("movie", "video")] {
         connection.client().execute("INSERT INTO model_versions(id,model_id,version,workload,runtime,manifest_json,manifest_sha256,signature_b64,min_vram_mb,min_disk_bytes,runtime_version) VALUES($1,$1,'1',$2,'comfyui','{\"execution_vram_mb\":64}','sha256','signature',100,10,'r1')", &[&model,&workload]).await.unwrap();
@@ -117,9 +130,10 @@ async fn real_router_media_routes_require_uploaded_verified_receipts_and_owner_d
     })
     .await
     .unwrap();
+    let login:Value=client.post(format!("{base}/api/cluster/auth/login")).json(&json!({"email":"media-fixture-admin@example.test","password":"media-fixture-secure-bootstrap"})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     let enrollment: Value = client
         .post(format!("{base}/v1/admin/workers/enroll"))
-        .bearer_auth(crate::auth::create_dashboard_jwt(&config.jwt_secret))
+        .bearer_auth(login["token"].as_str().unwrap())
         .json(&json!({"worker_id":"PC01"}))
         .send()
         .await

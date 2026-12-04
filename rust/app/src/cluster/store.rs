@@ -34,7 +34,7 @@ pub(crate) async fn audit(
     target: &str,
     action: &str,
 ) -> Result<()> {
-    transaction.execute("INSERT INTO audit_log(actor_json,target,action,outcome) VALUES($1::text::jsonb,$2,$3,'success')", &[&json!({"id":actor}).to_string(),&target,&action]).await?;
+    transaction.execute("INSERT INTO audit_log(actor_user_id,actor_json,target,action,outcome,correlation_id) VALUES((SELECT id FROM users WHERE id=$4),$1::text::jsonb,$2,$3,'success',$5)", &[&json!({"id":actor}).to_string(),&target,&action,&actor,&protocol::identifier()]).await?;
     Ok(())
 }
 
@@ -396,19 +396,7 @@ impl Cluster {
         let approved = transaction.query_opt("SELECT manifest_json::text,min_vram_mb FROM model_versions WHERE model_id=$1 AND version=$2 AND workload=$3 AND NOT deprecated", &[&model,&version,&workload]).await?.ok_or_else(|| anyhow::anyhow!("model/version/workload unavailable"))?;
         let manifest: Value = serde_json::from_str(approved.get(0))?;
         super::scheduler::execution_vram(&manifest, approved.get(1))?;
-        let counts = transaction.query_one("SELECT count(*) FILTER(WHERE status IN ('QUEUED','RESERVED','RUNNING','INTERRUPTED') OR EXISTS(SELECT 1 FROM job_attempts a JOIN resource_leases l USING(attempt_id) WHERE a.job_id=jobs.id AND l.released_at IS NULL AND l.expires_at>now())), count(*) FILTER(WHERE created_at>=date_trunc('day',now())) FROM jobs WHERE user_id=$1", &[&actor]).await?;
-        ensure!(
-            counts.get::<_, i64>(0) < policy["max_concurrent"].as_i64().unwrap_or(4).clamp(0, 100),
-            "concurrency quota exceeded"
-        );
-        ensure!(
-            counts.get::<_, i64>(1)
-                < policy["daily_jobs"]
-                    .as_i64()
-                    .unwrap_or(1000)
-                    .clamp(0, 100000),
-            "daily quota exceeded"
-        );
+        super::quotas::admit(&transaction, actor, &policy, request).await?;
         let id = protocol::identifier();
         let api_key_id = api_key.map(|key| key.id.as_str());
         transaction.execute("INSERT INTO jobs(id,user_id,idempotency_key,workload,model_id,model_version,request_json,deadline_at,api_key_id) VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,now()+$8::bigint*interval '1 second',$9)", &[&id,&actor,&key,&workload,&model,&version,&request.to_string(),&seconds,&api_key_id]).await?;
@@ -440,7 +428,7 @@ impl Cluster {
         let row = connection
             .client()
             .query_opt(
-                "SELECT row_to_json(j)::text FROM jobs j WHERE id=$1 AND user_id=$2",
+                "SELECT row_to_json(j)::text FROM jobs j WHERE id=$1 AND EXISTS(SELECT 1 FROM users u WHERE u.id=$2 AND u.status='active') AND (user_id=$2 OR EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$2 AND r.name='admin'))",
                 &[&id, &actor],
             )
             .await?
@@ -450,7 +438,7 @@ impl Cluster {
 
     pub async fn jobs(&self, actor: &str) -> Result<Vec<Value>> {
         let connection = self.pool()?.acquire().await?;
-        connection.client().query("SELECT row_to_json(j)::text FROM jobs j WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100", &[&actor]).await?.iter().map(row_json).collect()
+        connection.client().query("SELECT row_to_json(j)::text FROM jobs j WHERE EXISTS(SELECT 1 FROM users u WHERE u.id=$1 AND u.status='active') AND (user_id=$1 OR EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$1 AND r.name='admin')) ORDER BY created_at DESC LIMIT 100", &[&actor]).await?.iter().map(row_json).collect()
     }
 
     pub async fn workers(&self, id: Option<&str>) -> Result<Vec<Value>> {
@@ -470,7 +458,7 @@ impl Cluster {
         guard(&transaction, &self.owner).await?;
         let row = transaction
             .query_opt(
-                "SELECT status FROM jobs WHERE id=$1 AND user_id=$2 FOR UPDATE",
+                "SELECT status FROM jobs WHERE id=$1 AND EXISTS(SELECT 1 FROM users u WHERE u.id=$2 AND u.status='active') AND (user_id=$2 OR EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$2 AND r.name='admin')) FOR UPDATE",
                 &[&id, &actor],
             )
             .await?
@@ -642,6 +630,14 @@ impl Cluster {
                     )
                     .await?;
             }
+        }
+        if frame.kind == "JOB_FAILED" && !cancelled {
+            // Classify only; worker error text can contain paths, prompts or tokens.
+            let reason = frame.data["error"].as_str().or_else(|| frame.data["reason"].as_str()).unwrap_or_default().to_ascii_lowercase();
+            let category = if ["gpu", "cuda", "oom", "vram"].iter().any(|term| reason.contains(term)) { "GPU job failure" }
+                else if ["disk", "storage", "space"].iter().any(|term| reason.contains(term)) { "disk job failure" }
+                else { "worker runtime job failure" };
+            super::alerts::enqueue(&transaction, "alert.runtime", &format!("runtime:{attempt}"), json!({"job_id":job,"worker_id":worker,"event":category})).await?;
         }
         transaction.commit().await?;
         if frame.kind == "JOB_COMPLETE" {

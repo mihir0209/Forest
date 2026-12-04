@@ -640,13 +640,12 @@ async fn bench_live_postgres_vs_sqlite_wal() {
 async fn test_pg_listen_notify_rate_limit_hot_reload_across_replicas() {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use ninerouter::auth::create_dashboard_jwt;
     use ninerouter::cache::TokenCache;
     use ninerouter::combo_router::ComboTracker;
     use ninerouter::original::Original;
     use ninerouter::proxy::ProxyService;
     use ninerouter::ratelimit::RateLimiter;
-    use ninerouter::routes::{create_router, AppState, ConsoleLogBuffer};
+    use ninerouter::routes::{AppState, ConsoleLogBuffer, create_router};
     use ninerouter::translator::{ChatCompletionRequest, ChatMessage};
     use tower::ServiceExt;
 
@@ -725,13 +724,43 @@ async fn test_pg_listen_notify_rate_limit_hot_reload_across_replicas() {
     }
 
     // 2. Instance A updates rateLimit settings via PATCH /api/settings.
-    let jwt = create_dashboard_jwt(&cfg.jwt_secret);
-    let auth_cookie = format!("auth_token={}", jwt);
+    let pool = db_a.pg_backend().unwrap().cluster_pool();
+    let credential = "rate-sync-fixture-secure-credential";
+    let hash = bcrypt::hash(credential, bcrypt::DEFAULT_COST).unwrap();
+    pool.execute("INSERT INTO users(id,email,password_hash)VALUES('rate-sync-admin','rate-sync@example.test',$1)".into(), vec![hash.into()]).unwrap();
+    pool.execute(
+        "INSERT INTO user_roles(user_id,role_id)VALUES('rate-sync-admin','admin')".into(),
+        vec![],
+    )
+    .unwrap();
+    let login = app_a
+        .clone()
+        .oneshot(
+            Request::post("/api/cluster/auth/login")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({"email":"rate-sync@example.test","password":credential}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login.status(), StatusCode::OK);
+    let login: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(login.into_body(), 1_000_000)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let auth_cookie = format!("auth_token={}", login["token"].as_str().unwrap());
     let t_patch = Instant::now();
     let patch_req = Request::builder()
         .method("PATCH")
         .uri("/api/settings")
         .header("Cookie", &auth_cookie)
+        .header("Host", "localhost")
+        .header("Origin", "http://localhost")
+        .header("X-CSRF-Token", login["csrf_token"].as_str().unwrap())
         .header("Content-Type", "application/json")
         .body(Body::from(
             serde_json::to_string(&json!({
@@ -784,7 +813,10 @@ async fn test_pg_listen_notify_rate_limit_hot_reload_across_replicas() {
             r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#,
         ))
         .unwrap();
-    assert_eq!(app_b.clone().oneshot(req_1).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app_b.clone().oneshot(req_1).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     let req_2 = Request::builder()
         .method("POST")

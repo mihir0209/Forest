@@ -550,6 +550,12 @@ pub fn verify_internal_auth(
     jwt_secret: &str,
     db: &Database,
 ) -> Result<(), Response> {
+    if db.pg_backend().is_some() {
+        if crate::cluster::security::legacy_admin(db, jwt_secret, headers).is_ok() {
+            return Ok(());
+        }
+        return Err(crate::cluster::api::failure(StatusCode::UNAUTHORIZED, "cluster admin authentication required"));
+    }
     // Check if requireLogin is disabled (default is false when not configured or no password set)
     if let Ok(settings_map) = db.load_settings() {
         if !settings_map.get("requireLogin").and_then(|v| v.as_bool()).unwrap_or(false) {

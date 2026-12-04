@@ -12,6 +12,11 @@ pub mod ws;
 pub mod signing;
 pub mod deployments;
 mod lifecycle_api;
+pub mod security;
+pub(crate) mod security_api;
+mod quotas;
+mod telegram;
+pub mod alerts;
 
 use crate::db_pg::{PgLivePool, PgPooledClient};
 use serde_json::Value;

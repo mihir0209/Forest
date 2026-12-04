@@ -16,6 +16,9 @@ use tokio_postgres::Transaction;
 pub struct LifecycleActor {
     principal: String,
     mfa_verified_at: Option<chrono::DateTime<chrono::Utc>>,
+    session_hash: Option<String>,
+    #[cfg(test)]
+    test_assured: bool,
 }
 
 impl LifecycleActor {
@@ -27,7 +30,30 @@ impl LifecycleActor {
         Ok(Self {
             principal: principal.into(),
             mfa_verified_at: None,
+            session_hash: None,
+            #[cfg(test)]
+            test_assured: false,
         })
+    }
+
+    pub(crate) fn from_principal(actor: &super::security::Principal) -> Result<Self> {
+        ensure!(actor.is_admin(), "Admin required");
+        Ok(Self { principal:actor.id.clone(),mfa_verified_at:actor.mfa_verified_at,session_hash:actor.session_hash.clone(),#[cfg(test)] test_assured:false })
+    }
+
+    fn scope(&self) -> String {
+        format!("{}#{}",self.principal,self.session_hash.as_deref().unwrap_or("unassured"))
+    }
+
+    async fn authorize(&self,tx:&Transaction<'_>,fresh:bool)->Result<()> {
+        #[cfg(test)]
+        if self.test_assured { return Ok(()); }
+        super::security::require_admin(tx,&self.principal).await?;
+        if let Some(session)=&self.session_hash {
+            ensure!(tx.query_opt("SELECT id_hash FROM cluster_sessions WHERE id_hash=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>now()", &[&session,&self.principal]).await?.is_some(),"Admin session expired or revoked");
+            if fresh { super::security_api::require_assurance(tx,&self.principal,session).await?; }
+        } else { ensure!(!fresh,"Fresh actor-bound admin MFA assurance required"); }
+        Ok(())
     }
 
     pub fn require_fresh_mfa(&self) -> Result<()> {
@@ -47,6 +73,8 @@ impl LifecycleActor {
         Self {
             principal: principal.into(),
             mfa_verified_at: Some(chrono::Utc::now()),
+            session_hash: None,
+            test_assured: true,
         }
     }
 }
@@ -373,7 +401,7 @@ async fn lifecycle_audit(
     outcome: &str,
     correlation: &str,
 ) -> Result<()> {
-    transaction.execute("INSERT INTO audit_log(actor_json,target,action,outcome,correlation_id) VALUES($1::text::jsonb,$2,$3,$4,$5)", &[&json!({"id":actor}).to_string(),&target,&action,&outcome,&correlation]).await?;
+    transaction.execute("INSERT INTO audit_log(actor_user_id,actor_json,target,action,outcome,correlation_id) VALUES((SELECT id FROM users WHERE id=$6),$1::text::jsonb,$2,$3,$4,$5)", &[&json!({"id":actor}).to_string(),&target,&action,&outcome,&correlation,&actor]).await?;
     Ok(())
 }
 
@@ -385,13 +413,13 @@ impl Cluster {
     }
 
     pub async fn register_manifest(&self, actor: &str, manifest: SignedManifest) -> Result<Value> {
-        ensure!(actor.starts_with("admin:"), "Admin required");
         manifest.verify(&self.signer()?.public_key)?;
         let model = &manifest.manifest;
         let digest = model.digest()?;
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
+        super::security::require_admin(&transaction,actor).await?;
         transaction
             .execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -440,12 +468,14 @@ impl Cluster {
         request: &DeploymentRequest,
     ) -> Result<String> {
         actor.require_fresh_mfa()?;
-        let actor = actor.principal.as_str();
+        let authority = actor;
+        let actor = actor.scope();
         request.validate()?;
         let token = protocol::identifier();
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
+        authority.authorize(&transaction,true).await?;
         transaction
             .execute(
                 "DELETE FROM operation_confirmations WHERE expires_at<now()",
@@ -462,13 +492,26 @@ impl Cluster {
         actor: &LifecycleActor,
         request: DeploymentRequest,
     ) -> Result<Value> {
+        self.create_deployment_once(actor,request,None).await
+    }
+
+    pub(crate) async fn create_deployment_once(&self,actor:&LifecycleActor,request:DeploymentRequest,source:Option<&str>)->Result<Value> {
         if request.action.destructive() { actor.require_fresh_mfa()?; }
+        let authority = actor;
+        let scope = actor.scope();
         let actor = actor.principal.as_str();
         request.validate()?;
         let signer = self.signer()?;
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
+        authority.authorize(&transaction,request.action.destructive()).await?;
+        if let Some(source)=source {
+            transaction.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", &[&format!("telegram-deployment:{source}")]).await?;
+            if let Some(row)=transaction.query_opt("SELECT id FROM deployments WHERE source_key=$1", &[&source]).await? {
+                let id:String=row.get(0);transaction.commit().await?;return self.deployment(&id).await;
+            }
+        }
         let workers: Vec<String> = transaction
             .query(
                 "SELECT id FROM workers WHERE $1 OR id=ANY($2) OR lan_group_id=$3 ORDER BY id",
@@ -567,7 +610,7 @@ impl Cluster {
                 .confirmation
                 .as_deref()
                 .context("Explicit confirmation required")?;
-            ensure!(transaction.execute("UPDATE operation_confirmations SET consumed_at=now() WHERE nonce_hash=$1 AND actor=$2 AND request_sha256=$3 AND consumed_at IS NULL AND expires_at>now()", &[&protocol::token_hash(confirmation),&actor,&request.digest()?]).await? == 1, "Confirmation expired or mismatched");
+            ensure!(transaction.execute("UPDATE operation_confirmations SET consumed_at=now() WHERE nonce_hash=$1 AND actor=$2 AND request_sha256=$3 AND consumed_at IS NULL AND expires_at>now()", &[&protocol::token_hash(confirmation),&scope,&request.digest()?]).await? == 1, "Confirmation expired or mismatched");
         }
         let id = protocol::identifier();
         transaction
@@ -585,6 +628,7 @@ impl Cluster {
             "Admin disabled"
         );
         transaction.execute("INSERT INTO deployments(id,parent_op_id,action,model_id,version,target_selector_json,canary_worker_id,batch_size,failure_threshold,status,created_by,expires_at) VALUES($1,$2,$3,$4,$5,$6::text::jsonb,$7,$8,$9,'CANARY',$10,to_timestamp($11::double precision))", &[&id,&id,&request.action.name(),&request.model_id,&request.version,&json!({"workers":workers}).to_string(),&canary,&request.batch_size,&request.failure_threshold,&actor,&(expiry as f64)]).await?;
+        if let Some(source)=source {transaction.execute("UPDATE deployments SET source_key=$2 WHERE id=$1", &[&id,&source]).await?;}
         for signed in envelopes {
             transaction.execute("INSERT INTO deployment_targets(id,deployment_id,worker_id,operation_id,envelope_json) VALUES($1,$2,$3,$4,$5::text::jsonb)", &[&protocol::identifier(),&id,&signed.operation.target_worker_id,&signed.operation.operation_id,&serde_json::to_string(&signed)?]).await?;
         }
@@ -628,7 +672,8 @@ impl Cluster {
         action: &str,
     ) -> Result<String> {
         actor.require_fresh_mfa()?;
-        let actor = actor.principal.as_str();
+        let authority = actor;
+        let actor = actor.scope();
         ensure!(
             matches!(action, "cancel" | "resume"),
             "Admin and valid control required"
@@ -637,6 +682,7 @@ impl Cluster {
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
+        authority.authorize(&transaction,true).await?;
         ensure!(
             transaction
                 .query_opt("SELECT id FROM deployments WHERE id=$1", &[&id])
@@ -657,6 +703,8 @@ impl Cluster {
         confirmation: &str,
     ) -> Result<Value> {
         actor.require_fresh_mfa()?;
+        let authority = actor;
+        let scope = actor.scope();
         let actor = actor.principal.as_str();
         ensure!(
             matches!(action, "cancel" | "resume"),
@@ -665,6 +713,7 @@ impl Cluster {
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
+        authority.authorize(&transaction,true).await?;
         let row = transaction
             .query_opt(
                 "SELECT status FROM deployments WHERE id=$1 AND expires_at>now() FOR UPDATE",
@@ -677,7 +726,7 @@ impl Cluster {
             !["SUCCEEDED", "CANCELLED", "EXPIRED"].contains(&state),
             "Deployment is terminal"
         );
-        ensure!(transaction.execute("UPDATE operation_confirmations SET consumed_at=now() WHERE nonce_hash=$1 AND actor=$2 AND request_sha256=$3 AND expires_at>now() AND consumed_at IS NULL",&[&protocol::token_hash(confirmation),&actor,&protocol::token_hash(&format!("deployment:{id}:{action}"))]).await?==1,"Control confirmation expired or mismatched");
+        ensure!(transaction.execute("UPDATE operation_confirmations SET consumed_at=now() WHERE nonce_hash=$1 AND actor=$2 AND request_sha256=$3 AND expires_at>now() AND consumed_at IS NULL",&[&protocol::token_hash(confirmation),&scope,&protocol::token_hash(&format!("deployment:{id}:{action}"))]).await?==1,"Control confirmation expired or mismatched");
         let mut cancelled_workers = Vec::<String>::new();
         if action == "cancel" {
             transaction

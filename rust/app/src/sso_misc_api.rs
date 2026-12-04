@@ -1135,6 +1135,7 @@ pub async fn oidc_callback_handler(
     };
 
     // Best-effort userinfo enrichment if email is missing in id_token
+    let verified_subject=payload["sub"].as_str().filter(|subject|!subject.is_empty()&&subject.len()<=256).map(str::to_owned);
     if pick_oidc_email(&payload).is_empty() {
         if let (Some(userinfo_ep), Some(access_token)) = (
             discovery.get("userinfo_endpoint").and_then(|v| v.as_str()),
@@ -1161,6 +1162,16 @@ pub async fn oidc_callback_handler(
         }
     }
 
+    if state.db.pg_backend().is_some() {
+        return match crate::cluster::security::oidc_session(&state,discovered_issuer,verified_subject.as_deref().unwrap_or_default()).await {
+            Ok(session)=>{
+                let mut cookies=clear_oidc_cookies(secure);
+                cookies.push(crate::cluster::security_api::session_cookie(&session));
+                redirect_with_cookies(&format!("{origin}/dashboard"),cookies)
+            },
+            Err(_)=>json_response(StatusCode::UNAUTHORIZED,json!({"error":"SSO identity is not bound to an active cluster user"})),
+        };
+    }
     let email = pick_oidc_email(&payload);
     let session_jwt = create_dashboard_jwt_with_claims(
         &state.config.jwt_secret,
@@ -2093,6 +2104,7 @@ pub async fn saml_acs_handler(
     uri: Uri,
     body: axum::body::Bytes,
 ) -> Response {
+    if state.db.pg_backend().is_some() { return json_response(StatusCode::UNAUTHORIZED,json!({"error":"cluster SAML identity binding is not configured; use authorized OIDC"})); }
     let settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
     let origin = get_saml_base_url(&headers, &uri, &settings, state.config.port);
     let ip = get_client_ip(&headers);
@@ -2201,7 +2213,7 @@ pub async fn reset_password_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if !auth::verify_admin_api_token(&headers) && !is_local_request(&headers) {
+    if state.db.pg_backend().is_none() && !auth::verify_admin_api_token(&headers) && !is_local_request(&headers) {
         return json_response(
             StatusCode::FORBIDDEN,
             json!({ "error": "Local only: CLI token required" }),
@@ -4893,6 +4905,35 @@ mod tests {
             issued_jwt,
             &state.config.jwt_secret
         ));
+
+        // Exercise the same verified provider response against durable cluster
+        // identity binding, including an issuer collision and restricted role.
+        if let Ok(database_url)=std::env::var("TEST_DATABASE_URL") {
+            let root=std::env::temp_dir().join(format!("forest-oidc-http-{}",crate::cluster::protocol::identifier()));
+            std::fs::create_dir_all(&root).unwrap();
+            let config=Arc::new(crate::config::Config{data_dir:root,..(*state.config).clone()});
+            let db=crate::db::Database::open_postgres(&config,&database_url).unwrap();
+            db.save_settings(&state.db.load_settings().unwrap()).unwrap();
+            let mut cluster_state=state.clone();cluster_state.db=db.clone();cluster_state.config=config;
+            let cluster_app=sso_misc_router().with_state(cluster_state.clone());
+            let callback_request=||Request::get(format!("/api/auth/oidc/callback?code=auth-code-cluster&state={oidc_state}"))
+                .header(header::HOST,"localhost:20127").header(header::COOKIE,cookies_kv.join("; ")).body(Body::empty()).unwrap();
+            assert_eq!(cluster_app.clone().oneshot(callback_request()).await.unwrap().status(),StatusCode::UNAUTHORIZED);
+            let pool=db.pg_backend().unwrap().cluster_pool();
+            pool.execute("INSERT INTO users(id,email)VALUES('oidc-operator','alice@example.com')".into(),vec![]).unwrap();
+            pool.execute("INSERT INTO user_roles(user_id,role_id)VALUES('oidc-operator','operator')".into(),vec![]).unwrap();
+            pool.execute("INSERT INTO cluster_identities(issuer,subject,user_id)VALUES('https://other-issuer.test','user-42','oidc-operator')".into(),vec![]).unwrap();
+            assert_eq!(cluster_app.clone().oneshot(callback_request()).await.unwrap().status(),StatusCode::UNAUTHORIZED,"same subject at another issuer must not bind");
+            pool.execute("INSERT INTO cluster_identities(issuer,subject,user_id)VALUES($1,'user-42','oidc-operator')".into(),vec![issuer.into()]).unwrap();
+            let bound=cluster_app.oneshot(callback_request()).await.unwrap();
+            assert_eq!(bound.status(),StatusCode::TEMPORARY_REDIRECT);assert_eq!(bound.headers()[header::LOCATION],"http://localhost:20127/dashboard");
+            let token=bound.headers().get_all(header::SET_COOKIE).iter().filter_map(|value|value.to_str().ok()).find_map(|value|value.split(';').next()?.strip_prefix("auth_token=")).unwrap();
+            assert!(!auth::verify_dashboard_jwt(token,&cluster_state.config.jwt_secret));
+            let mut headers=HeaderMap::new();headers.insert(header::AUTHORIZATION,format!("Bearer {token}").parse().unwrap());
+            let principal=crate::cluster::security::resolve(&db,&cluster_state.config.jwt_secret,&headers).unwrap();assert_eq!(principal.id,"oidc-operator");assert_eq!(principal.role,"operator");
+            pool.execute("UPDATE users SET status='disabled' WHERE id='oidc-operator'".into(),vec![]).unwrap();
+            assert!(crate::cluster::security::resolve(&db,&cluster_state.config.jwt_secret,&headers).is_err());
+        }
     }
 
     #[tokio::test]

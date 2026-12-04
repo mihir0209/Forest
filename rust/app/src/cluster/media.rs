@@ -147,7 +147,7 @@ async fn deliver_asset(
     };
     let result = async {
         let connection=cluster.pool()?.acquire().await?;
-        let row=connection.client().query_opt("SELECT a.id,g.object_key,a.bytes,a.format FROM media_assets a JOIN media_upload_grants g ON g.asset_id=a.id WHERE a.id=$1 AND ($2 LIKE 'admin:%' OR a.user_id=$2) AND (a.expires_at IS NULL OR a.expires_at>now())", &[&asset_id,&actor]).await?.context("media asset not found or not authorized")?;
+        let row=connection.client().query_opt("SELECT a.id,g.object_key,a.bytes,a.format FROM media_assets a JOIN media_upload_grants g ON g.asset_id=a.id WHERE a.id=$1 AND EXISTS(SELECT 1 FROM users u WHERE u.id=$2 AND u.status='active') AND (a.user_id=$2 OR EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$2 AND r.name='admin')) AND (a.expires_at IS NULL OR a.expires_at>now())", &[&asset_id,&actor]).await?.context("media asset not found or not authorized")?;
         Ok::<_,anyhow::Error>(json!({"asset_id":row.get::<_,String>(0),"url":storage.delivery_url(row.get::<_,&str>(1),120)?,"expires_in":120,"bytes":row.get::<_,i64>(2),"format":row.get::<_,String>(3)}))
     }.await;
     match result {

@@ -619,15 +619,17 @@ impl Gateway {
         })
         .await
         .unwrap();
+        db.save_settings(&json!({"password":"gateway-fixture-admin"})).unwrap();
+        let login:Value=client.post(format!("{url}/api/auth/login")).json(&json!({"password":"gateway-fixture-admin"})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let admin_session=login["token"].as_str().unwrap();
         let mut workers = Vec::new();
         for (worker, models) in [
             ("PC01", vec!["exact"]),
             ("PC02", vec!["other"]),
         ] {
-            let jwt = ninerouter::auth::create_dashboard_jwt(&config.jwt_secret);
             let enrollment: Value = client
                 .post(format!("{url}/v1/admin/workers/enroll"))
-                .bearer_auth(jwt)
+                .bearer_auth(admin_session)
                 .json(&json!({"worker_id":worker}))
                 .send()
                 .await

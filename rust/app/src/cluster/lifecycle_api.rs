@@ -36,12 +36,21 @@ fn response(result: anyhow::Result<Value>) -> Response {
     }
 }
 
+fn lifecycle_actor(state:&AppState,headers:&HeaderMap)->Result<LifecycleActor,Response> {
+    if state.db.pg_backend().is_some() {
+        return LifecycleActor::from_principal(&super::security::authenticate(state,headers)?)
+            .map_err(|_|failure(StatusCode::FORBIDDEN,"admin required"));
+    }
+    LifecycleActor::authenticated_admin(&admin(state,headers)?)
+        .map_err(|_|failure(StatusCode::FORBIDDEN,"authenticated admin required"))
+}
+
 async fn models(
     State(state): State<AppState>,
     Extension(cluster): Extension<Arc<Cluster>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = admin(&state, &headers) {
+    if let Err(response) = super::api::fleet_reader(&state, &headers) {
         return response;
     }
     response(
@@ -70,7 +79,7 @@ async fn deployments(
     Extension(cluster): Extension<Arc<Cluster>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = admin(&state, &headers) {
+    if let Err(response) = super::api::fleet_reader(&state, &headers) {
         return response;
     }
     response(
@@ -87,7 +96,7 @@ async fn deployment(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(response) = admin(&state, &headers) {
+    if let Err(response) = super::api::fleet_reader(&state, &headers) {
         return response;
     }
     response(cluster.deployment(&id).await)
@@ -99,17 +108,14 @@ async fn deploy(
     headers: HeaderMap,
     Json(request): Json<DeploymentRequest>,
 ) -> Response {
-    let actor = match admin(&state, &headers) {
-        Ok(actor) => match LifecycleActor::authenticated_admin(&actor) {
-            Ok(actor) => actor,
-            Err(_) => return failure(StatusCode::FORBIDDEN, "authenticated admin required"),
-        },
+    let actor = match lifecycle_actor(&state, &headers) {
+        Ok(actor) => actor,
         Err(response) => return response,
     };
     if request.action.destructive() && actor.require_fresh_mfa().is_err() {
         return failure(
             StatusCode::FORBIDDEN,
-            "fresh actor-bound admin MFA assurance unavailable until role/MFA authority is configured",
+            "fresh actor-bound admin MFA assurance required",
         );
     }
     response(cluster.create_deployment(&actor, request).await)
@@ -121,17 +127,14 @@ async fn confirm(
     headers: HeaderMap,
     Json(request): Json<DeploymentRequest>,
 ) -> Response {
-    let actor = match admin(&state, &headers) {
-        Ok(actor) => match LifecycleActor::authenticated_admin(&actor) {
-            Ok(actor) => actor,
-            Err(_) => return failure(StatusCode::FORBIDDEN, "authenticated admin required"),
-        },
+    let actor = match lifecycle_actor(&state, &headers) {
+        Ok(actor) => actor,
         Err(response) => return response,
     };
     if actor.require_fresh_mfa().is_err() {
         return failure(
             StatusCode::FORBIDDEN,
-            "fresh actor-bound admin MFA assurance unavailable until role/MFA authority is configured",
+            "fresh actor-bound admin MFA assurance required",
         );
     }
     response(
@@ -149,11 +152,8 @@ async fn single(
     Path(id): Path<String>,
     Json(mut request): Json<DeploymentRequest>,
 ) -> Response {
-    let actor = match admin(&state, &headers) {
-        Ok(actor) => match LifecycleActor::authenticated_admin(&actor) {
-            Ok(actor) => actor,
-            Err(_) => return failure(StatusCode::FORBIDDEN, "authenticated admin required"),
-        },
+    let actor = match lifecycle_actor(&state, &headers) {
+        Ok(actor) => actor,
         Err(response) => return response,
     };
     if request.all
@@ -166,7 +166,7 @@ async fn single(
     if request.action.destructive() && actor.require_fresh_mfa().is_err() {
         return failure(
             StatusCode::FORBIDDEN,
-            "fresh actor-bound admin MFA assurance unavailable until role/MFA authority is configured",
+            "fresh actor-bound admin MFA assurance required",
         );
     }
     response(cluster.create_deployment(&actor, request).await)
@@ -179,17 +179,14 @@ async fn control(
     Path((id, action)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Response {
-    let actor = match admin(&state, &headers) {
-        Ok(actor) => match LifecycleActor::authenticated_admin(&actor) {
-            Ok(actor) => actor,
-            Err(_) => return failure(StatusCode::FORBIDDEN, "authenticated admin required"),
-        },
+    let actor = match lifecycle_actor(&state, &headers) {
+        Ok(actor) => actor,
         Err(response) => return response,
     };
     if actor.require_fresh_mfa().is_err() {
         return failure(
             StatusCode::FORBIDDEN,
-            "fresh actor-bound admin MFA assurance unavailable until role/MFA authority is configured",
+            "fresh actor-bound admin MFA assurance required",
         );
     }
     response(
@@ -210,17 +207,14 @@ async fn confirm_control(
     headers: HeaderMap,
     Path((id, action)): Path<(String, String)>,
 ) -> Response {
-    let actor = match admin(&state, &headers) {
-        Ok(actor) => match LifecycleActor::authenticated_admin(&actor) {
-            Ok(actor) => actor,
-            Err(_) => return failure(StatusCode::FORBIDDEN, "authenticated admin required"),
-        },
+    let actor = match lifecycle_actor(&state, &headers) {
+        Ok(actor) => actor,
         Err(response) => return response,
     };
     if actor.require_fresh_mfa().is_err() {
         return failure(
             StatusCode::FORBIDDEN,
-            "fresh actor-bound admin MFA assurance unavailable until role/MFA authority is configured",
+            "fresh actor-bound admin MFA assurance required",
         );
     }
     response(

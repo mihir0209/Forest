@@ -1,4 +1,4 @@
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -204,7 +204,41 @@ CREATE TABLE IF NOT EXISTS operation_confirmations (
     nonce_hash TEXT PRIMARY KEY, actor TEXT NOT NULL, request_sha256 TEXT NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL, consumed_at TIMESTAMPTZ
 );
-INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','8') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_pending_secret_enc TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_counter BIGINT NOT NULL DEFAULT -1;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_attempt_window BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_attempts INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS cluster_sessions (
+    id_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    csrf_hash TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ,
+    mfa_verified_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cluster_sessions_user ON cluster_sessions(user_id);
+CREATE TABLE IF NOT EXISTS cluster_identities (
+    issuer TEXT NOT NULL, subject TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY(issuer,subject), CHECK(length(issuer) BETWEEN 1 AND 2048), CHECK(length(subject) BETWEEN 1 AND 256)
+);
+CREATE TABLE IF NOT EXISTS cluster_quota_usage (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, minute BIGINT NOT NULL,
+    requests BIGINT NOT NULL CHECK(requests>=0), tokens BIGINT NOT NULL CHECK(tokens>=0),
+    PRIMARY KEY(user_id,minute)
+);
+CREATE TABLE IF NOT EXISTS telegram_updates (
+    update_id BIGINT PRIMARY KEY, actor_id BIGINT NOT NULL, chat_id BIGINT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','completed')), payload_json JSONB NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(), completed_at TIMESTAMPTZ
+);
+ALTER TABLE telegram_nonces ADD COLUMN IF NOT EXISTS chat_id BIGINT;
+ALTER TABLE telegram_nonces ADD COLUMN IF NOT EXISTS session_hash TEXT REFERENCES cluster_sessions(id_hash);
+ALTER TABLE telegram_admins ADD COLUMN IF NOT EXISTS session_hash TEXT REFERENCES cluster_sessions(id_hash);
+ALTER TABLE deployments ADD COLUMN IF NOT EXISTS source_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_deployment_source ON deployments(source_key) WHERE source_key IS NOT NULL;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS dedup_key TEXT;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS available_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS last_error TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_dedup ON outbox(dedup_key) WHERE dedup_key IS NOT NULL;
+INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','9') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
 "#;
 
 pub async fn migrate(client: &mut tokio_postgres::Client) -> anyhow::Result<()> {

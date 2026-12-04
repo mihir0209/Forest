@@ -230,6 +230,7 @@ async fn setup() -> Option<(
     std::fs::create_dir_all(&root).unwrap();
     let config = PgConfig::new(&url, root.to_str(), false, Some(8)).unwrap();
     let backend = PgBackend::connect(config.clone()).unwrap();
+    backend.cluster_pool().execute("WITH inserted AS (INSERT INTO users(id) VALUES('admin:token') ON CONFLICT DO NOTHING) INSERT INTO user_roles(user_id,role_id) VALUES('admin:token','admin') ON CONFLICT DO NOTHING".into(),vec![]).unwrap();
     let (private, _) = keys();
     let cluster = Cluster::with_signing(
         backend.cluster_pool(),
@@ -652,7 +653,7 @@ async fn plain_token_and_dashboard_session_cannot_confirm_or_execute_destructive
             assert!(
                 std::str::from_utf8(&bytes)
                     .unwrap()
-                    .contains("MFA assurance unavailable"),
+                    .contains("MFA assurance required"),
                 "{header} {path} must reach MFA gate"
             );
         }

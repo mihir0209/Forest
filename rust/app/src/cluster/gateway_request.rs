@@ -38,12 +38,15 @@ pub(crate) fn identity(
             return Ok((actor, Some(key)));
         }
     }
+    if state.db.pg_backend().is_some() {
+        return super::security::authenticate(state, headers).map(|actor| (actor.id, None));
+    }
     api::admin(state, headers).map(|actor| (actor, None))
 }
 
 pub(super) fn boundary(headers: &HeaderMap, mutation: bool) -> Result<(), Response> {
     if let Some(origin) = headers.get(header::ORIGIN) {
-        if !api::same_origin(headers, origin.to_str().unwrap_or_default()) {
+        if !super::security::allowed_origin(headers, origin.to_str().unwrap_or_default()) {
             return Err(api::failure(
                 StatusCode::FORBIDDEN,
                 "cross-origin cluster request forbidden",

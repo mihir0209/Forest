@@ -3411,6 +3411,7 @@ pub async fn require_login_handler(
     State(state): State<AppState>,
     req: axum::extract::Request,
 ) -> Response {
+    if state.db.pg_backend().is_some() {return Json(json!({"requireLogin":true,"tunnelDashboardAccess":false})).into_response();}
     if state.original.is_running() {
         return crate::original::proxy(State(state), req).await;
     }
@@ -3496,15 +3497,17 @@ pub async fn login_handler(
         .or_else(|| operator_init.clone())
         .unwrap_or_else(|| "123456".to_string());
 
-    let valid = if password == expected_password {
-        true
-    } else if expected_password.starts_with("$2a$")
+    if state.db.pg_backend().is_some() && (expected_password.len()<12 || password.len()<12 || is_placeholder_initial_password(&password)) {
+        return crate::cluster::api::failure(StatusCode::FORBIDDEN,"explicit secure bootstrap credential required");
+    }
+
+    let valid = if expected_password.starts_with("$2a$")
         || expected_password.starts_with("$2b$")
         || expected_password.starts_with("$2y$")
     {
         bcrypt::verify(&password, &expected_password).unwrap_or(false)
     } else {
-        false
+        password == expected_password
     };
 
     if !valid {
@@ -3535,6 +3538,16 @@ pub async fn login_handler(
             .into_response();
     }
 
+    if state.db.pg_backend().is_some() {
+        return match crate::cluster::security::bootstrap_session(&state).await {
+            Ok(mut value) => {
+                value["success"] = json!(true);
+                value["mustChangePassword"] = json!(false);
+                crate::cluster::security_api::session_response(value)
+            }
+            Err(_) => crate::cluster::api::failure(StatusCode::UNAUTHORIZED,"bootstrap session denied"),
+        };
+    }
     let token = crate::auth::create_dashboard_jwt(&state.config.jwt_secret);
     let secure_flag = if std::env::var("AUTH_COOKIE_SECURE").map(|v| v == "true").unwrap_or(false) {
         "; Secure"
@@ -3554,13 +3567,19 @@ pub async fn login_handler(
         ],
         Json(json!({
             "success": true,
-            "mustChangePassword": false
+            "mustChangePassword": false,
+            "csrf_token": crate::cluster::protocol::token_hash(&token)
         })),
     )
         .into_response()
 }
 
-pub async fn logout_handler() -> Response {
+pub async fn logout_handler(State(state):State<AppState>,headers:HeaderMap) -> Response {
+    if state.db.pg_backend().is_some() {
+        let mut response=crate::cluster::security_api::logout(State(state),headers).await;
+        response.headers_mut().insert(header::SET_COOKIE,"auth_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict".parse().unwrap());
+        return response;
+    }
     (
         StatusCode::OK,
         [
@@ -3579,6 +3598,7 @@ pub async fn auth_status_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
+    if state.db.pg_backend().is_some() {return crate::cluster::security_api::session(State(state),headers).await;}
     let settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
     let require_login = settings
         .get("requireLogin")
@@ -4455,6 +4475,7 @@ pub async fn admin_audit_handler(
     headers: HeaderMap,
     axum::extract::Query(query): axum::extract::Query<AdminAuditQuery>,
 ) -> Response {
+    if state.db.pg_backend().is_some() {return crate::cluster::security_api::audit_log(State(state),headers).await;}
     if !crate::auth::verify_admin_api_token(&headers) {
         return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
     }
@@ -5314,6 +5335,7 @@ pub async fn import_database_handler(
 pub async fn get_require_login_handler(
     State(state): State<AppState>,
 ) -> Response {
+    if state.db.pg_backend().is_some() {return Json(json!({"requireLogin":true,"tunnelDashboardAccess":false})).into_response();}
     let settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
     let require_login = settings
         .get("requireLogin")
@@ -7408,7 +7430,7 @@ pub fn create_router(state: AppState) -> Router {
     if let Some(limit_bytes) = body_limit {
         router = router
             .layer(axum::middleware::from_fn_with_state(
-                state,
+                state.clone(),
                 body_limit_middleware,
             ))
             .layer(axum::extract::DefaultBodyLimit::max(limit_bytes));
@@ -7421,6 +7443,7 @@ pub fn create_router(state: AppState) -> Router {
         tower_http::cors::CorsLayer::permissive()
             .vary(tower_http::cors::Vary::list([])),
     ).merge(cluster_router).layer(axum::Extension(cluster))
+        .layer(axum::middleware::from_fn_with_state(state,crate::cluster::security_api::boundary))
 }
 
 #[cfg(test)]

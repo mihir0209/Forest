@@ -120,6 +120,9 @@ pub async fn bridge(
     if let Err(response) = boundary(&parts.headers, true) {
         return response;
     }
+    if state.db.pg_backend().is_some() && super::security::check_boundary(&state.db,&state.config.jwt_secret,&parts.headers,true).is_err() {
+        return api::failure(StatusCode::FORBIDDEN,"origin or CSRF forbidden");
+    }
     if let Err(response) = state.rate_limiter.check_ip_headers(&parts.headers) {
         return response;
     }
