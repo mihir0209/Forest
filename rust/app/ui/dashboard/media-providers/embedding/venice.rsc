@@ -3,7 +3,7 @@
 3:"static/chunks/1610-b9267a4fee721abd.js"
 4:"static/chunks/1321-4045725dc7e8247d.js"
 5:"static/chunks/705-21f9633f47fcff73.js"
-6:"static/chunks/5497-f4c654f0b8b59cec.js"
+6:"static/chunks/5497-0d1008c2d6f0fc19.js"
 7:"static/chunks/app/(dashboard)/layout-92895e99f9abe9fd.js"
 8:I[21110,["1592","$2","1610","$3","1321","$4","705","$5","5497","$6","9305","$7"],"ThemeProvider"]
 9:"static/chunks/2599-e954754c18e14dc4.js"

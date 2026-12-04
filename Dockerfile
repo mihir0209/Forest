@@ -37,7 +37,7 @@ RUN set -eux; \
       *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
     esac; \
     rustup target add "$RUST_TARGET"; \
-    cargo build --release --target "$RUST_TARGET"; \
+    cargo build --locked --release --target "$RUST_TARGET"; \
     cp "target/${RUST_TARGET}/release/9r" /usr/local/bin/9r; \
     strip --strip-all /usr/local/bin/9r
 
@@ -47,14 +47,19 @@ RUN set -eux; \
 FROM alpine:3.20 AS prep
 
 ARG ALPINE_MIRROR=dl-cdn.alpinelinux.org
+ARG UPX_ENABLED=false
 
 RUN sed -i "s|dl-cdn.alpinelinux.org|${ALPINE_MIRROR}|g" /etc/apk/repositories && \
-    apk add --no-cache upx && \
+    if [ "$UPX_ENABLED" = "true" ]; then apk add --no-cache upx; fi && \
     mkdir -p /app/data /usr/local/bin
 
 COPY --from=builder /usr/local/bin/9r /usr/local/bin/9r
 
-RUN upx --best --lzma /usr/local/bin/9r && \
+RUN if command -v upx >/dev/null 2>&1; then \
+      upx --best --lzma /usr/local/bin/9r && upx -t /usr/local/bin/9r; \
+    else \
+      echo "UPX is disabled; using the verified uncompressed binary"; \
+    fi && \
     chmod +x /usr/local/bin/9r && \
     ln -s /usr/local/bin/9r /usr/local/bin/9router && \
     ln -s /usr/local/bin/9r /app/9r && \

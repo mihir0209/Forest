@@ -65,7 +65,7 @@ try {
   const ringPrivate = Buffer.concat([Buffer.from("3053020101300506032b657004220420", "hex"), seed, Buffer.from("a123032100", "hex"), publicKey]);
   media = await startMediaServer(path.join(root, "tests/fixtures/cluster-browser.mp4"));
   const log = fs.openSync(path.join(evidence, "server.log"), "w", 0o600);
-  server = spawn(path.join(root, "rust/app/target/debug/9r"), [], {
+  server = spawn(process.env.BROWSER_RUST_BINARY || path.join(root, "rust/app/target/debug/9r"), [], {
     cwd: root,
     env: {
       PATH: process.env.PATH, HOME: temporary, DATA_DIR: temporary,

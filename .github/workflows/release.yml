@@ -38,11 +38,11 @@ jobs:
             artifact_name: 9r-linux-arm64
             use_cross_action: true
           - target: x86_64-apple-darwin
-            os: macos-13
+            os: macos-15-intel
             artifact_name: 9r-darwin-x64
             use_cross_action: false
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             artifact_name: 9r-darwin-arm64
             use_cross_action: false
           - target: x86_64-pc-windows-msvc
@@ -69,7 +69,7 @@ jobs:
 
       - name: Build release binary
         run: |
-          cargo build --release --target ${{ matrix.target }} --manifest-path rust/app/Cargo.toml
+          cargo build --locked --release --target ${{ matrix.target }} --manifest-path rust/app/Cargo.toml
 
       - name: Prepare release artifact
         run: |
@@ -154,6 +154,13 @@ jobs:
 
           echo "All 5 required release binaries are verified present."
 
+      - name: Create signed Windows worker release metadata
+        env:
+          RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.RELEASE_ED25519_PRIVATE_KEY }}
+        run: |
+          node scripts/create-release-manifest.mjs release-assets/9r-windows-x64.exe release-assets/release.json release-assets/release.json.sig
+          test "$(wc -c < release-assets/release.json.sig)" -eq 64
+
       - name: Generate SHA-256 checksums
         working-directory: release-assets
         run: |
@@ -183,6 +190,8 @@ jobs:
             release-assets/9r-darwin-x64
             release-assets/9r-darwin-arm64
             release-assets/9r-windows-x64.exe
+            release-assets/release.json
+            release-assets/release.json.sig
             release-assets/checksums.txt
           generate_release_notes: true
           draft: false
@@ -199,6 +208,8 @@ jobs:
             echo "| \`9r-darwin-x64\` | macOS | x86_64 | Mach-O 64-bit executable |"
             echo "| \`9r-darwin-arm64\` | macOS | arm64 | Mach-O 64-bit arm64 executable |"
             echo "| \`9r-windows-x64.exe\` | Windows | x64 | PE32+ MSVC executable |"
+            echo "| \`release.json\` | Windows worker | Windows x64 | Signed release metadata |"
+            echo "| \`release.json.sig\` | Windows worker | Windows x64 | 64-byte Ed25519 signature |"
             echo "| \`checksums.txt\` | All | All | SHA-256 Checksums |"
             echo ""
             echo "#### SHA-256 Checksums"

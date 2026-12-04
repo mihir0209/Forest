@@ -16,12 +16,32 @@ The release directory must contain `9r-windows-x64.exe`, `release.json`, and
 {"format":"forest-release-v1","filename":"9r-windows-x64.exe","sha256":"<64 lowercase hex digits>","bytes":12345}
 ```
 
-The signature is the raw 64-byte Ed25519 detached signature over the **exact
-release.json bytes**, including any final newline. Release maintainers sign
-with `openssl pkeyutl -sign -inkey signing-private.pem -rawin -in release.json
--out release.json.sig`. The signing key stays outside the repository.
-Verification happens before executing any downloaded code; the binary's
-SHA256 and byte length must also match the authenticated manifest.
+The signature is the raw 64-byte Ed25519 detached signature over the exact
+`release.json` bytes. The release workflow creates those bytes from
+`9r-windows-x64.exe` and signs them with the configured GitHub Actions secret
+`RELEASE_ED25519_PRIVATE_KEY`. That private key must match the public key that
+operators provision through a trusted channel. Do not create a production trust
+key for a single release. If the workflow secret is missing or invalid, the
+release job fails before publishing a worker-installable release.
+
+For an offline release, securely provide the same approved PKCS#8 PEM private
+key through the environment without putting it in a command argument or a
+file in the repository, then run:
+
+```sh
+node scripts/create-release-manifest.mjs release-assets/9r-windows-x64.exe release-assets/release.json release-assets/release.json.sig
+```
+
+The script writes the exact UTF-8 JSON bytes with no trailing newline and the
+raw detached signature. Verify the signature with the corresponding trusted
+public key before publishing:
+
+```sh
+openssl pkeyutl -verify -pubin -inkey release-public.pem -rawin -in release-assets/release.json -sigfile release-assets/release.json.sig
+```
+
+Verification happens before executing downloaded code. The binary's SHA-256
+and byte length must also match the signed manifest.
 The manifest is limited to 64 KiB, the signature must be exactly 64 bytes,
 and `bytes` must be a JSON integer from 1 through 536870912 (512 MiB).
 Verified HTTPS downloads refuse redirects and abort before writing beyond

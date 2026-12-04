@@ -1,0 +1,25 @@
+version: "1"
+services:
+  - type: web
+    name: forest-master
+    runtime: docker
+    region: oregon
+    plan: standard
+    dockerContext: .
+    dockerfilePath: ./Dockerfile
+    numInstances: 1
+    autoDeploy: false
+    healthCheckPath: /ready
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATA_DIR
+        value: /var/data
+      - key: STANDALONE
+        value: "1"
+      - key: DATABASE_URL
+        sync: false
+    disk:
+      name: forest-master-data
+      mountPath: /var/data
+      sizeGB: 10

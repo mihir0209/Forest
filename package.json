@@ -13,8 +13,8 @@
     "postbuild": "node scripts/copy-standalone-assets.mjs",
     "postbuild:bun": "node scripts/copy-standalone-assets.mjs",
     "build:rust": "./build.sh",
-    "start": "if [ -f ./rust/app/target/release/ninerouter ]; then ./rust/app/target/release/ninerouter; else node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON custom-server.js --port 20127; fi",
-    "start:rust": "./rust/app/target/release/ninerouter",
+    "start": "node scripts/start-native.mjs",
+    "start:rust": "node scripts/start-native.mjs",
     "start:node": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON custom-server.js --port 20127",
     "dev:bun": "bun --bun next dev --webpack --port 20127",
     "build:bun": "bun --bun next build --webpack",
@@ -78,13 +78,15 @@
     "@faker-js/faker": "^10.6.0",
     "@opennextjs/cloudflare": "^1.20.5",
     "@tailwindcss/postcss": "^4.1.18",
+    "ajv": "8.20.0",
     "eslint": "^9",
     "eslint-config-next": "16.4.2",
     "playwright-core": "^1.62.1",
     "postcss": "^8.5.6",
     "tailwindcss": "^4",
     "wrangler": "^4.125.0",
-    "wreq-js": "^3.2.0"
+    "wreq-js": "^3.2.0",
+    "yaml": "2.9.1"
   },
   "comment_cloudflare_tooling": "the Cloudflare scripts (build/deploy/upload/preview) and wrangler.toml need these two binaries. They were only ever installed manually, so every npm install pruned them and broke build:cloudflare — declare them so a clean install is self-sufficient. opennextjs 1.20.5 is the newest whose peer range covers our next 16.3.6",
   "overrides": {

@@ -13,7 +13,7 @@ export function installClusterCsrfFetch(token, scope = globalThis) {
       let target;
       try {
         const value = input instanceof Request ? input.url : input;
-        target = new URL(value, scope.location.origin);
+        target = new URL(value, scope.document?.baseURI || scope.location.href || scope.location.origin);
       } catch {
         return nativeFetch.call(scope, input, init);
       }

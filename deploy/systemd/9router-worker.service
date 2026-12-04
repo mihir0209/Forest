@@ -1,0 +1,26 @@
+[Unit]
+Description=Forest 9r worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=forest-worker
+Group=forest-worker
+StateDirectory=forest-worker
+WorkingDirectory=/var/lib/forest-worker
+Environment=DATA_DIR=/var/lib/forest-worker
+ExecStart=/usr/local/bin/9r worker run --config /var/lib/forest-worker/config/worker.json
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+SendSIGKILL=yes
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/forest-worker
+
+[Install]
+WantedBy=multi-user.target

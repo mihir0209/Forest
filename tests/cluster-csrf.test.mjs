@@ -5,7 +5,7 @@ import { installClusterCsrfFetch } from "../src/shared/utils/clusterCsrf.mjs";
 function fixtureScope() {
   const calls = [];
   const scope = {
-    location: { origin: "https://forest.test" },
+    location: { origin: "https://forest.test", href: "https://forest.test/dashboard/profile" },
     fetch: async (...args) => { calls.push(args); return new Response("ok"); },
   };
   return { scope, calls };
@@ -65,4 +65,40 @@ test("explicit tokens survive and refreshed session tokens replace the old value
   assert.equal(calls[1][0].headers.get("X-CSRF-Token"), "new-token");
   restoreFirst();
   restoreSecond();
+});
+
+test("document-relative and query-only mutation URLs keep native fetch resolution", async () => {
+  const { scope, calls } = fixtureScope();
+  scope.document = { baseURI: "https://forest.test/dashboard/profile?tab=old#top" };
+  const restore = installClusterCsrfFetch("relative-token", scope);
+  await scope.fetch("api/settings", { method: "PATCH", body: "{}" });
+  await scope.fetch("?tab=new", { method: "POST", body: "{}" });
+  assert.equal(calls[0][0].url, "https://forest.test/dashboard/api/settings");
+  assert.equal(calls[0][0].headers.get("X-CSRF-Token"), "relative-token");
+  assert.equal(calls[1][0].url, "https://forest.test/dashboard/profile?tab=new");
+  assert.equal(calls[1][0].headers.get("X-CSRF-Token"), "relative-token");
+  restore();
+});
+
+test("base-element URL resolution and third-party relative targets are preserved", async () => {
+  const { scope, calls } = fixtureScope();
+  scope.document = { baseURI: "https://forest.test/app/" };
+  const restore = installClusterCsrfFetch("base-token", scope);
+  await scope.fetch("api/settings", { method: "PUT", body: "{}" });
+  assert.equal(calls[0][0].url, "https://forest.test/app/api/settings");
+  assert.equal(calls[0][0].headers.get("X-CSRF-Token"), "base-token");
+  scope.document.baseURI = "https://provider.test/v1/";
+  await scope.fetch("update", { method: "POST", body: "{}" });
+  assert.equal(calls[1][0], "update");
+  assert.equal(calls[1][1].headers, undefined);
+  restore();
+});
+
+test("location href supplies the document base when document is unavailable", async () => {
+  const { scope, calls } = fixtureScope();
+  scope.location.href = "https://forest.test/settings/profile";
+  const restore = installClusterCsrfFetch("fallback-token", scope);
+  await scope.fetch("api/settings", { method: "DELETE", body: "" });
+  assert.equal(calls[0][0].url, "https://forest.test/settings/api/settings");
+  restore();
 });

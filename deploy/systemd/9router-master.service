@@ -1,0 +1,30 @@
+[Unit]
+Description=Forest 9r PostgreSQL cluster master
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=forest-master
+Group=forest-master
+StateDirectory=forest-master
+WorkingDirectory=/var/lib/forest-master
+Environment=HOST=0.0.0.0
+Environment=PORT=20127
+Environment=DATA_DIR=/var/lib/forest-master
+Environment=STANDALONE=1
+EnvironmentFile=/etc/forest/master.env
+ExecStart=/usr/local/bin/9r run
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+SendSIGKILL=yes
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/forest-master
+
+[Install]
+WantedBy=multi-user.target

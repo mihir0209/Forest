@@ -1,5 +1,8 @@
 # Forest gateway contracts and acceptance
 
+Use the [Task 9 cluster acceptance runbook](cluster-acceptance.md) for the
+consolidated deployment and fleet rollout procedure.
+
 The bridge runs inside `9r`, before legacy provider-prefix handling, combos
 and token caching. PostgreSQL remains the cluster authority. Automated local
 tests use the real router/scheduler, real PostgreSQL, two protocol WebSocket
@@ -38,18 +41,18 @@ legacy token/budget fields. `GET /v1/models` merges approved canonical versions
 with providers, preserving headers. Availability reflects session, credential,
 inventory, heartbeat, health, disk, slots and VRAM at read time, not a reservation.
 
-## Signed execution-memory contract for Task 5
+## Signed execution-memory contract
 
 `manifest_json.execution_vram_mb`, when supplied, is a JSON integer from
 **0 through 1,048,576 inclusive**. Negative, fractional, string, boolean, null
-and out-of-range values are invalid. Omission differs from null. Task 5 must
-bind this field in the signed canonical manifest. It describes additional
+and out-of-range values are invalid. Omission differs from null. The signed
+canonical manifest binds this field. It describes additional
 execution/KV headroom for an already loaded exact identity, not weight size.
 
 Effective loaded reservation is `max(execution_vram_mb,1)` MiB. If absent,
 it is `max(min_vram_mb,1)` MiB. Cold admission always reserves
 `max(min_vram_mb,1)` MiB. Invalid profiles fail submission, catalogue exposure
-and scheduling. Task 5 must use the same numeric validation when signing.
+and scheduling. Manifest signing applies the same numeric validation.
 
 Loaded eligibility comes from the current registered session's heartbeat:
 `loaded_models` is empty or one exact `model_id`, `version`, `manifest_sha256`,
@@ -66,7 +69,7 @@ telemetry. This can count allocations conservatively twice when live free VRAM
 already reflects a lease. The regression covers 28 GiB loaded on a 32 GiB GPU,
 4 GiB actual free and a 1 GiB execution reservation, plus zero headroom rejection.
 
-## Text and media contract for Task 6
+## Text and media contract
 
 Chat, Anthropic Messages and Responses reuse the existing schemas/translators.
 The Responses compact endpoint runs the existing compaction before translation.
@@ -92,8 +95,9 @@ Images wait for durable completion and use the existing response schema:
 `data` must be nonempty and every item needs an HTTPS or root-relative URL.
 `b64_json` is rejected. Image `response_format` is absent or `url`. Binary,
 raw or image output requested via body/query/Accept, and media `stream:true`,
-return 400 explicitly. Task 6 owns authenticated uploads, private storage,
-scoped/signed URLs and media bytes. The bridge fetches no media and requires
+return 400 explicitly. Workers upload to private S3 or R2 storage through
+scoped, expiring grants. The master verifies stored object length, media type,
+and SHA-256 before it settles a grant. The bridge fetches no media and requires
 no binary/base64 blobs over worker WSS. Legacy media behavior is unchanged.
 
 Video generation/edit/extension validates existing request schemas and stores
@@ -105,8 +109,8 @@ Video generation/edit/extension validates existing request schemas and stores
 
 Poll `GET /v1/videos/forest-<job-id>` with the same actor. Status is `queued`,
 `processing`, `completed`, `failed` or `cancelled`. `result` and `error` are the
-durable worker result/job error. Task 6 should put references, never media bytes,
-in the result. Other owners receive 404. Submission/polling use `no-store`.
+durable worker result/job error. The result contains references, never media
+bytes. Other owners receive 404. Submission and polling use `no-store`.
 Polling retains the originating generation/edit/extension endpoint permission.
 
 ## Local software checks
@@ -176,7 +180,44 @@ in a protected operator environment and redact headers from evidence.
    or safe expiry, old frames are fenced, no success follows cancellation and
    the next healthy heartbeat controls readmission. Repeat on both PCs.
 
-## Pre-login and Master restart acceptance: UNVERIFIED
+## Full PC01–PC14 fleet acceptance: UNVERIFIED
+
+Use the checks below after a separately approved deployment. Repeat each
+worker-specific check for every assigned PC01 through PC14. Use the actual
+catalogue identity on each worker. Do not substitute provider models or invent
+GPU measurements.
+
+1. Record each PC's worker ID, hostname, OS, exact GPU model, driver, total and
+   free VRAM, disk space, supported slots, installed runtime version, and
+   configured model identity. Record `/ready`, `/v1/models`, and the admin
+   workers view through verified HTTPS without disabling certificate checks.
+2. Confirm that each heartbeat persists current inventory, capabilities,
+   online or stale state, active leases, and actual telemetry. Verify that the
+   master removes expired workers from admission and does not claim unavailable
+   measurements as zero or infer GPU readiness from a worker-supplied flag.
+3. Submit one small text job to each eligible exact model identity. Record the
+   job and attempt IDs, assigned worker, lease, first output, usage, completion,
+   and measured worker timings. Verify that the model identity stays exact.
+4. Submit concurrent jobs to two different eligible PCs, then cancel one while
+   it is running. Check the persisted cancellation acknowledgement or lease
+   expiry, process-tree cleanup, stale-frame rejection, and a healthy heartbeat
+   before readmission.
+5. Run one real image and one real video job on eligible workers. Verify each
+   worker's upload hash and byte count, the master's private object verification,
+   owner-scoped media delivery, and rejection of another owner's access. Do not
+   use the browser fixture grant as evidence for production uploads.
+6. Drain one idle worker and confirm that scheduling excludes it. Resume it with
+   fresh MFA, then check that it re-enters admission only after a healthy
+   heartbeat and exact loaded-model proof.
+7. Restart the master while PostgreSQL remains available. Require one current
+   PostgreSQL owner, durable job and event history, current worker sessions, and
+   no overlapping live leases.
+
+This acceptance remains unverified until an operator records the results on the
+actual PCs, GPUs, storage service, and deployment. Local Rust, UI, and browser
+fixtures do not prove physical fleet behavior.
+
+## Pre-login and master restart acceptance: UNVERIFIED
 
 Only an authorized Windows operator should install/startup tasks or reboot.
 This implementation session performs neither. Under the dedicated standard
@@ -192,7 +233,8 @@ Require an ONSTART trigger, no highest privilege, password-backed standard
 account and no S4U substitution. Have the authorized operator reboot to the
 sign-in screen without logging in. From another host verify PC01 registers,
 DPAPI decrypts under the task identity, and the exact model performs proven GPU
-inference. Repeat for PC02. A successful manual logged-in run does not pass.
+inference. Repeat for every PC assigned a production worker. A successful
+manual logged-in run does not pass.
 
 Restart only the approved Master container through its normal deployment
 mechanism, retaining PostgreSQL. For a Docker deployment whose container is
@@ -203,5 +245,7 @@ no duplicate completion and no overlapping resource leases. Repeat requests
 for both exact identities. Production proxy/WSS trust and actual restart
 recovery remain unverified until this evidence is collected.
 
-Real ComfyUI inference, uploads and owner-scoped artifact downloads are Task 6
-acceptance. The media protocol fixtures prove only the gateway JSON/handle path.
+Real ComfyUI inference, uploads, and owner-scoped artifact downloads remain
+unverified on the target fleet. Local media fixtures prove JSON handling,
+settlement, authorization, signed delivery, and browser decoding. They do not
+prove a real worker upload or production S3/R2 transport.

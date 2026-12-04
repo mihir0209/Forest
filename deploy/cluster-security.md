@@ -1,5 +1,7 @@
 # Cluster authentication, policy and Telegram integration
 
+For master hosting, see [Deploy the Forest master](master-deployment.md).
+
 These interfaces apply when the Rust master uses PostgreSQL. SQLite/legacy
 gateway mode keeps its existing authentication behavior. The Rust master is the
 authority; the dashboard must query it instead of deriving roles or MFA from a

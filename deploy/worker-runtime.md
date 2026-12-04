@@ -12,8 +12,9 @@ The worker can connect with no runtime installed. It advertises an empty model
 list, zero unavailable admission metrics, `runtime_healthy:false`, and nullable
 raw telemetry. It cannot accept inference until an approved runtime and exact
 model/version are locally pinned, verified and healthy. Signed remote install,
-drain/resume and atomic active-model pointers belong to the later operations
-phase; those commands currently close the connection without mutation.
+drain/resume, and atomic active-model pointers are supported by the signed
+worker lifecycle. See [Signed worker model lifecycle](model-lifecycle.md) for
+the master and worker trust, API, and recovery contracts.
 
 ## Local pinned inventory
 
@@ -81,11 +82,14 @@ For systemd, an administrator-created unit must use `KillMode=control-group`,
 the dedicated unprivileged worker account. For example, adapt these settings
 to the approved installation rather than installing them automatically:
 
+The checked-in [worker unit](systemd/9router-worker.service) provides a complete
+example. Install and enable it only through the approved host-management process.
+
 ```ini
 [Service]
 Type=simple
 User=forest-worker
-ExecStart=/srv/forest-worker/AI-Cluster/bin/9r worker run --config /srv/forest-worker/AI-Cluster/config/worker.json
+ExecStart=/usr/local/bin/9r worker run --config /var/lib/forest-worker/config/worker.json
 KillMode=control-group
 SendSIGKILL=yes
 TimeoutStopSec=10

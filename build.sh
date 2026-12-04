@@ -38,9 +38,15 @@ if [ -n "$TARGET_FLAG" ]; then
         BINARY="$PROJECT_ROOT/rust/app/target/x86_64-unknown-linux-musl/release/ninerouter"
     fi
     mkdir -p "$PROJECT_ROOT/release_assets"
-    cp "$BINARY" "$PROJECT_ROOT/release_assets/9r-linux-x64"
-    if which upx >/dev/null 2>&1; then
-        upx --best --lzma "$PROJECT_ROOT/release_assets/9r-linux-x64" 2>/dev/null || true
+    RELEASE_BINARY="$PROJECT_ROOT/release_assets/9r-linux-x64"
+    cp "$BINARY" "$RELEASE_BINARY"
+    if command -v upx >/dev/null 2>&1; then
+        if upx --best --lzma "$RELEASE_BINARY" >/dev/null 2>&1 && upx -t "$RELEASE_BINARY" >/dev/null 2>&1; then
+            echo "✅ UPX-compressed release binary passed its integrity test"
+        else
+            cp "$BINARY" "$RELEASE_BINARY"
+            echo "⚠️ Optional UPX compression failed verification; using the original binary"
+        fi
     fi
 else
     BINARY="$PROJECT_ROOT/rust/app/target/release/9r"
