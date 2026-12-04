@@ -7,6 +7,17 @@ fn scratch(label: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn patched_sqlite_and_nested_blob_url_keep_storage_and_origin_boundaries() {
+    assert!(rusqlite::version_number() >= 3_054_000);
+    let nested = format!("{}https://example.test/", "blob:".repeat(10_000));
+    std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || {
+        let url = url::Url::parse(&nested).unwrap();
+        assert_eq!(url.origin().ascii_serialization(), "null");
+    }).unwrap().join().unwrap();
+    assert_eq!(url::Url::parse("blob:https://example.test/id").unwrap().origin().ascii_serialization(), "https://example.test");
+}
+
 #[tokio::test]
 async fn bootstrap_downloads_stop_at_limits_over_verified_https() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

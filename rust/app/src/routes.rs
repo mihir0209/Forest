@@ -7488,6 +7488,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_unauthorized_endpoints() {
+        crate::test_env::scope(&crate::test_env::admin_token("ADMIN_API_TOKEN", "super-secret-admin-token"), async {
         let db = Database::open_in_memory().unwrap();
         let config = Arc::new(Config {
             data_dir: std::path::PathBuf::from("/tmp"),
@@ -7545,8 +7546,6 @@ mod tests {
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-        // Set test admin token in environment
-        unsafe { std::env::set_var("ADMIN_API_TOKEN", "super-secret-admin-token") };
 
         // GET /api/keys with x-admin-key -> 200
         let req = Request::builder()
@@ -7587,7 +7586,7 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        unsafe { std::env::remove_var("ADMIN_API_TOKEN"); }
+        }).await;
     }
 
     #[tokio::test]
@@ -9044,6 +9043,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_admin_api_endpoints_full_lifecycle() {
+        crate::test_env::scope(&crate::test_env::admin_token("ADMIN_API_TOKEN", "test-admin-secret-xyz"), async {
         let db = Database::open_in_memory().unwrap();
         let config = Arc::new(Config {
             data_dir: std::path::PathBuf::from("/tmp"),
@@ -9070,7 +9070,6 @@ mod tests {
         };
         let app = create_router(state);
 
-        unsafe { std::env::set_var("ADMIN_API_TOKEN", "test-admin-secret-xyz") };
 
         // 1. GET /api/admin/gateway without token -> 401
         let req = Request::builder().uri("/api/admin/gateway").body(Body::empty()).unwrap();
@@ -9251,7 +9250,7 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        unsafe { std::env::remove_var("ADMIN_API_TOKEN"); }
+        }).await;
     }
 
     // =========================================================================

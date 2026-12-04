@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { launchNative } from "./native-launcher.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,17 +17,5 @@ if (!existsSync(executable)) {
   console.error(`Native 9r binary is missing at ${executable}; build it with ./build.sh first.`);
   process.exitCode = 1;
 } else {
-  const child = spawn(executable, process.argv.slice(2), { env: process.env, stdio: "inherit" });
-  child.once("error", (error) => {
-    console.error(`Unable to start native 9r at ${executable}: ${error.message}`);
-    process.exitCode = 1;
-  });
-  child.once("exit", (code, signal) => {
-    if (signal) {
-      console.error(`Native 9r exited after signal ${signal}`);
-      process.exitCode = 1;
-    } else {
-      process.exitCode = code ?? 1;
-    }
-  });
+  launchNative(executable, process.argv.slice(2));
 }

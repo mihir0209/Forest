@@ -32,7 +32,7 @@ async-stream = "0.3"
 futures-util = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1.0"
@@ -43,7 +43,7 @@ dashmap = "6.1"
 ring = "0.17"
 base64 = "0.22"
 bcrypt = "0.19.3"
-url = "2.5"
+url = "2.5.9"
 percent-encoding = "2.3"
 rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
 tokio-rustls = "0.26.6"

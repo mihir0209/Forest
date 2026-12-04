@@ -420,6 +420,11 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+#[cfg(test)]
+use crate::test_env::var as admin_env_var;
+#[cfg(not(test))]
+use std::env::var as admin_env_var;
+
 /// Resolves the configured Admin API token from environment variables or .env file.
 /// Supports ADMIN_API_TOKEN, ADMIN_KEY, ROUTER_API_KEY, NINEROUTER_API_KEY, and NINE_ROUTER_API_KEY.
 pub fn resolve_configured_admin_token() -> String {
@@ -430,7 +435,7 @@ pub fn resolve_configured_admin_token() -> String {
         "NINEROUTER_API_KEY",
         "NINE_ROUTER_API_KEY",
     ] {
-        if let Ok(tok) = std::env::var(var) {
+        if let Ok(tok) = admin_env_var(var) {
             let trimmed = tok.trim().to_string();
             if !trimmed.is_empty() {
                 return trimmed;
@@ -478,7 +483,7 @@ pub fn verify_admin_api_token(headers: &HeaderMap) -> bool {
     if !admin_tok.trim().is_empty() {
         configured_tokens.push(admin_tok);
     }
-    if let Ok(internal_tok) = std::env::var("INTERNAL_API_TOKEN") {
+    if let Ok(internal_tok) = admin_env_var("INTERNAL_API_TOKEN") {
         let trimmed = internal_tok.trim().to_string();
         if !trimmed.is_empty() && !configured_tokens.contains(&trimmed) {
             configured_tokens.push(trimmed);
@@ -491,7 +496,7 @@ pub fn verify_admin_api_token(headers: &HeaderMap) -> bool {
         "ADMIN_API_TOKEN",
         "ADMIN_KEY",
     ] {
-        if let Ok(tok) = std::env::var(var) {
+        if let Ok(tok) = admin_env_var(var) {
             let trimmed = tok.trim().to_string();
             if !trimmed.is_empty() && !configured_tokens.contains(&trimmed) {
                 configured_tokens.push(trimmed);
@@ -676,7 +681,6 @@ mod tests {
     use crate::config::RateLimitConfig;
     use axum::http::Request;
     use chrono::Utc;
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn test_extract_api_key_bearer() {
@@ -827,10 +831,7 @@ mod tests {
 
     #[test]
     fn test_admin_api_token_header() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::set_var("ADMIN_API_TOKEN", "super-secret-admin-key-999");
-        }
+        crate::test_env::sync_scope(&crate::test_env::admin_token("ADMIN_API_TOKEN", "super-secret-admin-key-999"), || {
         let mut headers = HeaderMap::new();
         headers.insert("x-admin-key", "super-secret-admin-key-999".parse().unwrap());
         assert!(verify_admin_api_token(&headers));
@@ -842,21 +843,12 @@ mod tests {
         let mut wrong_headers = HeaderMap::new();
         wrong_headers.insert("x-admin-key", "wrong-key".parse().unwrap());
         assert!(!verify_admin_api_token(&wrong_headers));
-        unsafe {
-            std::env::remove_var("ADMIN_API_TOKEN");
-        }
+        });
     }
 
     #[test]
     fn test_ninerouter_api_key_alias() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::remove_var("ADMIN_API_TOKEN");
-            std::env::remove_var("ADMIN_KEY");
-            std::env::remove_var("ROUTER_API_KEY");
-            std::env::remove_var("NINE_ROUTER_API_KEY");
-            std::env::set_var("NINEROUTER_API_KEY", "nr-alias-key-12345");
-        }
+        crate::test_env::sync_scope(&crate::test_env::admin_token("NINEROUTER_API_KEY", "nr-alias-key-12345"), || {
 
         assert_eq!(resolve_configured_admin_token(), "nr-alias-key-12345");
 
@@ -885,21 +877,12 @@ mod tests {
         h_err.insert("x-admin-key", "invalid-key".parse().unwrap());
         assert!(!verify_admin_api_token(&h_err));
 
-        unsafe {
-            std::env::remove_var("NINEROUTER_API_KEY");
-        }
+        });
     }
 
     #[test]
     fn test_nine_router_api_key_alias() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::remove_var("ADMIN_API_TOKEN");
-            std::env::remove_var("ADMIN_KEY");
-            std::env::remove_var("ROUTER_API_KEY");
-            std::env::remove_var("NINEROUTER_API_KEY");
-            std::env::set_var("NINE_ROUTER_API_KEY", "nine-router-alias-98765");
-        }
+        crate::test_env::sync_scope(&crate::test_env::admin_token("NINE_ROUTER_API_KEY", "nine-router-alias-98765"), || {
 
         assert_eq!(resolve_configured_admin_token(), "nine-router-alias-98765");
 
@@ -918,21 +901,12 @@ mod tests {
         h3.insert(header::AUTHORIZATION, "Bearer nine-router-alias-98765".parse().unwrap());
         assert!(verify_admin_api_token(&h3));
 
-        unsafe {
-            std::env::remove_var("NINE_ROUTER_API_KEY");
-        }
+        });
     }
 
     #[test]
     fn test_router_api_key_alias() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::remove_var("ADMIN_API_TOKEN");
-            std::env::remove_var("ADMIN_KEY");
-            std::env::remove_var("NINEROUTER_API_KEY");
-            std::env::remove_var("NINE_ROUTER_API_KEY");
-            std::env::set_var("ROUTER_API_KEY", "router-api-key-555");
-        }
+        crate::test_env::sync_scope(&crate::test_env::admin_token("ROUTER_API_KEY", "router-api-key-555"), || {
 
         assert_eq!(resolve_configured_admin_token(), "router-api-key-555");
 
@@ -940,9 +914,7 @@ mod tests {
         h.insert("x-router-key", "router-api-key-555".parse().unwrap());
         assert!(verify_admin_api_token(&h));
 
-        unsafe {
-            std::env::remove_var("ROUTER_API_KEY");
-        }
+        });
     }
 
     // =========================================================================

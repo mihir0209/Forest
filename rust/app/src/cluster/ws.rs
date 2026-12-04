@@ -93,7 +93,7 @@ async fn run(
     };
     let (worker, auth) = authenticated;
     let session = auth.session_id;
-    let (sender, mut receiver) = tokio::sync::mpsc::channel::<Value>(64);
+    let (sender, mut receiver) = tokio::sync::mpsc::channel::<Value>(super::OUTBOUND_CAPACITY);
     if cluster
         .attach_transport(&worker, &session, sender)
         .await
@@ -129,8 +129,9 @@ async fn run(
         };
         tokio::select! {
             _=tokio::time::sleep_until(timeout)=>break,
-            outgoing=receiver.recv()=>match outgoing {Some(frame)=>{if !matches!(tokio::time::timeout(Duration::from_secs(5),sink.send(Message::Text(frame.to_string().into()))).await,Ok(Ok(()))){break;}},None=>break},
+            outgoing=receiver.recv()=>match outgoing {Some(frame)=>{if !cluster.transport_is_current(&worker,&session){break;}if !matches!(tokio::time::timeout(Duration::from_secs(5),sink.send(Message::Text(frame.to_string().into()))).await,Ok(Ok(()))){break;}},None=>break},
             incoming=source.next()=>{
+                if !cluster.transport_is_current(&worker,&session){break;}
                 let frame=match incoming {Some(Ok(Message::Text(text)))=>Frame::decode(&text),Some(Ok(Message::Ping(_)))=>continue,_=>break};
                 let Ok(frame)=frame else {break};
                 if frame.session_id!=session {break;}

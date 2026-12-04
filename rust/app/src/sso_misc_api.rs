@@ -3741,7 +3741,11 @@ pub async fn version_update_handler(
 // ============================================================================
 
 fn resolve_translator_logs_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("NINEROUTER_TRANSLATOR_LOGS_DIR") {
+    #[cfg(test)]
+    use crate::test_env::var;
+    #[cfg(not(test))]
+    use std::env::var;
+    if let Ok(dir) = var("NINEROUTER_TRANSLATOR_LOGS_DIR") {
         if !dir.trim().is_empty() {
             return PathBuf::from(dir);
         }
@@ -5331,12 +5335,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_translator_load_save_translate_and_send() {
-        let _guard = lock_env();
         let state = make_test_state();
         let temp_dir = std::env::temp_dir().join(format!("9r-translator-test-{}", random_hex(8)));
-        unsafe {
-            std::env::set_var("NINEROUTER_TRANSLATOR_LOGS_DIR", &temp_dir);
-        }
+        crate::test_env::scope(&[("NINEROUTER_TRANSLATOR_LOGS_DIR", Some(temp_dir.clone().into_os_string()))], async {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -5521,8 +5522,6 @@ mod tests {
         assert!(sse_text.contains("[DONE]"));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
-        unsafe {
-            std::env::remove_var("NINEROUTER_TRANSLATOR_LOGS_DIR");
-        }
+        }).await;
     }
 }

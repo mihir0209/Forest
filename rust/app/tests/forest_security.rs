@@ -7,6 +7,13 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
 
+fn isolated_test(test: impl std::future::Future<Output = ()>) {
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(test);
+}
+
 struct TestEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
 impl TestEnv {
     fn set(values: &[(&'static str, String)]) -> Self {
@@ -181,8 +188,9 @@ async fn call(
     )
 }
 
-#[tokio::test]
-async fn cluster_bootstrap_rejects_default_and_spoofed_locality_and_unbound_sso() {
+#[test]
+fn cluster_bootstrap_rejects_default_and_spoofed_locality_and_unbound_sso() {
+    isolated_test(async {
     let Some((router, _db, config)) = fixture().await else {
         return;
     };
@@ -236,16 +244,16 @@ async fn cluster_bootstrap_rejects_default_and_spoofed_locality_and_unbound_sso(
             .0,
         StatusCode::UNAUTHORIZED
     );
+    });
 }
 
-#[tokio::test]
-async fn persisted_users_sessions_roles_and_revocation_cannot_escalate_to_legacy_admin() {
+#[test]
+fn persisted_users_sessions_roles_and_revocation_cannot_escalate_to_legacy_admin() {
+    isolated_test(async {
     let Some((router, db, _config)) = fixture().await else {
         return;
     };
-    unsafe {
-        std::env::set_var("ADMIN_API_TOKEN", "security-fixture-bootstrap");
-    }
+    let _environment = TestEnv::set(&[("ADMIN_API_TOKEN", "security-fixture-bootstrap".into())]);
     let admin = "security-fixture-bootstrap";
     let (status, _, created) = call(&router, "POST", "/api/admin/users", Some(admin), json!({"email":"user@example.test","password":"temporary-fixture-credential","role":"user","quotas":{"rpm":2,"tpm":5000}})).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
@@ -318,13 +326,12 @@ async fn persisted_users_sessions_roles_and_revocation_cannot_escalate_to_legacy
         )
         .unwrap();
     assert!(rows[0].get::<_, i64>(0) >= 2);
-    unsafe {
-        std::env::remove_var("ADMIN_API_TOKEN");
-    }
+    });
 }
 
-#[tokio::test]
-async fn mfa_enrollment_replay_freshness_session_binding_and_destructive_execution() {
+#[test]
+fn mfa_enrollment_replay_freshness_session_binding_and_destructive_execution() {
+    isolated_test(async {
     let _environment = credentials();
     let Some((router, db, _)) = fixture().await else {
         return;
@@ -585,10 +592,12 @@ async fn mfa_enrollment_replay_freshness_session_binding_and_destructive_executi
         assert!(!row.get::<_, String>(1).contains(&accepted_code));
         assert!(row.get::<_, Option<String>>(2).is_some());
     }
+    });
 }
 
-#[tokio::test]
-async fn exact_cors_and_cookie_csrf_cover_native_legacy_media_and_sse_paths() {
+#[test]
+fn exact_cors_and_cookie_csrf_cover_native_legacy_media_and_sse_paths() {
+    isolated_test(async {
     let _environment = credentials();
     let Some((router, _db, _)) = fixture().await else {
         return;
@@ -702,10 +711,12 @@ async fn exact_cors_and_cookie_csrf_cover_native_legacy_media_and_sse_paths() {
         preflight.headers()["access-control-allow-origin"],
         "https://dashboard.example.test"
     );
+    });
 }
 
-#[tokio::test]
-async fn durable_quota_races_token_context_output_caps_and_admin_visibility() {
+#[test]
+fn durable_quota_races_token_context_output_caps_and_admin_visibility() {
+    isolated_test(async {
     let url = match std::env::var("TEST_DATABASE_URL") {
         Ok(url) => url,
         Err(_) => return,
@@ -803,6 +814,7 @@ async fn durable_quota_races_token_context_output_caps_and_admin_visibility() {
         .unwrap();
     assert_eq!(row.get::<_, i64>(0), 3);
     assert!(row.get::<_, i64>(1) > 96);
+    });
 }
 
 async fn controlled() -> Option<(
@@ -858,8 +870,9 @@ fn callback(update: i64, actor: i64, data: &str) -> Value {
     json!({"update_id":update,"callback_query":{"id":format!("callback-{update}"),"from":{"id":actor,"is_bot":false},"message":{"message_id":1,"date":1,"chat":{"id":actor,"type":"private"}},"data":data}})
 }
 
-#[tokio::test]
-async fn telegram_exact_dedup_private_numeric_binding_and_fresh_mfa_callbacks() {
+#[test]
+fn telegram_exact_dedup_private_numeric_binding_and_fresh_mfa_callbacks() {
+    isolated_test(async {
     let _environment = credentials();
     let _telegram = TestEnv::set(&[
         ("TELEGRAM_WEBHOOK_SECRET", "fixture_webhook_secret".into()),
@@ -1177,10 +1190,12 @@ async fn telegram_exact_dedup_private_numeric_binding_and_fresh_mfa_callbacks() 
             .get::<_, String>(0),
         "completed"
     );
+    });
 }
 
-#[tokio::test]
-async fn cookie_reauthentication_status_revocation_and_standalone_csrf_are_consistent() {
+#[test]
+fn cookie_reauthentication_status_revocation_and_standalone_csrf_are_consistent() {
+    isolated_test(async {
     let _environment = credentials();
     let Some((router, db, _cluster)) = controlled().await else {
         return;
@@ -1303,10 +1318,12 @@ async fn cookie_reauthentication_status_revocation_and_standalone_csrf_are_consi
             .0,
         StatusCode::UNAUTHORIZED
     );
+    });
 }
 
-#[tokio::test]
-async fn bootstrap_login_is_persisted_supports_mfa_and_returns_legacy_status_flags() {
+#[test]
+fn bootstrap_login_is_persisted_supports_mfa_and_returns_legacy_status_flags() {
+    isolated_test(async {
     let _environment = credentials();
     let _bootstrap = TestEnv::set(&[("INITIAL_PASSWORD", "explicit-bootstrap-credential".into())]);
     let Some((router, _db, _)) = fixture().await else {
@@ -1362,10 +1379,12 @@ async fn bootstrap_login_is_persisted_supports_mfa_and_returns_legacy_status_fla
             .0,
         StatusCode::UNAUTHORIZED
     );
+    });
 }
 
-#[tokio::test]
-async fn mfa_config_tampering_future_assurance_disable_and_reenrollment_fail_closed() {
+#[test]
+fn mfa_config_tampering_future_assurance_disable_and_reenrollment_fail_closed() {
+    isolated_test(async {
     let _environment = credentials();
     let Some((router, db, _)) = controlled().await else {
         return;
@@ -1558,10 +1577,12 @@ async fn mfa_config_tampering_future_assurance_disable_and_reenrollment_fail_clo
     assert!(!row[0].get::<_, bool>(0));
     assert!(row[0].get::<_, bool>(1));
     assert!(row[0].get::<_, bool>(2));
+    });
 }
 
-#[tokio::test]
-async fn review_fix_slow_delivery_keeps_scheduler_live_beyond_twenty_seconds() {
+#[test]
+fn review_fix_slow_delivery_keeps_scheduler_live_beyond_twenty_seconds() {
+    isolated_test(async {
     let _credentials = credentials();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = calls.clone();
@@ -1626,10 +1647,12 @@ async fn review_fix_slow_delivery_keeps_scheduler_live_beyond_twenty_seconds() {
         "supervisor must start another real HTTP batch after the25s batch deadline"
     );
     server.abort();
+    });
 }
 
-#[tokio::test]
-async fn review_fix_version_update_uses_current_persisted_admin_and_fresh_mfa() {
+#[test]
+fn review_fix_version_update_uses_current_persisted_admin_and_fresh_mfa() {
+    isolated_test(async {
     let _credentials = credentials();
     let _development = TestEnv::set(&[("NODE_ENV", "development".into())]);
     let Some((router, db, config)) = fixture().await else {
@@ -1794,10 +1817,12 @@ async fn review_fix_version_update_uses_current_persisted_admin_and_fresh_mfa() 
         .0,
         StatusCode::UNAUTHORIZED
     );
+    });
 }
 
-#[tokio::test]
-async fn review_fix_alert_recipient_intersection_is_rechecked_on_retry() {
+#[test]
+fn review_fix_alert_recipient_intersection_is_rechecked_on_retry() {
+    isolated_test(async {
     let _credentials = credentials();
     let _restriction = TestEnv::set(&[
         ("TELEGRAM_ADMIN_IDS", "1234,2345".into()),
@@ -1860,10 +1885,12 @@ async fn review_fix_alert_recipient_intersection_is_rechecked_on_retry() {
         "malformed restriction must disclose nothing"
     );
     server.abort();
+    });
 }
 
-#[tokio::test]
-async fn outbox_local_http_protocol_retry_backoff_dedup_and_exhaustion() {
+#[test]
+fn outbox_local_http_protocol_retry_backoff_dedup_and_exhaustion() {
+    isolated_test(async {
     let _environment = credentials();
     let Some((_router, db, cluster)) = controlled().await else {
         return;
@@ -1965,10 +1992,12 @@ async fn outbox_local_http_protocol_retry_backoff_dedup_and_exhaustion() {
         0
     );
     server.abort();
+    });
 }
 
-#[tokio::test]
-async fn actual_worker_failures_offline_and_deployment_transitions_enqueue_sanitized_alerts() {
+#[test]
+fn actual_worker_failures_offline_and_deployment_transitions_enqueue_sanitized_alerts() {
+    isolated_test(async {
     let _environment = credentials();
     let Some((_router, db, cluster)) = controlled().await else {
         return;
@@ -2034,4 +2063,5 @@ async fn actual_worker_failures_offline_and_deployment_transitions_enqueue_sanit
             "{topic}"
         );
     }
+    });
 }

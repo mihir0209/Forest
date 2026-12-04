@@ -20,6 +20,7 @@ struct Fixture {
     cluster: Arc<Cluster>,
     db: Arc<Database>,
     previous_token: Option<std::ffi::OsString>,
+    _env_guard: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl Drop for Fixture {
@@ -36,6 +37,8 @@ impl Drop for Fixture {
 impl Fixture {
     async fn new() -> Option<Self> {
         let url = std::env::var("TEST_DATABASE_URL").ok()?;
+        static ENV_LOCK: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
+        let env_guard = ENV_LOCK.get_or_init(|| Arc::new(tokio::sync::Mutex::new(()))).clone().lock_owned().await;
         let root =
             std::env::temp_dir().join(format!("forest-dashboard-{}", protocol::identifier()));
         std::fs::create_dir_all(&root).unwrap();
@@ -68,6 +71,7 @@ impl Fixture {
             cluster,
             db,
             previous_token,
+            _env_guard: env_guard,
         };
         fixture.get("/v1/admin/workers").await;
         let pool = fixture.db.pg_backend().unwrap().cluster_pool();

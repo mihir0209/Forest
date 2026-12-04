@@ -4539,7 +4539,11 @@ pub async fn transform_response_to_ollama(resp: Response, model: String) -> Resp
 // ============================================================================
 
 fn translator_logs_dir() -> PathBuf {
-    if let Ok(custom) = std::env::var("NINEROUTER_TRANSLATOR_LOGS_DIR") {
+    #[cfg(test)]
+    use crate::test_env::var;
+    #[cfg(not(test))]
+    use std::env::var;
+    if let Ok(custom) = var("NINEROUTER_TRANSLATOR_LOGS_DIR") {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
@@ -5744,10 +5748,7 @@ mod tests {
         let (state, _key) = test_state();
         let temp_dir = std::env::temp_dir().join(format!("9r_trans_test_{}", generate_uuid()));
         let _ = std::fs::create_dir_all(&temp_dir);
-        // SAFETY: test-only env isolation within this unit test
-        unsafe {
-            std::env::set_var("NINEROUTER_TRANSLATOR_LOGS_DIR", temp_dir.to_string_lossy().as_ref());
-        }
+        crate::test_env::scope(&[("NINEROUTER_TRANSLATOR_LOGS_DIR", Some(temp_dir.clone().into_os_string()))], async {
 
         let conn = ProviderConnection {
             id: "conn-claude-trans".to_string(),
@@ -5836,6 +5837,7 @@ mod tests {
         assert_eq!(s3_val["result"]["headers"]["Authorization"], "Bearer tok-claude-xyz");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+        }).await;
     }
 
     #[tokio::test]

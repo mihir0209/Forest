@@ -32,3 +32,5 @@ pub mod tunnel;
 pub mod usage_extra_api;
 pub mod v1beta;
 pub mod worker;
+#[cfg(test)]
+mod test_env;
