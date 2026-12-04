@@ -270,6 +270,81 @@ async fn heartbeat_to_worker_rest_preserves_validated_telemetry_inventory_and_cu
 }
 
 #[tokio::test]
+async fn authenticated_user_catalogue_is_inference_only_and_revoked_sessions_fail_closed() {
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    let anonymous = fixture.router.clone().oneshot(
+        Request::get("/api/cluster/models").body(Body::empty()).unwrap(),
+    ).await.unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+    let create_body = json!({
+        "email":format!("chat-{}@example.test",protocol::identifier()),
+        "password":"forest-local-fixture-password",
+        "display_name":"Local chat fixture",
+        "role":"user",
+        "quotas":{"daily_jobs":10,"max_concurrent":2}
+    });
+    let created = fixture.router.clone().oneshot(
+        Request::post("/api/admin/users")
+            .header("authorization", "Bearer dashboard-local-fixture-token")
+            .header("content-type", "application/json")
+            .body(Body::from(create_body.to_string())).unwrap(),
+    ).await.unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: Value = serde_json::from_slice(&to_bytes(created.into_body(), 1_048_576).await.unwrap()).unwrap();
+    let user_id = created["id"].as_str().unwrap();
+
+    let login_body = json!({
+        "email":create_body["email"],
+        "password":"forest-local-fixture-password"
+    });
+    let login = fixture.router.clone().oneshot(
+        Request::post("/api/cluster/auth/login")
+            .header("host", "forest.test")
+            .header("origin", "http://forest.test")
+            .header("content-type", "application/json")
+            .body(Body::from(login_body.to_string())).unwrap(),
+    ).await.unwrap();
+    assert_eq!(login.status(), StatusCode::OK);
+    let cookie = login.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_owned();
+    let session: Value = serde_json::from_slice(&to_bytes(login.into_body(), 1_048_576).await.unwrap()).unwrap();
+    assert_eq!(session["csrf_token"].as_str().is_some(), true);
+
+    let response = fixture.router.clone().oneshot(
+        Request::get("/api/cluster/models")
+            .header("host", "forest.test")
+            .header("origin", "http://forest.test")
+            .header("cookie", &cookie)
+            .body(Body::empty()).unwrap(),
+    ).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let catalogue: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1_048_576).await.unwrap()).unwrap();
+    let model = catalogue["models"].as_array().unwrap().iter().find(|model| model["id"] == "cluster/exact@1").unwrap();
+    assert_eq!(model["workload"], "text");
+    assert_eq!(model["available"], false);
+    assert!(model.get("signature_b64").is_none());
+    assert!(model.get("manifest_json").is_none());
+
+    let disabled = fixture.router.clone().oneshot(
+        Request::patch(format!("/api/admin/users/{user_id}"))
+            .header("authorization", "Bearer dashboard-local-fixture-token")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"status":"disabled"}).to_string())).unwrap(),
+    ).await.unwrap();
+    assert_eq!(disabled.status(), StatusCode::OK);
+    let revoked = fixture.router.clone().oneshot(
+        Request::get("/api/cluster/models")
+            .header("host", "forest.test")
+            .header("origin", "http://forest.test")
+            .header("cookie", cookie)
+            .body(Body::empty()).unwrap(),
+    ).await.unwrap();
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn real_attempt_events_measure_boundaries_and_keep_retry_and_missing_metrics_separate() {
     let Some(fixture) = Fixture::new().await else {
         return;

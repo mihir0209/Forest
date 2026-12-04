@@ -299,7 +299,7 @@ impl Cluster {
             .get(0))
     }
 
-    async fn catalogue(&self) -> anyhow::Result<Vec<Value>> {
+    pub(crate) async fn catalogue(&self) -> anyhow::Result<Vec<Value>> {
         let pool = self
             .pool
             .as_ref()

@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { Card, Button, Input } from "@/shared/components";
 
 export default function LoginPage() {
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [resetHint, setResetHint] = useState("");
@@ -41,7 +42,7 @@ export default function LoginPage() {
         if (res.ok) {
           const data = await res.json();
           if (data.authenticated === true || data.requireLogin === false) {
-            window.location.assign("/dashboard");
+            window.location.assign(data.authMode === "cluster" ? (data.role === "user" ? "/cluster/chat" : "/cluster") : "/dashboard");
             return;
           }
           setHasPassword(!!data.hasPassword);
@@ -70,10 +71,10 @@ export default function LoginPage() {
     setResetHint("");
 
     try {
-      const res = await fetch("/api/auth/login", {
+      const res = await fetch(email ? "/api/cluster/auth/login" : "/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ password, ...(email ? { email } : {}) }),
       });
 
       if (res.ok) {
@@ -82,7 +83,8 @@ export default function LoginPage() {
           setMustChange(true);
           return;
         }
-        window.location.assign("/dashboard");
+        const status = await fetch("/api/auth/status", { cache: "no-store" }).then((response) => response.json());
+        window.location.assign(status.authMode === "cluster" ? (status.role === "user" ? "/cluster/chat" : "/cluster") : "/dashboard");
       } else {
         const data = await res.json();
         setError(data.error || "Invalid password");
@@ -207,6 +209,8 @@ export default function LoginPage() {
 
             {passwordAvailable ? (
               <form onSubmit={handleLogin} className="flex flex-col gap-4">
+                <label htmlFor="email">Email (leave blank for bootstrap login)</label>
+                <Input id="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="username" />
                 {isSsoEnabled && !ssoAvailable && (
                   <p className="text-xs text-amber-600 dark:text-amber-400 text-center">
                     {activeSsoType === "saml" ? "SAML SSO" : "OIDC"} login is enabled, but configuration is incomplete. Password login is still available for recovery.

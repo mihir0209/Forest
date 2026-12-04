@@ -22,6 +22,7 @@ pub fn router(state: AppState, cluster: Arc<Cluster>) -> Router {
         .merge(super::lifecycle_api::router())
         .merge(super::media::router())
         .route("/ready", get(ready))
+        .route("/api/cluster/models", get(cluster_models))
         .route("/v1/admin/workers", get(workers))
         .route("/v1/admin/workers/enroll", post(enroll))
         .route("/v1/admin/workers/{id}", get(worker))
@@ -35,6 +36,28 @@ pub fn router(state: AppState, cluster: Arc<Cluster>) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), boundary))
         .layer(Extension(cluster))
         .with_state(state)
+}
+
+async fn cluster_models(
+    State(state): State<AppState>,
+    Extension(cluster): Extension<Arc<Cluster>>,
+    headers: HeaderMap,
+) -> Response {
+    if state.db.pg_backend().is_none() {
+        return failure(StatusCode::SERVICE_UNAVAILABLE, "cluster catalogue unavailable");
+    }
+    let actor = match super::security::authenticate(&state, &headers) {
+        Ok(actor) if actor.session_hash.is_some() => actor,
+        Ok(_) => return failure(StatusCode::UNAUTHORIZED, "persisted user session required"),
+        Err(response) => return response,
+    };
+    if actor.role != "admin" && actor.role != "operator" && actor.role != "user" {
+        return failure(StatusCode::FORBIDDEN, "cluster catalogue permission required");
+    }
+    match cluster.catalogue().await {
+        Ok(models) => Json(json!({"models":models})).into_response(),
+        Err(err) => error(err),
+    }
 }
 
 async fn boundary(State(state): State<AppState>, request: axum::http::Request<Body>, next: Next) -> Response {

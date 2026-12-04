@@ -30,7 +30,7 @@ else
     echo "🦀 [2/2] Compiling native Rust binary with rust-embed..."
 fi
 
-cargo build --release $TARGET_FLAG --manifest-path rust/app/Cargo.toml
+cargo build --locked --release $TARGET_FLAG --manifest-path rust/app/Cargo.toml
 
 if [ -n "$TARGET_FLAG" ]; then
     BINARY="$PROJECT_ROOT/rust/app/target/x86_64-unknown-linux-musl/release/9r"

@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useNotificationStore } from "@/store/notificationStore";
 import Sidebar from "../Sidebar";
 import Header from "../Header";
+import { installClusterCsrfFetch } from "@/shared/utils/clusterCsrf.mjs";
 
 function getToastStyle(type) {
   if (type === "success") {
@@ -37,6 +38,25 @@ export default function DashboardLayout({ children }) {
     typeof window !== "undefined" && localStorage.getItem("dashboard.sidebar.collapsed") === "true"
   ));
   const pathname = usePathname();
+  const [sessionChecked, setSessionChecked] = useState(false);
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/status", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) { window.location.assign("/login"); return; }
+      const session = await response.json();
+      if (session.authMode === "cluster" && (pathname === "/dashboard" || session.role !== "admin")) {
+        window.location.assign(session.role === "user" ? "/cluster/chat" : "/cluster");
+        return;
+      }
+      if (session.csrf_token) {
+        const restore = installClusterCsrfFetch(session.csrf_token);
+        if (active) window.clusterCsrfRestore = restore;
+        else restore();
+      }
+      if (active) setSessionChecked(true);
+    }).catch(() => { if (active) window.location.assign("/login"); });
+    return () => { active = false; window.clusterCsrfRestore?.(); window.clusterCsrfRestore = undefined; };
+  }, [pathname]);
   const notifications = useNotificationStore((state) => state.notifications);
   const removeNotification = useNotificationStore((state) => state.removeNotification);
 
@@ -65,6 +85,7 @@ export default function DashboardLayout({ children }) {
     }
   }, []);
 
+  if (!sessionChecked) return <p role="status" className="p-10">Checking session…</p>;
   return (
     <div className="flex h-screen w-full overflow-hidden bg-bg">
       <div className="fixed top-4 right-4 z-[80] flex w-[min(92vw,380px)] flex-col gap-2">
