@@ -65,16 +65,11 @@ function ConfirmedOperation({ session, requestBody, onCreated }) {
 }
 
 function DeploymentControls({ deployment, session, refresh }) {
-  const [error, setError] = useState("");
   const act = async (action) => {
-    setError("");
-    try {
-      const grant = await request(`/v1/admin/deployments/${encodeURIComponent(deployment.id)}/${action}/confirm`, session, {});
-      await request(`/v1/admin/deployments/${encodeURIComponent(deployment.id)}/${action}`, session, { confirmation: grant.confirmation });
-      refresh();
-    } catch (failure) { setError(failure.message); }
+    const grant = await request(`/v1/admin/deployments/${encodeURIComponent(deployment.id)}/${action}/confirm`, session, {});
+    await request(`/v1/admin/deployments/${encodeURIComponent(deployment.id)}/${action}`, session, { confirmation: grant.confirmation });
   };
-  return <div className="flex flex-wrap gap-2"><Action label="Cancel with MFA confirmation" run={() => act("cancel")} onDone={refresh} /><Action label="Resume with MFA confirmation" run={() => act("resume")} onDone={refresh} />{error && <p role="alert">{error}</p>}</div>;
+  return <div className="flex flex-wrap gap-2"><Action label="Cancel with MFA confirmation" run={() => act("cancel")} onDone={refresh} /><Action label="Resume with MFA confirmation" run={() => act("resume")} onDone={refresh} /></div>;
 }
 
 function DeploymentWizard() {
@@ -221,13 +216,8 @@ export function UsersPage() {
 
 function UserCard({ user, session, refresh }) {
   const [role, setRole] = useState(user.roles?.[0] || "user");
-  const [error, setError] = useState("");
-  const update = async (body, method = "PATCH") => {
-    setError("");
-    try { await request(`/api/admin/users/${encodeURIComponent(user.id)}`, session, body, method); refresh(); }
-    catch (failure) { setError(failure.message); }
-  };
-  return <Card title={`${user.display_name || user.email} · ${user.status}`}><p>{user.email} · {user.id} · MFA {user.mfa_enabled ? "enabled" : "not enrolled"} · {user.roles?.join(", ")}</p><div className="flex flex-wrap gap-2 items-center"><select aria-label={`Role for ${user.email}`} value={role} onChange={(event) => setRole(event.target.value)} className="rounded border bg-surface-2 p-2"><option>user</option><option>operator</option><option>admin</option></select><Action label="Update role and revoke sessions" run={() => update({ role })} onDone={refresh} /><Action label="Disable user and revoke sessions" run={() => update({}, "DELETE")} onDone={refresh} /></div><Form title={`Quota overrides for ${user.email}`} submit={`Save quotas for ${user.email}`} onSubmit={async (form) => { await request(`/api/admin/users/${encodeURIComponent(user.id)}`, session, { quotas: quotaForm(form) }, "PATCH"); refresh(); return "Quotas updated; existing sessions revoked."; }}><QuotaFields initial={user.quotas} /></Form>{error && <p role="alert">{error}</p>}</Card>;
+  const update = (body, method = "PATCH") => request(`/api/admin/users/${encodeURIComponent(user.id)}`, session, body, method);
+  return <Card title={`${user.display_name || user.email} · ${user.status}`}><p>{user.email} · {user.id} · MFA {user.mfa_enabled ? "enabled" : "not enrolled"} · {user.roles?.join(", ")}</p><div className="flex flex-wrap gap-2 items-center"><select aria-label={`Role for ${user.email}`} value={role} onChange={(event) => setRole(event.target.value)} className="rounded border bg-surface-2 p-2"><option>user</option><option>operator</option><option>admin</option></select><Action label="Update role and revoke sessions" run={() => update({ role })} onDone={refresh} /><Action label="Disable user and revoke sessions" run={() => update({}, "DELETE")} onDone={refresh} /></div><Form title={`Quota overrides for ${user.email}`} submit={`Save quotas for ${user.email}`} onSubmit={async (form) => { await request(`/api/admin/users/${encodeURIComponent(user.id)}`, session, { quotas: quotaForm(form) }, "PATCH"); refresh(); return "Quotas updated; existing sessions revoked."; }}><QuotaFields initial={user.quotas} /></Form></Card>;
 }
 
 export function SecurityPage() {

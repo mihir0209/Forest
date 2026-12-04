@@ -89,7 +89,9 @@ try {
   assert.ok(ready, "Rust readiness deadline exceeded");
   const schemas = (await db.query("SELECT nspname FROM pg_namespace WHERE nspname ~ '^nr_[0-9a-f]{16}$'")).rows;
   assert.equal(schemas.length, 1, "Disposable database must contain exactly one Forest schema");
-  await db.query(`SET search_path TO "${schemas[0].nspname}"`);
+  const schema = schemas[0].nspname;
+  const schemaSql = `"${schema}"`;
+  await db.query(`SET search_path TO ${schemaSql}`);
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome", headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   const contexts = [];
   async function pageFor() {
@@ -128,6 +130,38 @@ try {
       return { status: response.status, data: await response.json().catch(() => null) };
     }, { route, body, method });
   }
+  async function rejectedAction(page, button, route, status, { retainAcrossPolling = false } = {}) {
+    const original = await button.elementHandle();
+    assert.ok(original, `Expected action button for ${route}`);
+    const actionError = button.locator("xpath=..").getByRole("alert");
+    const responsePromise = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === route && response.status() === status;
+    });
+    await button.click();
+    const response = await responsePromise;
+    assert.equal(response.status(), status);
+    await delay(250);
+    assert.equal(await original.evaluate((element) => element.isConnected), true, `${route} unexpectedly refreshed or unmounted its action`);
+    assert.equal(await page.getByText("Loading…", { exact: true }).count(), 0, `${route} unexpectedly entered the resource loading branch`);
+    await actionError.filter({ hasText: `${status}:` }).waitFor({ state: "visible" });
+    if (retainAcrossPolling) {
+      await delay(5200);
+      assert.equal(await original.evaluate((element) => element.isConnected), true, `${route} action unmounted during polling`);
+      await actionError.filter({ hasText: `${status}:` }).waitFor({ state: "visible" });
+    }
+    return response;
+  }
+  const quoteSqlLiteral = (value) => `'${String(value).replaceAll("'", "''")}'`;
+  async function rejectFixtureUserUpdates(userId, run) {
+    await db.query(`CREATE FUNCTION ${schemaSql}.fixture_reject_user_update() RETURNS trigger LANGUAGE plpgsql AS $guard$ BEGIN IF OLD.id = TG_ARGV[0] THEN RAISE EXCEPTION 'fixture mutation rejection'; END IF; RETURN NEW; END $guard$`);
+    await db.query(`CREATE TRIGGER fixture_reject_user_update BEFORE UPDATE ON ${schemaSql}.users FOR EACH ROW EXECUTE FUNCTION ${schemaSql}.fixture_reject_user_update(${quoteSqlLiteral(userId)})`);
+    try { await run(); }
+    finally {
+      await db.query(`DROP TRIGGER IF EXISTS fixture_reject_user_update ON ${schemaSql}.users`);
+      await db.query(`DROP FUNCTION IF EXISTS ${schemaSql}.fixture_reject_user_update()`);
+    }
+  }
   const admin = await pageFor();
   await login(admin);
   await checkText(admin, "No workers enrolled.");
@@ -145,7 +179,37 @@ try {
     await admin.getByRole("button", { name: "Create user", exact: true }).click();
     await checkText(admin, `Created ${role}@fixture.invalid`);
   }
+  await admin.getByLabel("Initial user credential").fill(credential);
+  await admin.getByLabel(/^Email/).fill("mutation@fixture.invalid");
+  await admin.getByLabel("Display name").fill("Fixture mutation");
+  await admin.locator('select[name="role"]').selectOption("user");
+  await admin.getByLabel("daily_jobs", { exact: true }).first().fill("25");
+  await admin.getByRole("button", { name: "Create user", exact: true }).click();
+  await checkText(admin, "Created mutation@fixture.invalid");
   checkpoint("real user creation form with persisted roles and quota overrides");
+  const fixtureUserId = (await db.query("SELECT id FROM users WHERE email='mutation@fixture.invalid'")).rows[0].id;
+  const fixtureUserRoute = `/api/admin/users/${encodeURIComponent(fixtureUserId)}`;
+  const userRoleCard = admin.locator(".bg-surface").filter({ has: admin.getByLabel("Role for mutation@fixture.invalid", { exact: true }) });
+  await admin.getByLabel("Role for mutation@fixture.invalid", { exact: true }).selectOption("operator");
+  allow(400, fixtureUserRoute);
+  await rejectFixtureUserUpdates(fixtureUserId, async () => {
+    await rejectedAction(admin, userRoleCard.getByRole("button", { name: "Update role and revoke sessions", exact: true }), fixtureUserRoute, 400);
+  });
+  await admin.getByLabel("Role for mutation@fixture.invalid", { exact: true }).selectOption("operator");
+  const roleSuccess = admin.waitForResponse((response) => new URL(response.url()).pathname === fixtureUserRoute && response.status() === 200);
+  await userRoleCard.getByRole("button", { name: "Update role and revoke sessions", exact: true }).click();
+  await roleSuccess;
+  await until(async () => (await db.query("SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$1 AND r.name='operator'", [fixtureUserId])).rowCount === 1, "successful role retry persisted");
+  checkpoint("failed user role update retains its error and successful retry persists");
+
+  await rejectFixtureUserUpdates(fixtureUserId, async () => {
+    await rejectedAction(admin, userRoleCard.getByRole("button", { name: "Disable user and revoke sessions", exact: true }), fixtureUserRoute, 400, { retainAcrossPolling: true });
+  });
+  const disableSuccess = admin.waitForResponse((response) => new URL(response.url()).pathname === fixtureUserRoute && response.status() === 200);
+  await userRoleCard.getByRole("button", { name: "Disable user and revoke sessions", exact: true }).click();
+  await disableSuccess;
+  await until(async () => (await db.query("SELECT status FROM users WHERE id=$1", [fixtureUserId])).rows[0]?.status === "disabled", "successful disable retry persisted");
+  checkpoint("failed user disable retains its error across polling and successful retry persists");
   const quotaForm = admin.locator("form").filter({ has: admin.getByRole("button", { name: "Save quotas for user@fixture.invalid", exact: true }) });
   await quotaForm.getByLabel("daily_jobs", { exact: true }).fill("30");
   await quotaForm.getByRole("button", { name: "Save quotas for user@fixture.invalid", exact: true }).click();
@@ -270,6 +334,15 @@ try {
   await admin.goto(`${base}/cluster/deployments?id=${deploymentId}`);
   await admin.getByRole("heading", { name: "Deployment details", exact: true }).waitFor();
   await checkText(admin, "PAUSED");
+  const deploymentRoute = (id, action) => `/v1/admin/deployments/${encodeURIComponent(id)}/${action}`;
+  await db.query("UPDATE cluster_sessions SET mfa_verified_at=now()-interval '6 minutes' WHERE user_id='admin:dashboard' AND revoked_at IS NULL");
+  for (const action of ["cancel", "resume"]) {
+    const route = `${deploymentRoute(deploymentId, action)}/confirm`;
+    allow(403, route);
+    await rejectedAction(admin, admin.getByRole("button", { name: action === "cancel" ? "Cancel with MFA confirmation" : "Resume with MFA confirmation", exact: true }), route, 403, { retainAcrossPolling: action === "resume" });
+  }
+  await db.query("UPDATE cluster_sessions SET mfa_verified_at=now() WHERE user_id='admin:dashboard' AND revoked_at IS NULL");
+  checkpoint("cancel/resume confirmation failures retain visible errors; automatic refresh does not unmount controls");
   await admin.getByRole("button", { name: "Resume with MFA confirmation", exact: true }).click();
   await until(async () => (await db.query("SELECT status FROM deployments WHERE id=$1", [deploymentId])).rows[0]?.status === "FAILED", "resumed deployment finishes with the failed target retained");
   const resumedTargets = (await db.query("SELECT status FROM deployment_targets WHERE deployment_id=$1", [deploymentId])).rows;
@@ -286,6 +359,13 @@ try {
   await until(async () => (await db.query("SELECT status FROM deployments ORDER BY created_at DESC LIMIT 1")).rows[0]?.status === "SUCCEEDED", "explicit canary and target both finish");
   const canaryId = (await db.query("SELECT id FROM deployments ORDER BY created_at DESC LIMIT 1")).rows[0].id;
   assert.equal(Number((await db.query("SELECT count(*) FROM deployment_targets WHERE deployment_id=$1", [canaryId])).rows[0].count), 2);
+  const canaryCard = admin.locator(".bg-surface").filter({ hasText: canaryId });
+  for (const action of ["cancel", "resume"]) {
+    const route = deploymentRoute(canaryId, action);
+    allow(400, route);
+    await rejectedAction(admin, canaryCard.getByRole("button", { name: action === "cancel" ? "Cancel with MFA confirmation" : "Resume with MFA confirmation", exact: true }), route, 400, { retainAcrossPolling: action === "resume" });
+  }
+  checkpoint("terminal deployment cancel/resume control failures retain visible errors after fresh confirmation");
   checkpoint("explicit distinct worker and canary are both included and complete");
   workers.forEach((worker) => { worker.holdOperations = true; });
   await admin.goto(`${base}/cluster/deployments`);
