@@ -14,10 +14,12 @@ pub(super) fn endpoint(path: &str) -> Option<&'static str> {
         "/messages" | "/v1/messages" => Some("/v1/messages"),
         "/v1/responses" => Some("/v1/responses"),
         "/v1/responses/compact" => Some("/v1/responses/compact"),
+        "/embeddings" | "/v1/embeddings" => Some("/v1/embeddings"),
         "/images/generations" | "/v1/images/generations" => Some("/v1/images/generations"),
         "/videos/generations" | "/v1/videos/generations" => Some("/v1/videos/generations"),
         "/videos/edits" | "/v1/videos/edits" => Some("/v1/videos/edits"),
         "/videos/extensions" | "/v1/videos/extensions" => Some("/v1/videos/extensions"),
+        path if path.starts_with("/v1beta/models/") => Some("/v1beta/models"),
         _ => None,
     }
 }
@@ -107,6 +109,19 @@ pub(super) fn normalize(
 ) -> Result<(Value, Format, &'static str, bool), String> {
     let streaming = raw["stream"].as_bool().unwrap_or(false);
     let (mut input, format, workload) = match endpoint {
+        "/v1/embeddings" => {
+            super::embeddings::request(&raw).map_err(|error| error.to_string())?;
+            (raw, Format::Embedding, "embedding")
+        }
+        "/v1beta/models" => {
+            let req: crate::v1beta::GeminiGenerateContentRequest = serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?;
+            if req.contents.is_empty() || raw.pointer("/generationConfig/candidateCount").is_some_and(|count| count != 1) {
+                return Err("Gemini requires contents and one candidate".into());
+            }
+            let input = crate::v1beta::gemini_request_to_openai_json(&req, raw["model"].as_str().unwrap_or_default(), streaming);
+            if input["messages"].as_array().is_none_or(Vec::is_empty) { return Err("Gemini requires nonempty content".into()); }
+            (input, Format::Gemini, "text")
+        }
         "/v1/messages" => {
             let req: crate::translator::ClaudeMessageRequest =
                 serde_json::from_value(raw).map_err(|error| error.to_string())?;

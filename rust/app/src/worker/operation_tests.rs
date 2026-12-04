@@ -69,12 +69,13 @@ fn package(
     key: &Ed25519KeyPair,
     version: &str,
     body: &[u8],
+    workload: &str,
 ) -> SignedManifest {
     let manifest = Manifest {
         model_id: "pine".into(),
         version: version.into(),
         runtime: "llama.cpp".into(),
-        workload: "text".into(),
+        workload: workload.into(),
         runtime_version: "fixture-1".into(),
         min_vram_mb: 100,
         min_disk_bytes: body.len() as u64,
@@ -188,13 +189,42 @@ async fn durable_operation_replay_nonce_and_signature_guards_survive_restart() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn embedding_signed_inventory_carries_workload_and_hides_incompatible_runtime() {
+    let mut config=worker();
+    let (_,key)=signer(&config);
+    let signed=package(&config,&key,"v1",b"GGUF embedding fixture","embedding");
+    let executable=config.root.join("runtimes/llama.cpp/pinned-runtime");
+    std::fs::write(&executable,b"pinned fixture only, never executed").unwrap();
+    fixture::set_mode(&executable,0o555);
+    config.llama=Some(crate::worker::config::LlamaConfig{executable:"runtimes/llama.cpp/pinned-runtime".into(),sha256:fixture::hash(&executable),runtime_version:"fixture-1".into(),models:vec![]});
+    let models=managed_llama(&config).unwrap();
+    assert_eq!(models.len(),1);assert_eq!(models[0].workload,"embedding");assert_eq!(models[0].manifest_sha256,signed.manifest.digest().unwrap());
+    let runtime=Runtime::new(config.clone(),Arc::new(AtomicBool::new(false))).await.unwrap();
+    assert!(runtime.supports_workload("embedding","pine","v1"));assert!(!runtime.supports_workload("text","pine","v1"));
+    assert_eq!(runtime.inventory()[0]["workload"],"embedding");
+    assert_eq!(runtime.inventory().as_array().unwrap().len(),1);
+    config.llama.as_mut().unwrap().runtime_version="unsupported-runtime".into();
+    let runtime=Runtime::new(config.clone(),Arc::new(AtomicBool::new(false))).await.unwrap();
+    assert_eq!(runtime.inventory(),json!([]));assert!(!runtime.supports_workload("embedding","pine","v1"));
+    config.llama=None;
+    let runtime=Runtime::new(config.clone(),Arc::new(AtomicBool::new(false))).await.unwrap();
+    assert_eq!(runtime.inventory(),json!([]));assert!(!runtime.supports_workload("embedding","pine","v1"));
+    let mut unsupported=signed.manifest;
+    unsupported.runtime="comfyui".into();assert!(unsupported.validate().is_err());
+    unsupported.runtime="llama.cpp".into();unsupported.workload="image".into();assert!(unsupported.validate().is_err());
+    unsupported.workload="embedding".into();let mut extra=unsupported.files[0].clone();extra.path="other.gguf".into();unsupported.files.push(extra);assert!(unsupported.validate().is_err());
+    std::fs::remove_dir_all(config.root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn health_tested_atomic_switch_rolls_back_and_signed_unload_delete_drain_resume_share_runtime()
  {
     let fixture = fixture::Fixture::new("lifecycle").await;
     let config = &fixture.config;
     let (service, key) = signer(config);
-    let good = package(config, &key, "v1", b"GGUF good fixture");
-    let bad = package(config, &key, "v2", b"GGUFfail fixture");
+    let good = package(config, &key, "v1", b"GGUF good fixture", "text");
+    let bad = package(config, &key, "v2", b"GGUFfail fixture", "text");
     let mut runtime = Runtime::new(config.clone(), Arc::new(AtomicBool::new(false)))
         .await
         .unwrap();
@@ -356,7 +386,7 @@ async fn same_install_recovers_complete_and_partially_frozen_staging_but_rejects
     for frozen_file in ["weights.gguf", "forest.manifest.json", "all"] {
         let config = worker();
         let (service, key) = signer(&config);
-        let signed_manifest = package(&config, &key, "v1", b"GGUF frozen fixture");
+        let signed_manifest = package(&config, &key, "v1", b"GGUF frozen fixture", "text");
         let mut op = operation(Action::InstallModel, Some(signed_manifest));
         op.sources.insert(
             "source".into(),

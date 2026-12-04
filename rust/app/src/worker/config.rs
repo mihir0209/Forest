@@ -88,7 +88,11 @@ pub struct ApprovedModel {
     pub file: PathBuf,
     pub sha256: String,
     pub manifest_sha256: String,
+    #[serde(default = "text_workload")]
+    pub workload: String,
 }
+
+fn text_workload() -> String { "text".into() }
 
 pub fn validate_digest(digest: &str) -> anyhow::Result<()> {
     anyhow::ensure!(digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()), "Expected lowercase SHA256");
@@ -148,6 +152,7 @@ impl WorkerConfig {
             anyhow::ensure!(!llama.runtime_version.is_empty() && llama.runtime_version.len() <= 128 && llama.models.len() <= 128, "Invalid runtime configuration");
             let mut identities = std::collections::HashSet::new();
             for model in &llama.models {
+                anyhow::ensure!(["text", "embedding"].contains(&model.workload.as_str()), "Unsupported llama.cpp workload");
                 relative_path(&model.file)?;
                 anyhow::ensure!(model.file.starts_with("models") && model.file.extension().is_some_and(|extension| extension == "gguf"), "Model must be a GGUF under models");
                 validate_digest(&model.sha256)?;

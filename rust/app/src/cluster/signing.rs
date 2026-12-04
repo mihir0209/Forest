@@ -135,6 +135,7 @@ impl Manifest {
             ),
             "Unapproved runtime profile"
         );
+        ensure!(self.workload != "embedding" || self.files.len() == 1, "Embedding profile requires one dedicated GGUF");
         let mut paths = HashSet::new();
         let mut total = 0u64;
         for file in &self.files {

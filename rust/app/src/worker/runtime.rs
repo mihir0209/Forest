@@ -189,9 +189,18 @@ impl Runtime {
             .as_ref()
             .map(|runtime| runtime.runtime_version.as_str())
             .unwrap_or("");
-        let mut records = self.inventory.iter().map(|model| json!({"model_id":model.model_id,"version":model.version,"manifest_sha256":model.manifest_sha256,"runtime_version":runtime_version,"verified":true,"active":super::operations::is_active(&self.config,&model.model_id,&model.version),"is_loaded":self.loaded.as_ref().is_some_and(|loaded| loaded.0 == model.model_id && loaded.1 == model.version)})).collect::<Vec<_>>();
+        let mut records = self.inventory.iter().map(|model| json!({"model_id":model.model_id,"version":model.version,"workload":model.workload,"manifest_sha256":model.manifest_sha256,"runtime_version":runtime_version,"verified":true,"active":super::operations::is_active(&self.config,&model.model_id,&model.version),"is_loaded":self.loaded.as_ref().is_some_and(|loaded| loaded.0 == model.model_id && loaded.1 == model.version)})).collect::<Vec<_>>();
         for (signed, active) in &self.managed {
             let model = &signed.manifest;
+            if model.runtime == "llama.cpp"
+                && (model.workload == "embedding"
+                    || self.config.llama.as_ref().is_some_and(|runtime| {
+                        runtime.runtime_version != model.runtime_version
+                    }))
+            {
+                // Embeddings require the verified executable/model inventory above.
+                continue;
+            }
             if model.runtime == "comfyui"
                 && !self.workflows.iter().any(|workflow| {
                     workflow.model_id == model.model_id
@@ -235,10 +244,10 @@ impl Runtime {
     }
 
     pub fn supports_workload(&self, workload: &str, model: &str, version: &str) -> bool {
-        if workload == "text" {
+        if matches!(workload, "text" | "embedding") {
             self.inventory
                 .iter()
-                .any(|entry| entry.model_id == model && entry.version == version)
+                .any(|entry| entry.model_id == model && entry.version == version && entry.workload == workload)
         } else {
             self.workflows.iter().any(|workflow| {
                 workflow.workload == workload
@@ -434,6 +443,9 @@ impl Runtime {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if model.workload == "embedding" {
+            command.args(["--embedding", "--pooling", "mean"]);
+        }
         let mut child = SupervisedChild::spawn(&mut command)?;
         self.evidence = Arc::new(Mutex::new(OffloadEvidence::default()));
         let stdout = child
@@ -512,6 +524,17 @@ impl Runtime {
                 return Err(error);
             }
         };
+        if model.workload == "embedding" {
+            let input = json!({"model":served_model,"input":"Forest readiness probe"});
+            let probe = tokio::time::timeout(
+                Duration::from_secs(10),
+                inference::embedding(&self.client, self.config.runtime_templates.llama_port, &input, &mut self.child, &self.evidence),
+            ).await.context("Embedding readiness probe timed out").and_then(|result| result);
+            if let Err(error) = probe {
+                self.stop().await;
+                return Err(error);
+            }
+        }
         self.loaded = Some((model_id.into(), version.into()));
         self.served_model = Some(served_model);
         self.loaded_models.send_replace(json!([{
@@ -562,6 +585,33 @@ impl Runtime {
         &mut self,
         model: &str,
         version: &str,
+        input: Value,
+        cancel: CancellationToken,
+        lease: watch::Receiver<tokio::time::Instant>,
+        deadline: tokio::time::Instant,
+        output: mpsc::Sender<Value>,
+    ) -> Result<Value> {
+        self.execute_llama("text", model, version, input, cancel, lease, deadline, output).await
+    }
+
+    pub async fn execute_embedding(
+        &mut self,
+        model: &str,
+        version: &str,
+        input: Value,
+        cancel: CancellationToken,
+        lease: watch::Receiver<tokio::time::Instant>,
+        deadline: tokio::time::Instant,
+        output: mpsc::Sender<Value>,
+    ) -> Result<Value> {
+        self.execute_llama("embedding", model, version, input, cancel, lease, deadline, output).await
+    }
+
+    async fn execute_llama(
+        &mut self,
+        workload: &str,
+        model: &str,
+        version: &str,
         mut input: Value,
         cancel: CancellationToken,
         mut lease: watch::Receiver<tokio::time::Instant>,
@@ -569,6 +619,8 @@ impl Runtime {
         output: mpsc::Sender<Value>,
     ) -> Result<Value> {
         let operation = async {
+            ensure!(self.supports_workload(workload, model, version), "Exact llama.cpp workload unavailable");
+            if workload == "embedding" { crate::cluster::embeddings::request(&input)?; }
             let prepare_started = std::time::Instant::now();
             self.prepare(model, version).await?;
             let load_ms = super::timing::elapsed(prepare_started);
@@ -583,7 +635,11 @@ impl Runtime {
                             .context("Verified served model ID missing")?
                     ),
                 );
-            let mut result = inference::stream(
+            let mut result = if workload == "embedding" {
+                let mut result = inference::embedding(&self.client, self.config.runtime_templates.llama_port, &input, &mut self.child, &self.evidence).await?;
+                result["model"] = json!(format!("cluster/{model}@{version}"));
+                result
+            } else { inference::stream(
                 &self.client,
                 self.config.runtime_templates.llama_port,
                 input,
@@ -591,7 +647,7 @@ impl Runtime {
                 &mut self.child,
                 &self.evidence,
             )
-            .await?;
+            .await? };
             if let Some(load_ms) = load_ms { result["_forest_timing"]["load_ms"] = json!(load_ms); }
             Ok(result)
         };

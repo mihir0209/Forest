@@ -41,6 +41,41 @@ legacy token/budget fields. `GET /v1/models` merges approved canonical versions
 with providers, preserving headers. Availability reflects session, credential,
 inventory, heartbeat, health, disk, slots and VRAM at read time, not a reservation.
 
+## Gemini and native embeddings
+
+Exact Gemini requests use
+`POST /v1beta/models/cluster/<model_id>@<version>:generateContent` or
+`:streamGenerateContent` (also under `/api`). The path is authoritative over
+any body model or stream flag; percent-encoded path identities are decoded
+before authorization. Existing Gemini request/response translators preserve
+system/content/tools, thought parts, finish reasons and usage. Streaming emits
+Gemini `candidates`, `modelVersion` and final `usageMetadata` over SSE, with
+durable event cursors. Tool arguments are assembled before emitting a complete
+`functionCall`. Successful finish is emitted only after durable completion;
+cancellation/error/reset cannot emit a successful STOP. Errors use Gemini's
+numeric HTTP code, status and message. `countTokens` is not a cluster execution
+action and is rejected explicitly. Legacy Gemini routes retain their existing
+provider behavior.
+
+The gateway accepts the existing Bearer/API-key headers and Gemini query-key
+authentication for cluster Gemini. Endpoint policy uses the decoded full action
+path (or `/v1beta/models/*`), alongside the existing exact model/provider,
+owner, quota, rate, origin and CSRF rules. Exact cluster errors never invoke an
+external provider. The body cannot override the path to bypass those checks.
+
+`POST /v1/embeddings`, `/embeddings` and `/api/v1/embeddings` route exact cluster
+embedding identities through the same guarded durable job path. They return
+OpenAI JSON lists and support matching-request owner-scoped job resume. Legacy
+embedding models retain the existing handler. See [native worker runtime](worker-runtime.md)
+for the dedicated llama.cpp mean-pooling profile, native width and strict
+input/result limits. The master validates embedding inputs even for native
+`/v1/jobs`, refuses unsupported runtimes and non-embedding inventory claims,
+rejects embedding token batches and validates exact identity/result shape
+inside the fenced completion transaction. A catalogue entry with an unsupported
+embedding runtime is omitted. No software embedding workload is deferred to a
+hardware gate; actual pinned model/GPU execution remains an external acceptance
+gate.
+
 ## Signed execution-memory contract
 
 `manifest_json.execution_vram_mb`, when supplied, is a JSON integer from

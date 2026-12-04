@@ -8,6 +8,38 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+pub async fn embedding(
+    client: &reqwest::Client,
+    port: u16,
+    input: &Value,
+    child: &mut Option<SupervisedChild>,
+    evidence: &Arc<Mutex<OffloadEvidence>>,
+) -> Result<Value> {
+    crate::cluster::embeddings::request(input)?;
+    let started = std::time::Instant::now();
+    let operation = async {
+        let response = client.post(format!("http://127.0.0.1:{port}/v1/embeddings")).json(input).send().await?;
+        ensure!(response.status().is_success(), "Runtime rejected embedding request");
+        ensure!(response.headers().get("content-type").and_then(|value| value.to_str().ok()).is_some_and(|value| value.split(';').next().is_some_and(|value| value.trim() == "application/json")), "Runtime did not return embedding JSON");
+        let value = super::bounded_json(response, crate::cluster::embeddings::RESULT_LIMIT).await?;
+        crate::cluster::embeddings::result(&value, input, input["model"].as_str().context("Verified model missing")?)
+    };
+    tokio::pin!(operation);
+    let mut timer = tokio::time::interval(Duration::from_millis(30));
+    let mut result = loop {
+        tokio::select! {
+            biased;
+            _ = timer.tick() => {
+                ensure!(matches!(child.as_mut().context("Runtime missing")?.child_mut().try_wait(), Ok(None)), "Runtime crashed during embedding");
+                ensure!(!evidence.lock().unwrap_or_else(|poison| poison.into_inner()).fault, "Runtime GPU/disk/log fault");
+            }
+            result = &mut operation => break result?,
+        }
+    };
+    result["_forest_timing"] = json!({"inference_ms": super::super::timing::elapsed(started)});
+    Ok(result)
+}
+
 pub async fn stream(
     client: &reqwest::Client,
     port: u16,

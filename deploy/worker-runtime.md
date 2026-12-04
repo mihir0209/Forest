@@ -46,6 +46,44 @@ The executable receives only the fixed arguments `-m <absolute model file>
 --host 127.0.0.1 --port <configured port> -ngl 99 -c <configured context>
 --parallel 1`. No downloaded command line or remote runtime bind is accepted.
 
+Each pinned model may set `"workload":"text"` or `"workload":"embedding"`.
+Omission retains the text profile for existing configurations. Signed installed
+llama.cpp manifests supply their own workload and must match the configured
+runtime version. Incompatible installed runtimes are omitted from inventory.
+Embedding manifests require one dedicated GGUF. Their fixed launch appends
+`--embedding --pooling mean`; text models retain the arguments above. Other
+pooling/runtime/workload combinations and user-supplied runtime flags are
+unsupported. Embedding REGISTER records include `workload:embedding`; the
+master rejects text-only or incompatible runtime claims for an embedding row.
+
+Embedding attempts POST JSON to the proved loopback `/v1/embeddings`, replacing
+any caller model with the exact ID obtained from `/v1/models`. They reuse the
+same pinned executable/files, loopback binding, GPU offload/VRAM readiness,
+process supervision, cancellation, session, lease and deadline fences as text.
+Before publishing healthy/loaded state, an embedding runtime must also complete
+a bounded ten-second `/v1/embeddings` readiness probe with valid identity,
+usage and a finite pooled vector within the result caps.
+They emit `JOB_ACCEPT` and a bounded `JOB_COMPLETE`, with contiguous attempt
+sequence numbers and no `TOKEN_BATCH`. Completion rebinds the validated runtime
+model ID to `cluster/<model_id>@<version>`; the master validates that identity
+again before committing the result. Load/inference milliseconds remain separate
+protocol timing metadata. Physical GPU correctness and throughput still require
+acceptance on the approved executable/model/GPU combination; loopback fixtures
+prove software behavior and deliberately simulated telemetry only.
+
+The embedding request accepts a nonempty string, homogeneous string batch,
+nonnegative integer token sequence, or batch of token sequences. Limits are
+32 inputs, 32,768 bytes per string, 8,192 tokens per sequence, and 65,536 bytes
+for the complete JSON input. Only float encoding is supported. Optional
+`dimensions` is a positive integer up to 4,096 and requires exactly that returned
+width; this does not project or truncate vectors. The pinned llama.cpp model's
+native pooled width must match. Input objects, mixed batches, empty inputs,
+unknown options and caller streaming are rejected. A result has one ordered
+`object:embedding` vector per input, at most 4,096 finite numbers per vector,
+8,192 numbers total and 196,608 JSON bytes. Usage must contain bounded matching
+prompt/total counts. Invalid count/index/dimension/identity/usage or oversized
+results fail the attempt and cannot become durable successful output.
+
 Readiness requires `/health`, the exact `/v1/models` identity, positive
 `offloaded X/Y layers to GPU` output, and an increase in measured GPU VRAM.
 The worker fails closed on absent evidence, CPU fallback, wrong models,

@@ -1130,6 +1130,17 @@ async fn transform_openai_json_to_gemini(resp: Response, model_name: &str) -> Re
             .into_response();
     }
 
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        ],
+        Json(openai_json_to_gemini(&openai_res, model_name)),
+    ).into_response()
+}
+
+pub(crate) fn openai_json_to_gemini(openai_res: &Value, model_name: &str) -> GeminiGenerateContentResponse {
     let choice = openai_res
         .get("choices")
         .and_then(|c| c.as_array())
@@ -1209,7 +1220,7 @@ async fn transform_openai_json_to_gemini(resp: Response, model_name: &str) -> Re
         }
     });
 
-    let gemini_resp = GeminiGenerateContentResponse {
+    GeminiGenerateContentResponse {
         candidates: vec![GeminiCandidate {
             content: GeminiContent {
                 role: Some("model".to_string()),
@@ -1226,17 +1237,7 @@ async fn transform_openai_json_to_gemini(resp: Response, model_name: &str) -> Re
                 .unwrap_or(model_name)
                 .to_string(),
         ),
-    };
-
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
-        ],
-        Json(gemini_resp),
-    )
-        .into_response()
+    }
 }
 
 async fn transform_openai_sse_to_gemini_sse(resp: Response, model_name: String) -> Response {

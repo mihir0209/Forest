@@ -556,11 +556,17 @@ impl Gateway {
             ("exact", "text", "llama.cpp"),
             ("other", "text", "llama.cpp"),
             ("deprecated", "text", "llama.cpp"),
+            ("embed", "embedding", "llama.cpp"),
         ] {
             connection.client().execute("INSERT INTO model_versions(id,model_id,version,workload,runtime,manifest_json,manifest_sha256,signature_b64,min_vram_mb,min_disk_bytes,runtime_version,deprecated) VALUES($1,$1,'1',$2,$3,'{\"execution_vram_mb\":64}','sha256','signature',100,10,'r1',$4)", &[&model,&workload,&runtime,&(model == "deprecated")]).await.unwrap();
         }
         let legacy_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let llama_router = axum::Router::new()
+            .route("/v1/embeddings", axum::routing::post(|axum::Json(body):axum::Json<Value>| async move {
+                let values = body["input"].as_array();
+                let count = values.filter(|values| values.first().is_some_and(|value| !value.is_number())).map(Vec::len).unwrap_or(1);
+                axum::Json(json!({"object":"list","model":body["model"],"data":(0..count).map(|index|json!({"object":"embedding","index":index,"embedding":[0.25,-0.5,0.75]})).collect::<Vec<_>>(),"usage":{"prompt_tokens":2,"total_tokens":2}}))
+            }))
             .route("/v1/chat/completions", axum::routing::post(|axum::Json(body):axum::Json<Value>| async move {
                 assert_eq!(body["stream"], true);
                 let tool = body["messages"].to_string().contains("tool");
@@ -570,6 +576,10 @@ impl Gateway {
                 output.push_str(&format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",json!({"id":"chatcmpl-loopback","object":"chat.completion.chunk","created":1,"model":body["model"],"choices":[{"index":0,"delta":{},"finish_reason":if tool {"tool_calls"} else {"stop"}}]}),json!({"id":"chatcmpl-loopback","object":"chat.completion.chunk","created":1,"model":body["model"],"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}})));
                 ([("content-type","text/event-stream")],output)
             }))
+            .route("/legacy/v1/embeddings", axum::routing::post({let count=legacy_calls.clone();move |axum::Json(body):axum::Json<Value>| {let count=count.clone();async move {
+                count.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+                axum::Json(json!({"object":"list","model":body["model"],"data":[{"object":"embedding","index":0,"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":2,"total_tokens":2}}))
+            }}}))
             .route("/legacy/v1/chat/completions", axum::routing::post({let count=legacy_calls.clone();move |axum::Json(body):axum::Json<Value>| {let count=count.clone();async move {
                 count.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
                 axum::Json(completed(body["model"].as_str().unwrap(),false))
@@ -625,7 +635,7 @@ impl Gateway {
         let mut workers = Vec::new();
         for (worker, models) in [
             ("PC01", vec!["exact"]),
-            ("PC02", vec!["other"]),
+            ("PC02", vec!["other", "embed"]),
         ] {
             let enrollment: Value = client
                 .post(format!("{url}/v1/admin/workers/enroll"))
@@ -646,7 +656,7 @@ impl Gateway {
                 serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
                     .unwrap();
             let session = auth["session_id"].as_str().unwrap().to_owned();
-            let identities:Vec<Value> = models.iter().map(|model|json!({"model_id":model,"version":"1","manifest_sha256":"sha256","runtime_version":"r1","verified":true,"is_loaded":false})).collect();
+            let identities:Vec<Value> = models.iter().map(|model|json!({"model_id":model,"version":"1","workload":if *model=="embed" {"embedding"} else {"text"},"manifest_sha256":"sha256","runtime_version":"r1","verified":true,"is_loaded":false})).collect();
             socket.send(tokio_tungstenite::tungstenite::Message::Text(json!({"v":1,"type":"REGISTER","session_id":session,"ts":chrono::Utc::now().to_rfc3339(),"models":identities,"vram_total_mb":32768,"vram_free_mb":32768,"disk_free_bytes":10000,"capacity":1,"runtime_healthy":true}).to_string().into())).await.unwrap();
             let reconcile: Value =
                 serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
@@ -673,6 +683,12 @@ impl Gateway {
                                     let frame=|kind:&str,seq:i64|{let mut frame=assignment.clone();frame["v"]=json!(1);frame["type"]=json!(kind);frame["session_id"]=json!(session);frame["ts"]=json!(chrono::Utc::now().to_rfc3339());frame["seq"]=json!(seq);frame};
                                     socket.send(tokio_tungstenite::tungstenite::Message::Text(frame("JOB_ACCEPT",1).to_string().into())).await.unwrap();
                                     let input=&assignment["request"]["input"];
+                                    if assignment["request"]["workload"] == "embedding" {
+                                        let response:Value=client.post(format!("{llama_url}/v1/embeddings")).json(input).send().await.unwrap().json().await.unwrap();
+                                        let mut complete=frame("JOB_COMPLETE",2);complete["result"]=response;
+                                        socket.send(tokio_tungstenite::tungstenite::Message::Text(complete.to_string().into())).await.unwrap();
+                                        continue;
+                                    }
                                     let response=client.post(format!("{llama_url}/v1/chat/completions")).json(input).send().await.unwrap();
                                     let bytes=response.bytes().await.unwrap();
                                     let mut decoder=ninerouter::worker::sse::SseDecoder::default();
@@ -746,6 +762,112 @@ impl Gateway {
         drop(self.db);
         std::fs::remove_dir_all(self.root).unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_exact_path_translates_nonstream_stream_tools_and_fails_without_fallback() {
+    let Some(gateway) = Gateway::new().await else { return; };
+    let body = json!({"model":"openai/ignored-body-model","contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":100}});
+    let response = gateway.client.post(format!("{}/v1beta/models/cluster/exact@1:generateContent?key=sk-gateway", gateway.url)).json(&body).send().await.unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    assert!(response.headers().contains_key("x-forest-job-id"));
+    let value:Value = response.json().await.unwrap();
+    assert_eq!(value["modelVersion"], "cluster/exact@1");
+    assert_eq!(value["candidates"][0]["content"]["parts"][0]["text"], "loopback hello");
+    assert_eq!(value["candidates"][0]["finishReason"], "STOP");
+    assert_eq!(value["usageMetadata"]["totalTokenCount"], 10);
+    let response = gateway.post("/api/v1beta/models/cluster%2Fexact%401:streamGenerateContent?alt=sse", json!({"contents":[{"parts":[{"text":"tool"}]}]})).await;
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    let id = response.headers()["x-forest-job-id"].to_str().unwrap().to_owned();
+    let text = response.text().await.unwrap();
+    assert!(text.contains("\"functionCall\":{\"args\":{\"city\":\"Paris\"},\"name\":\"weather\"}"), "{text}");
+    assert_eq!(text.matches("\"finishReason\":\"STOP\"").count(), 1, "{text}");
+    assert!(text.contains("\"totalTokenCount\":10"), "{text}");
+    assert!(!text.contains("[DONE]"));
+    let other = gateway.client.post(format!("{}/v1beta/models/cluster/exact@1:streamGenerateContent",gateway.url)).bearer_auth("sk-other-owner").header("x-forest-job-id",&id).json(&json!({"contents":[{"parts":[{"text":"tool"}]}]})).send().await.unwrap();
+    assert!(!other.status().is_success());
+    for path in ["/v1beta/models/cluster/exact@missing:generateContent", "/v1beta/models/cluster/deprecated@1:generateContent", "/v1beta/models/cluster/exact@1:countTokens", "/v1beta/models/cluster%2fexact@1:unknown"] {
+        let response = gateway.post(path, body.clone()).await;
+        assert!(!response.status().is_success(), "{path}");
+    }
+    let denied = gateway.client.post(format!("{}/v1beta/models/cluster/exact@1:generateContent", gateway.url)).json(&body).send().await.unwrap();
+    assert_eq!(denied.status(), 401);
+    let denied:Value=denied.json().await.unwrap();
+    assert_eq!(denied["error"]["code"],401);assert_eq!(denied["error"]["status"],"UNAUTHENTICATED");
+    let cross_origin=gateway.client.post(format!("{}/v1beta/models/cluster/exact@1:generateContent",gateway.url)).bearer_auth("sk-gateway").header("origin","https://attacker.invalid").json(&body).send().await.unwrap();
+    assert_eq!(cross_origin.status(),403);
+    let mut key = gateway.db.get_api_key_by_id("gateway").unwrap().unwrap();
+    key.allowed_endpoints = "/v1/chat/completions".into();
+    gateway.db.save_api_key(&key).unwrap();
+    assert_eq!(gateway.post("/v1beta/models/cluster/exact@1:generateContent", body.clone()).await.status(),403);
+    key.allowed_endpoints = "/v1beta/models/*".into();
+    gateway.db.save_api_key(&key).unwrap();
+    assert_eq!(gateway.post("/v1beta/models/cluster/exact@1:generateContent", body.clone()).await.status(),200);
+    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst),0);
+    key.allowed_endpoints.clear(); gateway.db.save_api_key(&key).unwrap();
+    let legacy = gateway.post("/v1beta/models/openai/legacy-fixture:generateContent", body).await;
+    assert_eq!(legacy.status(), 200, "{}", legacy.text().await.unwrap());
+    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst),1);
+    gateway.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_stream_cancel_emits_error_without_success_or_provider_fallback() {
+    let Some(gateway)=Gateway::new().await else {return;};
+    let response=gateway.post("/v1beta/models/cluster/exact@1:streamGenerateContent",json!({"contents":[{"parts":[{"text":"hold"}]}]})).await;
+    assert_eq!(response.status(),200);
+    let id=response.headers()["x-forest-job-id"].to_str().unwrap().to_owned();
+    let mut stream=response.bytes_stream();
+    let mut text=String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(3),async {
+        while !text.contains("loopback ") {text.push_str(std::str::from_utf8(&stream.next().await.unwrap().unwrap()).unwrap());}
+    }).await.unwrap();
+    let foreign=gateway.client.post(format!("{}/v1/jobs/{id}/cancel",gateway.url)).bearer_auth("sk-other-owner").send().await.unwrap();
+    assert_eq!(foreign.status(),404);
+    let cancelled=gateway.client.post(format!("{}/v1/jobs/{id}/cancel",gateway.url)).bearer_auth("sk-gateway").send().await.unwrap();
+    assert!(cancelled.status().is_success());
+    while let Some(chunk)=stream.next().await {text.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());}
+    assert!(text.contains("event: error") && text.contains("job_cancelled"),"{text}");
+    assert!(!text.contains("finishReason") && !text.contains("[DONE]"),"{text}");
+    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst),0);
+    gateway.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embedding_gateway_exact_workload_caps_owner_and_no_fallback() {
+    let Some(gateway) = Gateway::new().await else { return; };
+    let body = json!({"model":"cluster/embed@1","input":["tree","forest"],"encoding_format":"float","dimensions":3});
+    let denied=gateway.client.post(format!("{}/v1/embeddings",gateway.url)).json(&body).send().await.unwrap();
+    assert_eq!(denied.status(),401);
+    let response = gateway.post("/v1/embeddings", body.clone()).await;
+    assert_eq!(response.status(),200,"{}",response.text().await.unwrap());
+    let id = response.headers()["x-forest-job-id"].to_str().unwrap().to_owned();
+    let result:Value=response.json().await.unwrap();
+    assert_eq!(result["model"],"cluster/embed@1");
+    assert_eq!(result["data"].as_array().unwrap().len(),2);
+    assert_eq!(result["data"][1],json!({"object":"embedding","index":1,"embedding":[0.25,-0.5,0.75]}));
+    let wrong_owner=gateway.client.post(format!("{}/v1/embeddings",gateway.url)).bearer_auth("sk-other-owner").header("x-forest-job-id",&id).json(&body).send().await.unwrap();
+    assert!(!wrong_owner.status().is_success());
+    let resume=gateway.client.post(format!("{}/v1/embeddings",gateway.url)).bearer_auth("sk-gateway").header("x-forest-job-id",&id).json(&body).send().await.unwrap();
+    assert_eq!(resume.status(),200);
+    assert_eq!(resume.json::<Value>().await.unwrap(),result);
+    for (field,value) in [("dimensions",json!(4097)),("dimensions",json!(-1)),("encoding_format",json!("base64")),("stream",json!(true)),("input",json!(vec!["x";33])),("input",json!("x".repeat(32769))),("input",json!([1,-1])),("input",json!(["x",[1]]))] {
+        let mut invalid=body.clone();invalid[field]=value;
+        assert_eq!(gateway.post("/v1/embeddings",invalid).await.status(),400,"{field}");
+    }
+    for model in ["embed","cluster/embed@missing","cluster/exact@1"] {
+        assert!(!gateway.post("/api/v1/embeddings",json!({"model":model,"input":"hi"})).await.status().is_success(),"{model}");
+    }
+    let connection=gateway.db.pg_backend().unwrap().cluster_pool().acquire().await.unwrap();
+    connection.client().execute("UPDATE model_versions SET runtime='comfyui' WHERE model_id='embed'",&[]).await.unwrap();
+    assert!(!gateway.post("/embeddings",body).await.status().is_success());
+    drop(connection);
+    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst),0);
+    let legacy=gateway.post("/v1/embeddings",json!({"model":"openai/legacy-embedding","input":"forest"})).await;
+    assert_eq!(legacy.status(),200,"{}",legacy.text().await.unwrap());
+    assert_eq!(legacy.json::<Value>().await.unwrap()["data"][0]["embedding"],json!([0.1,0.2]));
+    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst),1);
+    gateway.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -195,6 +195,7 @@ pub(super) fn managed_llama(config: &WorkerConfig) -> Result<Vec<ApprovedModel>>
                 .join(&file.path),
             sha256: file.sha256.clone(),
             manifest_sha256: manifest.digest()?,
+            workload: manifest.workload.clone(),
         });
     }
     Ok(models)

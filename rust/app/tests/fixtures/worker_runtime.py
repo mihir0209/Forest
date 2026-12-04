@@ -10,7 +10,10 @@ import time
 mode = "FIXTURE_MODE"
 root = pathlib.Path.cwd().parent.parent
 args = sys.argv[1:]
-assert len(args) == 12, args
+embedding = len(args) == 15
+assert len(args) in [12, 15], args
+if embedding:
+    assert args[12:] == ["--embedding", "--pooling", "mean"]
 assert args[0] == "-m" and args[2:4] == ["--host", "127.0.0.1"]
 assert args[4] == "--port" and args[6:8] == ["-ngl", "99"]
 assert args[8] == "-c" and args[10:12] == ["--parallel", "1"]
@@ -46,9 +49,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def do_POST(self):
-        assert self.path == "/v1/chat/completions"
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert request["model"] == (pathlib.Path(args[1]).name if mode == "basename" else args[1])
+        if self.path == "/v1/embeddings":
+            assert embedding
+            root.joinpath("request.json").write_text(json.dumps(request))
+            if mode == "embedding-hang" and request["input"] != "Forest readiness probe":
+                root.joinpath("request.started").write_text("ready")
+                time.sleep(300)
+                return
+            values = request["input"]
+            count = len(values) if isinstance(values, list) and not isinstance(values[0], int) else 1
+            data = [{"object":"embedding", "index":index, "embedding":[0.25, -0.5, 0.75]} for index in range(count)]
+            result = {"object":"list", "model":request["model"], "data":data, "usage":{"prompt_tokens":count * 2, "total_tokens":count * 2}}
+            if mode == "embedding-wrong":
+                result["model"] = "wrong.gguf"
+            if mode == "embedding-count":
+                result["data"] = []
+            if mode == "embedding-index":
+                result["data"][0]["index"] = 3
+            if mode == "embedding-dimensions":
+                result["data"][0]["embedding"] = [0.1] * 4097
+            if mode == "embedding-width":
+                result["data"][0]["embedding"] = [0.1]
+            if mode == "embedding-nan":
+                result["data"][0]["embedding"] = [float("nan")]
+            if mode == "embedding-oversized":
+                result["extra"] = "x" * 196609
+            body = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        assert self.path == "/v1/chat/completions" and not embedding
         assert request["stream"] and request["stream_options"]["include_usage"]
         root.joinpath("request.json").write_text(json.dumps(request))
         self.send_response(200)

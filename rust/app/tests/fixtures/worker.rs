@@ -36,6 +36,7 @@ impl Fixture {
                 file: PathBuf::from("models/tree.gguf"),
                 sha256: hash(&model),
                 manifest_sha256: "a".repeat(64),
+                workload: "text".into(),
             }],
         });
         let bin = root.join("fixture-bin");

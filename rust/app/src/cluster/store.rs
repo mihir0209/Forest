@@ -197,7 +197,10 @@ impl Cluster {
             let version = string(model, "version")?;
             let hash = string(model, "manifest_sha256")?;
             let runtime = string(model, "runtime_version")?;
-            ensure!(transaction.query_opt("SELECT id FROM model_versions WHERE model_id=$1 AND version=$2 AND manifest_sha256=$3 AND runtime_version=$4 AND NOT deprecated", &[&model_id,&version,&hash,&runtime]).await?.is_some(), "unknown or unverified model version");
+            let approved = transaction.query_opt("SELECT workload,runtime FROM model_versions WHERE model_id=$1 AND version=$2 AND manifest_sha256=$3 AND runtime_version=$4 AND NOT deprecated", &[&model_id,&version,&hash,&runtime]).await?.context("unknown or unverified model version")?;
+            if approved.get::<_, &str>(0) == "embedding" {
+                ensure!(approved.get::<_, &str>(1) == "llama.cpp" && model["workload"] == "embedding", "Unsupported embedding inventory profile");
+            }
             let loaded = false;
             let state = if model.get("active").map(|active|active.as_bool().context("Invalid active inventory flag")).transpose()?.unwrap_or(true) {"active"} else {"installed"};
             transaction.execute("INSERT INTO worker_models(worker_id,model_id,version,state,is_loaded,verified_at) VALUES($1,$2,$3,$4,$5,now()) ON CONFLICT(worker_id,model_id,version) DO UPDATE SET state=$4,is_loaded=$5,verified_at=now()", &[&worker,&model_id,&version,&state,&loaded]).await?;
@@ -359,6 +362,7 @@ impl Cluster {
             "invalid workload"
         );
         ensure!(request.get("input").is_some(), "missing input");
+        if workload == "embedding" { super::embeddings::request(&request["input"])?; }
         let seconds = request
             .get("deadline_seconds")
             .map(|value| {
@@ -408,7 +412,8 @@ impl Cluster {
                 );
             }
         }
-        let approved = transaction.query_opt("SELECT manifest_json::text,min_vram_mb FROM model_versions WHERE model_id=$1 AND version=$2 AND workload=$3 AND NOT deprecated", &[&model,&version,&workload]).await?.ok_or_else(|| anyhow::anyhow!("model/version/workload unavailable"))?;
+        let approved = transaction.query_opt("SELECT manifest_json::text,min_vram_mb,runtime FROM model_versions WHERE model_id=$1 AND version=$2 AND workload=$3 AND NOT deprecated", &[&model,&version,&workload]).await?.ok_or_else(|| anyhow::anyhow!("model/version/workload unavailable"))?;
+        if workload == "embedding" { ensure!(approved.get::<_, &str>(2) == "llama.cpp", "Unsupported embedding runtime"); }
         let manifest: Value = serde_json::from_str(approved.get(0))?;
         super::scheduler::execution_vram(&manifest, approved.get(1))?;
         super::quotas::admit(&transaction, actor, &policy, request).await?;
@@ -518,7 +523,7 @@ impl Cluster {
         guard(&transaction, &self.owner).await?;
         let job_row = transaction
             .query_opt(
-                "SELECT status,cancel_requested,deadline_at>now(),model_id,model_version,workload FROM jobs WHERE id=$1 FOR UPDATE",
+                "SELECT status,cancel_requested,deadline_at>now(),model_id,model_version,workload,request_json::text FROM jobs WHERE id=$1 FOR UPDATE",
                 &[&job],
             )
             .await?
@@ -554,8 +559,8 @@ impl Cluster {
             }
             "TOKEN_BATCH" => {
                 ensure!(
-                    !matches!(job_row.get::<_, &str>(5), "image" | "video"),
-                    "media bytes cannot use token batches"
+                    job_row.get::<_, &str>(5) == "text",
+                    "only text jobs can use token batches"
                 );
                 ensure!(
                     row.get::<_, &str>(0) == "RUNNING" && frame.data["tokens"].is_array(),
@@ -610,6 +615,11 @@ impl Cluster {
         }
         if frame.kind == "JOB_COMPLETE" {
             let mut result = frame.data.get("result").cloned().unwrap_or(Value::Null);
+            if job_row.get::<_, &str>(5) == "embedding" {
+                let request: Value = serde_json::from_str(job_row.get(6))?;
+                let model = format!("cluster/{}@{}", job_row.get::<_, &str>(3), job_row.get::<_, &str>(4));
+                result = super::embeddings::result(&result, &request["input"], &model)?;
+            }
             super::media::settle_job_media(
                 &transaction,
                 job,

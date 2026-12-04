@@ -14,6 +14,35 @@ use serde_json::{Value, json};
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
 pub async fn bridge(
+    state: State<AppState>,
+    cluster: Extension<Arc<Cluster>>,
+    request: axum::http::Request<Body>,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().strip_prefix("/api").unwrap_or(request.uri().path());
+    let cluster_gemini = path.strip_prefix("/v1beta/models/").is_some_and(|path| percent_encoding::percent_decode_str(path).decode_utf8().is_ok_and(|path| path.starts_with("cluster/")));
+    let response = bridge_inner(state, cluster, request, next).await;
+    if !cluster_gemini || response.status().is_success() { return response; }
+    let (mut parts, body) = response.into_parts();
+    let bytes = to_bytes(body, 65_536).await.unwrap_or_default();
+    let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let message = value.pointer("/error/message").and_then(Value::as_str).unwrap_or("Cluster Gemini request failed");
+    let status = match parts.status {
+        StatusCode::UNAUTHORIZED => "UNAUTHENTICATED",
+        StatusCode::FORBIDDEN => "PERMISSION_DENIED",
+        StatusCode::NOT_FOUND => "NOT_FOUND",
+        StatusCode::TOO_MANY_REQUESTS => "RESOURCE_EXHAUSTED",
+        StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE => "INVALID_ARGUMENT",
+        StatusCode::CONFLICT => "FAILED_PRECONDITION",
+        _ => "UNAVAILABLE",
+    };
+    let body = json!({"error":{"code":parts.status.as_u16(),"status":status,"message":message}});
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    Response::from_parts(parts, Body::from(body.to_string()))
+}
+
+async fn bridge_inner(
     State(state): State<AppState>,
     Extension(cluster): Extension<Arc<Cluster>>,
     request: axum::http::Request<Body>,
@@ -78,13 +107,13 @@ pub async fn bridge(
     let Some(endpoint) = endpoint(&path).filter(|_| request.method() == Method::POST) else {
         return next.run(request).await;
     };
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let limit = crate::routes::resolve_max_body_limit(&state.config).unwrap_or(usize::MAX);
     let bytes = match to_bytes(body, limit).await {
         Ok(bytes) => bytes,
         Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response(),
     };
-    let raw: Value = match serde_json::from_slice(&bytes) {
+    let mut raw: Value = match serde_json::from_slice(&bytes) {
         Ok(raw) => raw,
         Err(_) => {
             return next
@@ -92,7 +121,18 @@ pub async fn bridge(
                 .await;
         }
     };
-    let model = raw["model"].as_str().unwrap_or_default();
+    let gemini = if endpoint == "/v1beta/models" {
+        let path = path.strip_prefix("/api").unwrap_or(&path).strip_prefix("/v1beta/models/").unwrap_or_default();
+        let decoded = percent_encoding::percent_decode_str(path).decode_utf8();
+        let cluster_path = decoded.as_ref().is_ok_and(|path| path.starts_with("cluster/"));
+        match decoded.ok().and_then(|path| crate::v1beta::parse_gemini_model_action(&path).ok()) {
+            Some(parsed) => Some(parsed),
+            None if cluster_path => return api::failure(StatusCode::BAD_REQUEST, "invalid cluster Gemini action"),
+            None => return next.run(axum::http::Request::from_parts(parts, Body::from(bytes))).await,
+        }
+    } else { None };
+    let model = gemini.as_ref().map(|(model, _)| model.as_str()).unwrap_or_else(|| raw["model"].as_str().unwrap_or_default()).to_owned();
+    let model = model.as_str();
     let owned = if model.starts_with("cluster/") {
         true
     } else if cluster.pool.is_some() {
@@ -113,6 +153,17 @@ pub async fn bridge(
             .run(axum::http::Request::from_parts(parts, Body::from(bytes)))
             .await;
     }
+    if let Some((_, action)) = &gemini {
+        if *action == crate::v1beta::GeminiAction::CountTokens {
+            return api::failure(StatusCode::BAD_REQUEST, "cluster Gemini supports generateContent and streamGenerateContent");
+        }
+        if !raw.is_object() { return api::failure(StatusCode::BAD_REQUEST, "Gemini request must be an object"); }
+        raw["model"] = json!(model);
+        raw["stream"] = json!(*action == crate::v1beta::GeminiAction::StreamGenerateContent);
+        if let Some(key) = crate::v1beta::extract_gemini_api_key(&parts.headers, &parts.uri) {
+            if let Ok(value) = format!("Bearer {key}").parse() { parts.headers.insert(header::AUTHORIZATION, value); }
+        }
+    }
     let (actor, key) = match identity(&state, &parts.headers) {
         Ok(identity) => identity,
         Err(response) => return response,
@@ -127,7 +178,8 @@ pub async fn bridge(
         return response;
     }
     if let Some(key) = &key {
-        if let Err(response) = policy(&state, key, model, endpoint) {
+        let gemini_endpoint = gemini.as_ref().map(|(_, action)| format!("/v1beta/models/{model}{}", action.as_suffix()));
+        if let Err(response) = policy(&state, key, model, gemini_endpoint.as_deref().unwrap_or(endpoint)) {
             return response;
         }
     }
@@ -256,7 +308,7 @@ pub async fn bridge(
     } else {
         match wait(&cluster, &actor, &id).await {
             Ok(mut result) => {
-                if workload == "text" {
+                if matches!(workload, "text" | "embedding") {
                     if !result.is_object() {
                         return api::failure(StatusCode::BAD_GATEWAY, "invalid worker completion");
                     }
@@ -305,9 +357,10 @@ impl Cluster {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("cluster requires PostgreSQL"))?;
         let connection = pool.acquire().await?;
-        let rows = connection.client().query("SELECT model_id,version,workload,manifest_json::text,min_vram_mb,min_disk_bytes FROM model_versions WHERE NOT deprecated ORDER BY model_id,version", &[]).await?;
+        let rows = connection.client().query("SELECT model_id,version,workload,manifest_json::text,min_vram_mb,min_disk_bytes,runtime FROM model_versions WHERE NOT deprecated ORDER BY model_id,version", &[]).await?;
         let mut models = Vec::new();
         for row in rows {
+            if row.get::<_, &str>(2) == "embedding" && row.get::<_, &str>(6) != "llama.cpp" { continue; }
             let manifest: Value = serde_json::from_str(row.get(3))?;
             let cold_vram = row.get::<_, i64>(4).max(1);
             let Ok(execution_vram) = execution_vram(&manifest, cold_vram) else {

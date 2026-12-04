@@ -4,6 +4,7 @@ mod media_storage;
 pub mod gateway;
 mod gateway_request;
 mod gateway_stream;
+pub(crate) mod embeddings;
 pub mod protocol;
 pub mod scheduler;
 pub mod schema;

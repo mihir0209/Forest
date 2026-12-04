@@ -155,6 +155,148 @@ fn unprovisioned_worker_can_bootstrap_but_cannot_claim_models() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn live_native_embedding_assignment_completes_with_contiguous_seq_and_no_tokens() {
+    use futures_util::{SinkExt,StreamExt};
+    use ninerouter::worker::{connection,secrets};
+    use tokio_tungstenite::{WebSocketStream,tungstenite::Message};
+    use tokio_util::sync::CancellationToken;
+    async fn receive(socket:&mut WebSocketStream<tokio::net::TcpStream>)->Frame {
+        Frame::decode(tokio::time::timeout(std::time::Duration::from_secs(7),socket.next()).await.unwrap().unwrap().unwrap().to_text().unwrap()).unwrap()
+    }
+    let _environment=ENVIRONMENT.lock().await;
+    let mut fixture=fixture::Fixture::new("embedding").await;
+    fixture.config.llama.as_mut().unwrap().models[0].workload="embedding".into();
+    let mut old_config=serde_json::to_value(&fixture.config).unwrap();
+    old_config["llama"]["models"][0].as_object_mut().unwrap().remove("workload");
+    let old_config:WorkerConfig=serde_json::from_value(old_config).unwrap();
+    assert_eq!(old_config.llama.unwrap().models[0].workload,"text");
+    secrets::store_token(&fixture.root.join("config/worker.token"),b"fixture-credential").unwrap();
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url=format!("ws://{}/ws/v1/workers",listener.local_addr().unwrap());
+    let shutdown=CancellationToken::new();let stop=shutdown.clone();
+    let server=tokio::spawn(async move {
+        let(socket,_)=listener.accept().await.unwrap();let mut socket=tokio_tungstenite::accept_async(socket).await.unwrap();
+        assert_eq!(receive(&mut socket).await.kind,"AUTH");
+        socket.send(Message::Text(protocol::envelope("AUTH_OK","embedding-session",json!({"worker_id":"PC01","heartbeat_seconds":5,"stale_seconds":20})).to_string().into())).await.unwrap();
+        let registered=receive(&mut socket).await;
+        assert_eq!(registered.kind,"REGISTER");assert_eq!(registered.data["models"][0]["workload"],"embedding");
+        assert_eq!(registered.data["runtime_healthy"],false);
+        socket.send(Message::Text(protocol::envelope("RECONCILE","embedding-session",json!({"attempts":[],"unknown_attempt_action":"cancel"})).to_string().into())).await.unwrap();
+        loop {let heartbeat=receive(&mut socket).await;assert_eq!(heartbeat.kind,"HEARTBEAT");if heartbeat.data["runtime_healthy"]==true {break;}}
+        let assignment=|attempt:&str,workload:&str|protocol::envelope("JOB_ASSIGN","embedding-session",json!({"worker_id":"PC01","job_id":attempt,"attempt_id":attempt,"lease_id":attempt,"model_id":"tree","model_version":"v1","request":{"workload":workload,"input":{"model":"spoofed","input":["tree","forest"],"dimensions":3}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339(),"lease_seconds":20}));
+        socket.send(Message::Text(assignment("wrong-workload","text").to_string().into())).await.unwrap();
+        let rejected=receive(&mut socket).await;assert_eq!(rejected.kind,"JOB_REJECT");assert_eq!(rejected.data["seq"],1);
+        socket.send(Message::Text(assignment("embedding-attempt","embedding").to_string().into())).await.unwrap();
+        let accept=receive(&mut socket).await;assert_eq!(accept.kind,"JOB_ACCEPT");assert_eq!(accept.data["seq"],1);
+        let completion=receive(&mut socket).await;
+        assert_eq!(completion.kind,"JOB_COMPLETE");assert_eq!(completion.data["seq"],2);assert_eq!(completion.session_id,"embedding-session");
+        assert_eq!(completion.data["job_id"],"embedding-attempt");assert_eq!(completion.data["lease_id"],"embedding-attempt");
+        assert_eq!(completion.data["result"]["model"],"cluster/tree@v1");
+        assert_eq!(completion.data["result"]["data"].as_array().unwrap().len(),2);
+        assert!(completion.data["result"].get("_forest_timing").is_none());
+        assert!(completion.data["timing"]["inference_ms"].as_u64().is_some());
+        stop.cancel();
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(20),connection::run_loopback_test(fixture.config.clone(),&url,shutdown)).await.unwrap().unwrap();
+    server.await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn embedding_runtime_uses_fixed_profile_exact_loopback_identity_and_bounded_vectors() {
+    use ninerouter::worker::runtime::Runtime;
+    use std::sync::{Arc, atomic::AtomicBool};
+    use tokio::sync::{mpsc, watch};
+    use tokio_util::sync::CancellationToken;
+    let _environment = ENVIRONMENT.lock().await;
+    for mode in ["embedding", "embedding-wrong", "embedding-count", "embedding-index", "embedding-dimensions", "embedding-width", "embedding-nan", "embedding-oversized", "cpu", "wrong"] {
+        let mut fixture = fixture::Fixture::new(mode).await;
+        fixture.config.llama.as_mut().unwrap().models[0].workload="embedding".into();
+        let mut runtime=Runtime::new(fixture.config.clone(),Arc::new(AtomicBool::new(false))).await.unwrap();
+        assert!(runtime.supports_workload("embedding","tree","v1"));
+        assert!(!runtime.supports_workload("text","tree","v1"));
+        assert!(!runtime.supports_workload("embedding","tree","wrong"));
+        assert_eq!(runtime.inventory()[0]["workload"],"embedding");
+        let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(5);
+        let (_lease,rx)=watch::channel(deadline);
+        let (output,mut batches)=mpsc::channel(4);
+        let result=runtime.execute_embedding("tree","v1",json!({"model":"untrusted","input":["tree","forest"],"dimensions":3,"encoding_format":"float"}),CancellationToken::new(),rx,deadline,output).await;
+        if mode=="embedding" {
+            let result=result.unwrap();
+            assert_eq!(result["model"],"cluster/tree@v1");
+            assert_eq!(result["data"][1],json!({"object":"embedding","index":1,"embedding":[0.25,-0.5,0.75]}));
+            assert_eq!(result["usage"]["total_tokens"],4);
+            assert!(result["_forest_timing"]["inference_ms"].as_u64().is_some());
+            assert!(result["_forest_timing"]["load_ms"].as_u64().is_some());
+            assert!(runtime.healthy());
+            let args:serde_json::Value=serde_json::from_str(&fixture::wait_file(&fixture.root.join("runtime.args")).await).unwrap();
+            assert_eq!(&args.as_array().unwrap()[12..],&[json!("--embedding"),json!("--pooling"),json!("mean")]);
+            let request:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(fixture.root.join("request.json")).unwrap()).unwrap();
+            assert_eq!(request["model"],fixture.root.join("models/tree.gguf").to_string_lossy().as_ref());
+            assert!(request.get("stream").is_none());
+            for input in [json!("tree"),json!([1,2]),json!([[1,2],[3]])] {
+                let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(5);
+                let (_lease,rx)=watch::channel(deadline);let(output,_)=mpsc::channel(1);
+                let result=runtime.execute_embedding("tree","v1",json!({"input":input}),CancellationToken::new(),rx,deadline,output).await.unwrap();
+                assert_eq!(result["model"],"cluster/tree@v1");
+            }
+        } else { assert!(result.is_err(),"{mode}: {result:?}"); assert!(!runtime.healthy()); }
+        assert!(batches.try_recv().is_err(),"Embedding must never emit TOKEN_BATCH");
+        runtime.stop().await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn embedding_input_and_workload_rejection_precedes_runtime_start() {
+    use ninerouter::worker::runtime::Runtime;
+    use std::sync::{Arc, atomic::AtomicBool};
+    use tokio::sync::{mpsc, watch};
+    use tokio_util::sync::CancellationToken;
+    let _environment=ENVIRONMENT.lock().await;
+    let mut fixture=fixture::Fixture::new("embedding").await;
+    fixture.config.llama.as_mut().unwrap().models[0].workload="embedding".into();
+    let mut runtime=Runtime::new(fixture.config.clone(),Arc::new(AtomicBool::new(false))).await.unwrap();
+    for input in [json!({"input":[]}),json!({"input":"x","dimensions":0}),json!({"input":"x","dimensions":4097}),json!({"input":"x","encoding_format":"base64"}),json!({"input":vec!["x";33]}),json!({"input":vec![vec![1];33]}),json!({"input":"x".repeat(32769)})] {
+        let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(5);
+        let (_lease,rx)=watch::channel(deadline);let(output,_)=mpsc::channel(1);
+        assert!(runtime.execute_embedding("tree","v1",input,CancellationToken::new(),rx,deadline,output).await.is_err());
+    }
+    let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(5);
+    let (_lease,rx)=watch::channel(deadline);let(output,_)=mpsc::channel(1);
+    assert!(runtime.execute("tree","v1",json!({"messages":[]}),CancellationToken::new(),rx,deadline,output).await.is_err());
+    assert!(!fixture.root.join("runtime.pid").exists());
+    fixture.config.llama.as_mut().unwrap().models[0].workload="image".into();
+    assert!(fixture.config.validate().is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn embedding_cancellation_and_expiry_abort_loopback_and_process_tree() {
+    use ninerouter::worker::runtime::Runtime;
+    use std::sync::{Arc, atomic::AtomicBool};
+    use tokio::sync::{mpsc,watch};
+    use tokio_util::sync::CancellationToken;
+    let _environment=ENVIRONMENT.lock().await;
+    for cancelled in [true,false] {
+        let mut fixture=fixture::Fixture::new("embedding-hang").await;
+        fixture.config.llama.as_mut().unwrap().models[0].workload="embedding".into();
+        let mut runtime=Runtime::new(fixture.config.clone(),Arc::new(AtomicBool::new(false))).await.unwrap();
+        runtime.prepare("tree","v1").await.unwrap();
+        let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(5);
+        let (lease,rx)=watch::channel(deadline);let(output,_)=mpsc::channel(1);
+        let cancel=CancellationToken::new();let control=cancel.clone();let root=fixture.root.clone();
+        let task=tokio::spawn(async move {let result=runtime.execute_embedding("tree","v1",json!({"input":"tree"}),cancel,rx,deadline,output).await;(runtime,result)});
+        fixture::wait_file(&root.join("request.started")).await;
+        if cancelled {control.cancel();} else {lease.send_replace(tokio::time::Instant::now());}
+        let (mut runtime,result)=tokio::time::timeout(std::time::Duration::from_secs(3),task).await.unwrap().unwrap();
+        assert!(result.is_err());assert!(!runtime.healthy());
+        for file in ["runtime.pid","descendant.pid"] {fixture::assert_process_stopped(fixture::wait_file(&root.join(file)).await.parse().unwrap()).await;}
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn pinned_runtime_streams_split_sse_and_preserves_completion_contract() {
     use ninerouter::worker::runtime::Runtime;
     use std::sync::{Arc, atomic::AtomicBool};
