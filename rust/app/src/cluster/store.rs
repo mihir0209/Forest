@@ -165,6 +165,9 @@ impl Cluster {
     }
 
     pub async fn register(&self, worker: &str, session: &str, data: &Value) -> Result<Value> {
+        let telemetry = super::dashboard::telemetry(data)?;
+        let hostname = super::dashboard::identity(data, "hostname")?;
+        let os_info = super::dashboard::identity(data, "os_info")?;
         let models = data["models"]
             .as_array()
             .filter(|models| models.len() <= 128)
@@ -206,6 +209,7 @@ impl Cluster {
             )
             .await?;
         transaction.execute("UPDATE workers SET vram_total_mb=$2,vram_free_mb=$3,disk_free_bytes=$4,capacity=$5,runtime_healthy=$6,status='online',last_heartbeat_at=now() WHERE id=$1", &[&worker,&total,&free,&disk,&capacity,&healthy]).await?;
+        persist_telemetry(&transaction, worker, hostname, os_info, telemetry.as_ref()).await?;
         let attempts = transaction.query("SELECT json_build_object('job_id',a.job_id,'attempt_id',a.attempt_id,'lease_id',l.lease_id,'action',CASE WHEN j.cancel_requested THEN 'cancel' ELSE 'continue' END,'seq',a.seq_high_water)::text FROM job_attempts a JOIN resource_leases l USING(attempt_id) JOIN jobs j ON j.id=a.job_id WHERE a.worker_id=$1 AND a.session_id=$2 AND a.status IN ('RESERVED','RUNNING') AND l.released_at IS NULL AND l.expires_at>now()", &[&worker,&session]).await?;
         let attempts = attempts.iter().map(row_json).collect::<Result<Vec<_>>>()?;
         transaction.commit().await?;
@@ -217,6 +221,9 @@ impl Cluster {
     }
 
     pub async fn heartbeat(&self, worker: &str, session: &str, data: &Value) -> Result<Value> {
+        let telemetry = super::dashboard::telemetry(data)?;
+        let hostname = super::dashboard::identity(data, "hostname")?;
+        let os_info = super::dashboard::identity(data, "os_info")?;
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
@@ -259,6 +266,7 @@ impl Cluster {
             ensure!(transaction.execute("UPDATE worker_models m SET is_loaded=true FROM model_versions v WHERE m.worker_id=$1 AND m.model_id=$2 AND m.version=$3 AND m.state='active' AND m.verified_at IS NOT NULL AND v.model_id=m.model_id AND v.version=m.version AND v.manifest_sha256=$4 AND v.runtime_version=$5 AND NOT v.deprecated", &[&worker,&model_id,&version,&hash,&runtime]).await? == 1, "unknown or unverified loaded inventory");
         }
         transaction.execute("UPDATE workers SET last_heartbeat_at=now(),vram_free_mb=LEAST(vram_total_mb,COALESCE($2,vram_free_mb)),disk_free_bytes=COALESCE($3,disk_free_bytes),runtime_healthy=COALESCE($4,runtime_healthy),updated_at=now() WHERE id=$1", &[&worker,&free,&disk,&healthy]).await?;
+        persist_telemetry(&transaction, worker, hostname, os_info, telemetry.as_ref()).await?;
         let leases = transaction.query("UPDATE resource_leases l SET expires_at=LEAST(j.deadline_at,now()+interval '20 seconds') FROM job_attempts a,jobs j WHERE a.attempt_id=l.attempt_id AND j.id=a.job_id AND a.session_id=$1 AND a.status IN ('RESERVED','RUNNING') AND j.status IN ('RESERVED','RUNNING') AND NOT j.cancel_requested AND l.released_at IS NULL AND l.expires_at>now() RETURNING json_build_object('lease_id',l.lease_id,'attempt_id',l.attempt_id,'expires_at',l.expires_at)::text", &[&session]).await?;
         let leases = leases.iter().map(row_json).collect::<Result<Vec<_>>>()?;
         transaction.commit().await?;
@@ -279,6 +287,13 @@ impl Cluster {
         transaction.commit().await?;
         Ok(())
     }
+}
+
+async fn persist_telemetry(transaction: &Transaction<'_>, worker: &str, hostname: Option<&str>, os_info: Option<&str>, telemetry: Option<&Value>) -> Result<()> {
+    let gpu = telemetry.and_then(|telemetry| telemetry["gpus"].as_array()).and_then(|gpus| gpus.first()).and_then(|gpu| gpu["name"].as_str());
+    let snapshot = telemetry.map(Value::to_string);
+    transaction.execute("UPDATE workers SET hostname=COALESCE($2,hostname),os_info=COALESCE($3,os_info),gpu_model=CASE WHEN $4::text IS NOT NULL THEN $5 ELSE gpu_model END,capabilities_json=CASE WHEN $4::text IS NULL THEN capabilities_json ELSE capabilities_json||jsonb_build_object('telemetry',$4::text::jsonb,'telemetry_observed_at',now()) END,updated_at=now() WHERE id=$1", &[&worker,&hostname,&os_info,&snapshot,&gpu]).await?;
+    Ok(())
 }
 
 async fn revoke_in(transaction: &Transaction<'_>, worker: &str) -> Result<()> {
@@ -433,7 +448,10 @@ impl Cluster {
             )
             .await?
             .ok_or_else(|| anyhow::anyhow!("job not found"))?;
-        row_json(&row)
+        let mut job = row_json(&row)?;
+        drop(connection);
+        job["attempts"] = json!(self.job_attempts(id).await?);
+        Ok(job)
     }
 
     pub async fn jobs(&self, actor: &str) -> Result<Vec<Value>> {
@@ -443,7 +461,7 @@ impl Cluster {
 
     pub async fn workers(&self, id: Option<&str>) -> Result<Vec<Value>> {
         let connection = self.pool()?.acquire().await?;
-        connection.client().query("SELECT row_to_json(w)::text FROM workers w WHERE ($1::text IS NULL OR id=$1) ORDER BY id", &[&id]).await?.iter().map(row_json).collect()
+        connection.client().query("SELECT (to_jsonb(w)||jsonb_build_object('inventory',COALESCE((SELECT jsonb_agg(to_jsonb(m)-'last_error' ORDER BY m.model_id,m.version) FROM worker_models m WHERE m.worker_id=w.id AND m.verified_at IS NOT NULL),'[]'::jsonb),'active_jobs',COALESCE((SELECT jsonb_agg(jsonb_build_object('job_id',a.job_id,'attempt_id',a.attempt_id,'status',a.status,'model_id',j.model_id,'model_version',j.model_version,'expires_at',l.expires_at,'slots_reserved',l.slots_reserved,'vram_mb_reserved',l.vram_mb_reserved) ORDER BY a.job_id) FROM job_attempts a JOIN jobs j ON j.id=a.job_id JOIN resource_leases l USING(attempt_id) WHERE a.worker_id=w.id AND a.session_id=w.active_session_id AND a.status IN ('RESERVED','RUNNING') AND l.released_at IS NULL AND l.expires_at>now()),'[]'::jsonb)))::text FROM workers w WHERE ($1::text IS NULL OR w.id=$1) ORDER BY w.id", &[&id]).await?.iter().map(row_json).collect()
     }
 
     pub async fn events(&self, job: &str, after: i64) -> Result<Vec<Value>> {
@@ -487,6 +505,7 @@ impl Cluster {
     }
 
     pub async fn apply_frame(&self, worker: &str, frame: &Frame) -> Result<bool> {
+        super::dashboard::timing(&frame.data)?;
         let job = frame.field("job_id")?;
         let attempt = frame.field("attempt_id")?;
         let lease = frame.field("lease_id")?;
@@ -586,6 +605,14 @@ impl Cluster {
             )
             .await?;
         let mut payload = frame.data.clone();
+        if frame.kind == "TOKEN_BATCH" {
+            payload["_observed_text"] = json!(frame.data["tokens"].as_array().is_some_and(|tokens| tokens.iter().any(|token| {
+                token.as_str().is_some_and(|text| !text.is_empty()) || token["choices"].as_array().is_some_and(|choices| choices.iter().any(|choice| {
+                    ["content", "reasoning_content"].iter().any(|key| choice["delta"][key].as_str().is_some_and(|text| !text.is_empty()))
+                        || choice["delta"]["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty())
+                }))
+            })));
+        }
         if frame.kind == "JOB_COMPLETE" {
             let mut result = frame.data.get("result").cloned().unwrap_or(Value::Null);
             super::media::settle_job_media(

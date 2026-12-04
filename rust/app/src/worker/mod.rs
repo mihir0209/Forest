@@ -7,6 +7,7 @@ pub mod connection;
 pub mod runtime;
 pub mod sse;
 pub mod telemetry;
+mod timing;
 pub mod operations;
 mod downloads;
 mod lifecycle_fs;

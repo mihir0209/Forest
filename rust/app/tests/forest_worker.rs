@@ -180,6 +180,11 @@ async fn pinned_runtime_streams_split_sse_and_preserves_completion_contract() {
     );
     assert_eq!(result["choices"][0]["finish_reason"], "tool_calls");
     assert_eq!(result["usage"]["total_tokens"], 4);
+    let timing = &result["_forest_timing"];
+    assert_eq!(timing["completion_tokens"], 2);
+    assert!(timing["load_ms"].as_u64().is_some());
+    assert!(timing["inference_ms"].as_u64().unwrap() >= timing["first_token_ms"].as_u64().unwrap());
+    assert!(timing["generation_ms"].as_u64().unwrap() <= timing["inference_ms"].as_u64().unwrap());
     let mut count = 0;
     while let Ok(batch) = batches.try_recv() {
         count += batch["tokens"].as_array().unwrap().len();
@@ -404,6 +409,68 @@ async fn control_reconnect_persists_exchange_registers_honestly_and_deduplicates
         .is_err()
     );
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_worker_reports_monotonic_timing_separately_from_completion_result() {
+    use futures_util::{SinkExt, StreamExt};
+    use ninerouter::worker::{connection, secrets};
+    use std::time::Duration;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_util::sync::CancellationToken;
+    let _environment = ENVIRONMENT.lock().await;
+    let fixture = fixture::Fixture::new("stream").await;
+    secrets::store_token(&fixture.root.join("config/worker.token"), b"timing-fixture-credential").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws/v1/workers", listener.local_addr().unwrap());
+    let shutdown = CancellationToken::new();
+    let stop = shutdown.clone();
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let auth = Frame::decode(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(auth.kind, "AUTH");
+        ws.send(Message::Text(protocol::envelope("AUTH_OK", "timing-session", json!({"worker_id":"PC01","reconnect_token":null,"heartbeat_seconds":5,"stale_seconds":20})).to_string().into())).await.unwrap();
+        let register = Frame::decode(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(register.kind, "REGISTER");
+        assert!(register.data["hostname"].as_str().is_some());
+        assert_eq!(register.data["os_info"], std::env::consts::OS);
+        assert!(register.data["telemetry"].is_object());
+        ws.send(Message::Text(protocol::envelope("RECONCILE", "timing-session", json!({"attempts":[],"unknown_attempt_action":"cancel"})).to_string().into())).await.unwrap();
+        let heartbeat = Frame::decode(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(heartbeat.kind, "HEARTBEAT");
+        assert_eq!(heartbeat.data["runtime_healthy"], true);
+        assert_eq!(heartbeat.data["os_info"], std::env::consts::OS);
+        ws.send(Message::Text(protocol::envelope("JOB_ASSIGN", "timing-session", json!({"worker_id":"PC01","job_id":"timing-job","attempt_id":"timing-attempt","lease_id":"timing-lease","model_id":"tree","model_version":"v1","request":{"workload":"text","input":{"messages":[{"role":"user","content":"hello"}],"max_tokens":10}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339(),"lease_seconds":20})).to_string().into())).await.unwrap();
+        let mut seq = 0;
+        let mut saw_tokens = false;
+        loop {
+            let frame = Frame::decode(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            if frame.kind == "HEARTBEAT" { continue; }
+            seq += 1;
+            assert_eq!(frame.data["seq"], seq);
+            assert_eq!(frame.data["attempt_id"], "timing-attempt");
+            match frame.kind.as_str() {
+                "JOB_ACCEPT" => assert_eq!(seq, 1),
+                "TOKEN_BATCH" => saw_tokens = true,
+                "JOB_COMPLETE" => {
+                    assert!(saw_tokens);
+                    assert_eq!(frame.data["timing"]["completion_tokens"], 2);
+                    assert!(frame.data["timing"]["load_ms"].is_u64());
+                    assert!(frame.data["timing"]["inference_ms"].is_u64());
+                    assert!(frame.data["timing"]["first_token_ms"].is_u64());
+                    assert!(frame.data["result"].get("_forest_timing").is_none());
+                    assert_eq!(frame.data["result"]["choices"][0]["message"]["content"], "🌲");
+                    stop.cancel();
+                    break;
+                }
+                other => panic!("unexpected frame {other}"),
+            }
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(20), connection::run_loopback_test(fixture.config.clone(), &url, shutdown)).await.unwrap().unwrap();
+    server.await.unwrap();
 }
 
 #[cfg(unix)]

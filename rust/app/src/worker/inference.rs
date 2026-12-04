@@ -16,6 +16,8 @@ pub async fn stream(
     child: &mut Option<SupervisedChild>,
     evidence: &Arc<Mutex<OffloadEvidence>>,
 ) -> Result<Value> {
+    let started = std::time::Instant::now();
+    let mut timing = super::super::timing::InferenceTiming::default();
     let request = input
         .as_object_mut()
         .context("Text input must be a chat request object")?;
@@ -87,6 +89,7 @@ pub async fn stream(
                     ensure!(chunks <= max_tokens + 2, "Runtime exceeded completion cap");
                     ensure!(event["usage"]["completion_tokens"].as_u64().is_none_or(|count| count <= max_tokens), "Runtime exceeded max_tokens");
                     result.add(&event)?;
+                    timing.observe(&event, started.elapsed());
                     let length = serde_json::to_vec(&event)?.len();
                     if !batch.is_empty() && batch_bytes + length > 131072 {
                         output.send(json!({"tokens":std::mem::take(&mut batch)})).await.context("Output receiver closed")?;
@@ -110,7 +113,9 @@ pub async fn stream(
             .await
             .context("Output receiver closed")?;
     }
-    result.finish()
+    let mut completion = result.finish()?;
+    completion["_forest_timing"] = timing.finish(started.elapsed(), &completion["usage"]);
+    Ok(completion)
 }
 
 #[derive(Default)]

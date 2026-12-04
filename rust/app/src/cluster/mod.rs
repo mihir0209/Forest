@@ -8,6 +8,7 @@ pub mod protocol;
 pub mod scheduler;
 pub mod schema;
 pub mod store;
+mod dashboard;
 pub mod ws;
 pub mod signing;
 pub mod deployments;

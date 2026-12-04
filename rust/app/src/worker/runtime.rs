@@ -569,7 +569,9 @@ impl Runtime {
         output: mpsc::Sender<Value>,
     ) -> Result<Value> {
         let operation = async {
+            let prepare_started = std::time::Instant::now();
             self.prepare(model, version).await?;
+            let load_ms = super::timing::elapsed(prepare_started);
             input
                 .as_object_mut()
                 .context("Chat input must be an object")?
@@ -581,7 +583,7 @@ impl Runtime {
                             .context("Verified served model ID missing")?
                     ),
                 );
-            let result = inference::stream(
+            let mut result = inference::stream(
                 &self.client,
                 self.config.runtime_templates.llama_port,
                 input,
@@ -590,6 +592,7 @@ impl Runtime {
                 &self.evidence,
             )
             .await?;
+            if let Some(load_ms) = load_ms { result["_forest_timing"]["load_ms"] = json!(load_ms); }
             Ok(result)
         };
         let result = tokio::select! {
@@ -621,20 +624,24 @@ impl Runtime {
     ) -> Result<Value> {
         let scope = super::comfyui::ExecutionScope::new(cancel.clone(), lease.clone(), deadline);
         let operation = async {
+            let prepare_started = std::time::Instant::now();
             self.prepare_scoped(model, version, &scope).await?;
+            let load_ms = super::timing::elapsed(prepare_started);
             let workflow = self
                 .workflows
                 .iter()
                 .find(|workflow| workflow.model_id == model && workflow.version == version)
                 .context("Exact ComfyUI workload not installed")?
                 .clone();
+            let inference_started = std::time::Instant::now();
             let artifacts = self
                 .comfy
                 .as_mut()
                 .context("ComfyUI runtime is not configured")?
                 .execute(&workflow, &input, job, attempt, output, scope.clone())
                 .await?;
-            super::comfyui::upload_artifacts(
+            let inference_ms = super::timing::elapsed(inference_started);
+            let mut result = super::comfyui::upload_artifacts(
                 &self.config,
                 worker,
                 session,
@@ -643,7 +650,12 @@ impl Runtime {
                 attempt,
                 artifacts,
             )
-            .await
+            .await?;
+            let mut timing = json!({});
+            if let Some(load_ms) = load_ms { timing["load_ms"] = json!(load_ms); }
+            if let Some(inference_ms) = inference_ms { timing["inference_ms"] = json!(inference_ms); }
+            result["_forest_timing"] = timing;
+            Ok(result)
         };
         let result = tokio::select! {biased;_=cancel.cancelled()=>Err(anyhow::anyhow!("Attempt cancelled")),_ = lease_expired(&mut lease,deadline)=>Err(anyhow::anyhow!("Attempt lease/deadline expired")),result=operation=>result};
         if result.is_err() {

@@ -341,7 +341,7 @@ async fn session(
         validate_token(&current_token)?.to_owned(),
     ));
     let metrics = telemetry.borrow().clone();
-    let register = json!({"models":runtime.as_ref().context("Runtime missing")?.inventory(),"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":journal.active_attempts()?,"telemetry":metrics});
+    let register = json!({"hostname":super::telemetry::hostname(),"os_info":std::env::consts::OS,"models":runtime.as_ref().context("Runtime missing")?.inventory(),"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":journal.active_attempts()?,"telemetry":metrics});
     send(
         &mut socket,
         protocol::envelope("REGISTER", &session, register),
@@ -564,7 +564,12 @@ async fn registered_session(
                         if !publish || outcome.is_err() { returned.stop().await; }
                         while let Ok(batch) = batches.try_recv() { if publish { emit_runtime_output(&outgoing, identity, batch, completed.fence.as_ref())?; } }
                         let (kind, state, payload) = match outcome {
-                            Ok(result) if publish => ("JOB_COMPLETE", OperationState::Succeeded, json!({"result":result})),
+                            Ok(mut result) if publish => {
+                                let timing = result.as_object_mut().and_then(|result| result.remove("_forest_timing"));
+                                let mut payload = json!({"result":result});
+                                if let Some(timing) = timing { payload["timing"] = timing; }
+                                ("JOB_COMPLETE", OperationState::Succeeded, payload)
+                            },
                             _ => ("JOB_FAILED", OperationState::Failed, json!({"reason":"Worker execution stopped or failed its runtime/lease safety gate","cancelled":completed.cancelled_by_master})),
                         };
                         journal.finish_attempt(&identity.attempt_id, state, Some(&payload.to_string()))?;
