@@ -69,6 +69,9 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<()> {
         file.write_all(&serde_json::to_vec_pretty(&config)?)?;
         file.sync_all()?;
         write_new(&config.root.join("start-worker.cmd"), config.startup_wrapper()?.as_bytes())?;
+        let startup_log_script = config.root.join("start-worker.ps1");
+        write_new(&startup_log_script, config.startup_logging_script()?.as_bytes())?;
+        secrets::restrict_access(&startup_log_script)?;
         write_new(&config.root.join("state/active-models.json"), b"{}\n")?;
         let executable = std::env::current_exe()?;
         let destination = config.root.join(if cfg!(windows) { "bin/9r.exe" } else { "bin/9r" });

@@ -22,6 +22,49 @@ pub struct EndpointProfile {
     pub concurrency: u16,
     pub resource_class: String,
     pub manifest_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup: Option<EndpointStartup>,
+}
+
+/// A locally approved executable that can provide this endpoint. All fields use
+/// JSON strings so the approved digest is identical on Linux and Windows.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EndpointStartup {
+    pub id: String,
+    pub executable: String,
+    pub executable_sha256: String,
+    pub arguments: Vec<String>,
+    pub working_directory: String,
+    #[serde(default)]
+    pub environment: std::collections::BTreeMap<String, String>,
+}
+
+impl EndpointStartup {
+    pub fn validate(&self) -> Result<()> {
+        crate::cluster::signing::identity(&self.id)?;
+        super::config::validate_digest(&self.executable_sha256)?;
+        ensure!(portable_absolute_path(&self.executable) && portable_absolute_path(&self.working_directory), "Startup executable and working directory must be absolute portable paths");
+        ensure!(self.arguments.len() <= 64 && self.arguments.iter().all(|value| value.len() <= 2048 && !value.chars().any(char::is_control)), "Invalid startup argument list");
+        ensure!(self.environment.len() <= 16, "Too many startup environment variables");
+        let mut names = std::collections::HashSet::new();
+        for (key, value) in &self.environment {
+            ensure!(["SystemRoot", "TEMP", "TMP", "COMPUTERNAME"].contains(&key.as_str()) && names.insert(key.to_ascii_lowercase()), "Startup environment variable is not approved");
+            ensure!(!value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control), "Invalid startup environment value");
+        }
+        Ok(())
+    }
+}
+
+fn portable_absolute_path(value: &str) -> bool {
+    if value.is_empty() || value.len() > 2048 || value.chars().any(|ch| ch.is_control() || matches!(ch, '"' | '%' | '\0')) { return false; }
+    if value.starts_with('/') {
+        !value.split('/').any(|part| part == "..")
+    } else {
+        let bytes = value.as_bytes();
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/')
+            && !value.split(['\\', '/']).any(|part| part == "..")
+    }
 }
 
 fn text_workload() -> String {
@@ -109,6 +152,7 @@ impl EndpointProfile {
                 && self.credential_file.components().count() > 1,
             "Endpoint credential must be under worker config"
         );
+        if let Some(startup) = &self.startup { startup.validate()?; }
         self.metadata()?.validate()
     }
 }
@@ -272,6 +316,27 @@ mod multimodal_tests {
             "Omitted multimodal defaults preserve existing text digests"
         );
         let digest = profile.digest().unwrap();
+        profile.startup = Some(EndpointStartup {
+            id: "operator-openai-loopback".into(),
+            executable: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into(),
+            executable_sha256: "b".repeat(64),
+            arguments: vec!["-NoProfile".into(), "-File".into(), r"C:\ForestWorker\fixtures\openai.ps1".into()],
+            working_directory: r"C:\ForestWorker\fixtures".into(),
+            environment: [
+                ("SystemRoot".into(), r"C:\Windows".into()),
+                ("TEMP".into(), r"C:\ForestWorker\staging\runtime-tmp".into()),
+                ("TMP".into(), r"C:\ForestWorker\staging\runtime-tmp".into()),
+            ].into(),
+        });
+        profile.startup.as_ref().unwrap().validate().unwrap();
+        let attached_digest = profile.digest().unwrap();
+        assert_ne!(attached_digest, digest, "Startup executable attachment is signed with the endpoint profile");
+        let json = serde_json::to_vec(&profile).unwrap();
+        let roundtrip: EndpointProfile = serde_json::from_slice(&json).unwrap();
+        assert_eq!(roundtrip.digest().unwrap(), attached_digest, "String metadata has a portable canonical digest");
+        profile.startup.as_mut().unwrap().environment.insert("PATH".into(), "unapproved".into());
+        assert!(profile.validate().is_err(), "ambient environment injection is rejected");
+        profile.startup = None;
         profile.artifact_origins = vec!["https://media.example.com".into()];
         assert_ne!(profile.digest().unwrap(), digest);
         for origin in [

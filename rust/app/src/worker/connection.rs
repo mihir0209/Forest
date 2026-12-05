@@ -292,7 +292,7 @@ async fn run_inner(
     sampler.0.abort();
     let _ = (&mut sampler.0).await;
     if let Some(runtime) = runtime.as_mut() {
-        runtime.stop().await;
+        runtime.shutdown().await?;
     }
     result
 }

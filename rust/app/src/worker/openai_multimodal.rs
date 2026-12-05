@@ -315,7 +315,7 @@ fn video_pending(value: &Value) -> Result<bool> {
 fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
-            let [a, b, _, _] = ip.octets();
+            let [a, b, c, _] = ip.octets();
             !ip.is_private()
                 && !ip.is_loopback()
                 && !ip.is_link_local()
@@ -328,6 +328,7 @@ fn public_ip(ip: IpAddr) -> bool {
                 && !(a == 100 && (64..=127).contains(&b))
                 && !(a == 198 && (b == 18 || b == 19))
                 && !(a == 192 && b == 0)
+                && !(a == 192 && b == 88 && c == 99)
         }
         IpAddr::V6(ip) => ip
             .to_ipv4_mapped()
@@ -562,6 +563,7 @@ mod tests {
         for address in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
             assert!(public_ip(address.parse().unwrap()), "{address}");
         }
+        assert!(!public_ip(IpAddr::V4(std::net::Ipv4Addr::new(192, 88, 99, 1))));
     }
 
     #[tokio::test]

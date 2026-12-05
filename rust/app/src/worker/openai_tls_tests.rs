@@ -69,6 +69,7 @@ async fn transport(case: &str) {
             concurrency: 1,
             resource_class: "endpoint".into(),
             manifest_sha256: "a".repeat(64),
+            startup: None,
         },
         client: builder.build().unwrap(),
     };

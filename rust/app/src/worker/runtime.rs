@@ -22,6 +22,8 @@ use tokio_util::sync::CancellationToken;
 mod inference;
 #[path = "openai.rs"]
 mod openai;
+#[path = "endpoint_startup.rs"]
+mod endpoint_startup;
 #[path = "runtime_logs.rs"]
 pub(super) mod logs;
 
@@ -143,6 +145,7 @@ pub struct Runtime {
     managed: Vec<(crate::cluster::signing::SignedManifest,bool)>,
     workflows: Vec<super::config::ApprovedWorkflow>,
     endpoints: Vec<openai::EndpointRuntime>,
+    startup_services: std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<endpoint_startup::StartupSupervisor>>>,
     endpoint_loaded: bool,
     comfy: Option<super::comfyui::ComfyRuntime>,
     child: Option<SupervisedChild>,
@@ -167,6 +170,7 @@ impl Runtime {
             .map(|settings| super::comfyui::ComfyRuntime::new(&config, settings))
             .transpose()?;
         let endpoints = config.openai_compatible.iter().map(|profile| openai::EndpointRuntime::new(&config.root, profile.clone())).collect::<Result<Vec<_>>>()?;
+        let startup_services = config.openai_compatible.iter().filter_map(|profile| profile.startup.as_ref()).map(|startup| (startup.id.clone(), std::sync::Arc::new(tokio::sync::Mutex::new(endpoint_startup::StartupSupervisor::new(startup.clone()))))).collect();
         Ok(Self {
             media_control_url: config.control_url.clone(),
             config,
@@ -174,6 +178,7 @@ impl Runtime {
             managed,
             workflows,
             endpoints,
+            startup_services,
             endpoint_loaded: false,
             comfy,
             child: None,
@@ -327,6 +332,21 @@ impl Runtime {
         }
     }
 
+    /// Final worker shutdown also closes locally approved endpoint process trees.
+    /// Session disconnects call `stop` only, preserving the one service owner.
+    pub async fn shutdown(&mut self) -> Result<()> {
+        self.stop().await;
+        let mut first_error = None;
+        for service in self.startup_services.values() {
+            let mut service = service.lock().await;
+            if let Err(error) = service.shutdown().await {
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Some(error) = first_error { return Err(error); }
+        Ok(())
+    }
+
     pub async fn prepare(&mut self, model_id: &str, version: &str) -> Result<()> {
         self.prepare_scoped(model_id, version, &super::comfyui::ExecutionScope::unleased(CancellationToken::new())).await
     }
@@ -343,7 +363,12 @@ impl Runtime {
         }
         if let Some(endpoint) = self.endpoints.iter().find(|endpoint| endpoint.profile.model_id == model_id && endpoint.profile.version == version).cloned() {
             self.stop().await;
-            endpoint.probe().await?;
+            let startup = endpoint.profile.startup.as_ref().and_then(|profile| self.startup_services.get(&profile.id)).cloned();
+            if let Some(startup) = &startup {
+                startup.lock().await.ensure_ready(&endpoint).await?;
+            } else {
+                endpoint.probe().await?;
+            }
             scope.check()?;
             self.endpoint_loaded = true;
             self.loaded = Some((model_id.into(), version.into()));
@@ -351,10 +376,23 @@ impl Runtime {
             self.healthy.store(true, Ordering::Release);
             let healthy = self.healthy.clone();
             let loaded = self.loaded_models.clone();
+            let profile = endpoint.profile.clone();
+            let record = self.endpoint_record(&profile);
             self.log_tasks.push(tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                    if endpoint.probe().await.is_err() { healthy.store(false, Ordering::Release); loaded.send_replace(json!([])); break; }
+                    let result = if let Some(startup) = &startup {
+                        startup.lock().await.ensure_ready(&endpoint).await
+                    } else {
+                        endpoint.probe().await
+                    };
+                    if result.is_ok() {
+                        healthy.store(true, Ordering::Release);
+                        loaded.send_replace(json!([record]));
+                    } else {
+                        healthy.store(false, Ordering::Release);
+                        loaded.send_replace(json!([]));
+                    }
                 }
             }));
             return Ok(());
@@ -849,6 +887,8 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         self.loaded_models.send_replace(json!([]));
         self.healthy.store(false, Ordering::Release);
+        // Do not leave detached health monitors holding a supervisor Arc after
+        // an in-flight operation is aborted during reconnect.
         for task in &self.log_tasks {
             task.abort();
         }

@@ -118,8 +118,11 @@ events. Cancellation drops the outbound HTTP operation and clears readiness.
 It cannot promise cancellation of computation inside a remote provider.
 Remote model lifecycle operations cannot install or modify endpoint profiles.
 Change local configuration and register a new immutable catalogue version when
-the approved endpoint settings change. Optional local startup processes are a
-separate lifecycle integration.
+the approved endpoint settings change. An optional locally approved `startup`
+attachment can own a contained endpoint process; see
+[locally supervised endpoint startup](../docs/worker-endpoint-startup.md) for the
+profile shape, digest approval, lifecycle contract, and Windows rollout checks.
+Omitting `startup` preserves API-only operation and existing profile digests.
 
 For a Unix service account, the worker root may be its dedicated state directory
 at `/var/lib/<service-name>` or a descendant. Set `HOME` to that direct state

@@ -273,8 +273,12 @@ impl WorkerConfig {
         }
         anyhow::ensure!(self.openai_compatible.len() <= 128, "Too many endpoint profiles");
         let mut endpoint_identities = std::collections::HashSet::new();
+        let mut startup_identities = std::collections::HashSet::new();
         for profile in &self.openai_compatible {
             profile.validate()?;
+            if let Some(startup) = &profile.startup {
+                anyhow::ensure!(startup_identities.insert(&startup.id), "Endpoint startup identity can have only one owner");
+            }
             anyhow::ensure!(endpoint_identities.insert((&profile.model_id, &profile.version))
                 && self.llama.as_ref().is_none_or(|llama| !llama.models.iter().any(|model| model.model_id == profile.model_id && model.version == profile.version))
                 && self.comfyui.as_ref().is_none_or(|comfy| !comfy.workflows.iter().any(|model| model.model_id == profile.model_id && model.version == profile.version)), "Duplicate endpoint/model identity");
@@ -313,7 +317,59 @@ impl WorkerConfig {
 
     pub fn startup_wrapper(&self) -> anyhow::Result<String> {
         self.validate()?;
-        Ok("@echo off\r\nsetlocal DisableDelayedExpansion\r\n:forest_worker_restart\r\nfor %%A in (\"%~dp0logs\\startup.log\") do if exist \"%%~fA\" if %%~zA GTR 16777216 move /y \"%%~fA\" \"%%~fA.1\" >nul\r\n\"%~dp0bin\\9r.exe\" worker run --config \"%~dp0config\\worker.json\" >> \"%~dp0logs\\startup.log\" 2>&1\r\nset \"forest_worker_exit=%errorlevel%\"\r\necho Worker exited code %forest_worker_exit%; retry in 60 seconds >> \"%~dp0logs\\startup.log\"\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60\"\r\nif errorlevel 1 exit /b 1\r\ngoto forest_worker_restart\r\n".into())
+        Ok("@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0start-worker.ps1\"\r\nexit /b %errorlevel%\r\n".into())
+    }
+
+    pub fn startup_logging_script(&self) -> anyhow::Result<String> {
+        self.validate()?;
+        Ok(r#"$ErrorActionPreference = 'Stop'
+$logPath = Join-Path $PSScriptRoot 'logs\startup.log'
+$archivePath = "$logPath.1"
+$workerPath = Join-Path $PSScriptRoot 'bin\9r.exe'
+$configPath = Join-Path $PSScriptRoot 'config\worker.json'
+$limit = 16MB
+$encoding = [System.Text.UTF8Encoding]::new($false)
+function Write-BoundedLogLine([string]$line) {
+    $bytes = $encoding.GetByteCount($line + "`r`n")
+    if ((Test-Path -LiteralPath $logPath) -and ((Get-Item -LiteralPath $logPath).Length + $bytes -gt $limit)) {
+        $length = (Get-Item -LiteralPath $logPath).Length
+        Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
+        if ($length -le $limit) {
+            Move-Item -LiteralPath $logPath -Destination $archivePath -Force
+        } else {
+            $source = [System.IO.File]::OpenRead($logPath)
+            $archive = [System.IO.File]::Create($archivePath)
+            try {
+                $source.Position = $length - $limit
+                $remaining = [long]$limit
+                $buffer = [byte[]]::new(65536)
+                while ($remaining -gt 0) {
+                    $count = $source.Read($buffer, 0, [int][Math]::Min($buffer.Length, $remaining))
+                    if ($count -eq 0) { break }
+                    $archive.Write($buffer, 0, $count)
+                    $remaining -= $count
+                }
+            } finally {
+                $archive.Dispose()
+                $source.Dispose()
+            }
+            Remove-Item -LiteralPath $logPath -Force
+        }
+    }
+    [System.IO.File]::AppendAllText($logPath, $line + "`r`n", $encoding)
+}
+while ($true) {
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $workerPath worker run --config $configPath 2>&1 | ForEach-Object { Write-BoundedLogLine '[worker output redacted]' }
+        $workerExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = 'Stop'
+    }
+    Write-BoundedLogLine "Worker exited code $workerExit; retry in 60 seconds"
+    Start-Sleep -Seconds 60
+}
+"#.into())
     }
 }
 
@@ -425,15 +481,31 @@ mod tests {
     use super::{WorkerConfig, validate_worker_id};
 
     #[test]
+    fn startup_id_has_one_local_owner_across_endpoint_profiles() {
+        let mut config = WorkerConfig::new("worker1", "wss://master.example/ws/v1/workers", std::env::temp_dir().join(format!("forest-startup-owner-{}", crate::cluster::protocol::identifier()))).unwrap();
+        let profile = |model: &str| serde_json::from_value(serde_json::json!({
+            "model_id":model,"version":"v1","upstream_model":"fixture","base_url":"http://127.0.0.1:8089/v1",
+            "credential_file":"config/endpoint.token","capabilities":["chat"],"concurrency":1,"resource_class":"endpoint","manifest_sha256":"a".repeat(64),
+            "startup":{"id":"fixture-owner","executable":"/bin/sh","executable_sha256":"b".repeat(64),"arguments":["-c","sleep 1"],"working_directory":"/tmp","environment":{}}
+        })).unwrap();
+        config.openai_compatible = vec![profile("one"), profile("two")];
+        assert!(config.validate().unwrap_err().to_string().contains("only one owner"));
+    }
+
+    #[test]
     fn command_windows_startup_wrapper_restarts_exact_child_with_bounded_delay() {
         let config = WorkerConfig::new("worker1","wss://master.example/ws/v1/workers",std::env::temp_dir().join("forest-wrapper-test")).unwrap();
         let script = config.startup_wrapper().unwrap();
-        assert!(script.contains("\"%~dp0bin\\9r.exe\" worker run --config \"%~dp0config\\worker.json\""));
-        assert!(script.contains("set \"forest_worker_exit=%errorlevel%\""));
-        assert!(script.contains("\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60\""));
-        assert!(script.contains("if errorlevel 1 exit /b 1\r\ngoto forest_worker_restart"));
-        assert!(script.find(":forest_worker_restart").unwrap() < script.find("GTR 16777216").unwrap());
-        assert!(!script.contains("timeout.exe"));
+        assert!(script.contains("-File \"%~dp0start-worker.ps1\""));
+        let log = config.startup_logging_script().unwrap();
+        assert!(log.contains("& $workerPath worker run --config $configPath"));
+        assert!(log.contains("$ErrorActionPreference = 'Continue'\n    try {\n        & $workerPath"));
+        assert!(log.contains("$workerExit = $LASTEXITCODE\n    } finally {\n        $ErrorActionPreference = 'Stop'"));
+        assert!(log.contains("$limit = 16MB"));
+        assert!(log.contains("'[worker output redacted]'"));
+        assert!(log.contains("Move-Item -LiteralPath $logPath -Destination $archivePath"));
+        assert!(log.contains("$source.Position = $length - $limit"));
+        assert!(log.contains("Start-Sleep -Seconds 60"));
     }
 
     #[cfg(unix)]
