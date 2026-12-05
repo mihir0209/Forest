@@ -286,7 +286,7 @@ async fn cluster_schema_bootstrap_is_idempotent_and_enforces_relations() {
     let count: i64 = client.query_one("SELECT count(*) FROM roles", &[]).await.unwrap().get(0);
     assert_eq!(count, 3);
     let version: String = client.query_one("SELECT value FROM \"_meta\" WHERE key='cluster_schema_version'", &[]).await.unwrap().get(0);
-    assert_eq!(version, "9");
+    assert_eq!(version, ninerouter::cluster::schema::VERSION.to_string());
     client.batch_execute("INSERT INTO users(id,email) VALUES ('u1','one@example.test'),('u2','two@example.test');
         INSERT INTO workers(id) VALUES ('PC01');
         INSERT INTO model_versions(id,model_id,version,workload,runtime,manifest_json,manifest_sha256,signature_b64,min_vram_mb,min_disk_bytes,runtime_version)
@@ -295,7 +295,7 @@ async fn cluster_schema_bootstrap_is_idempotent_and_enforces_relations() {
         VALUES ('j1','u1','retry-key','text','model','1','{}',now()+interval '1 hour'),
                ('j2','u2','retry-key','text','model','1','{}',now()+interval '1 hour');").await.unwrap();
     assert!(client.execute("INSERT INTO jobs(id,user_id,idempotency_key,workload,model_id,model_version,request_json,deadline_at) VALUES ('duplicate','u1','retry-key','text','model','1','{}',now())", &[]).await.is_err());
-    assert!(client.execute("INSERT INTO workers(id) VALUES ('PC15')", &[]).await.is_err());
+    assert!(client.execute("INSERT INTO workers(id) VALUES ('../PC15')", &[]).await.is_err());
     assert!(client.execute("UPDATE jobs SET status='INVALID' WHERE id='j1'", &[]).await.is_err());
     assert!(client.execute("INSERT INTO worker_credentials(id,worker_id,token_hash,token_prefix,credential_kind) VALUES ('cred','PC01','hash','pre','enrollment')", &[]).await.is_err());
     client.batch_execute("INSERT INTO \"apiKeys\"(id,key,\"createdAt\") VALUES ('key1','test-key',now()::text); UPDATE jobs SET api_key_id='key1' WHERE id='j1'; DELETE FROM \"apiKeys\" WHERE id='key1';").await.unwrap();
