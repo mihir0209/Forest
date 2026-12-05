@@ -57,6 +57,8 @@ async fn transport(case: &str) {
     }
     let endpoint = EndpointRuntime {
         profile: EndpointProfile {
+            workload: "text".into(),
+            artifact_origins: vec![],
             model_id: "tls-endpoint".into(),
             version: "v1".into(),
             upstream_model: "exact-upstream".into(),

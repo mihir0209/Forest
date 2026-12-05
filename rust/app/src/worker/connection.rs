@@ -221,7 +221,9 @@ async fn run_inner(
     journal.interrupt_running()?;
     journal.interrupt_attempts()?;
     let healthy = Arc::new(AtomicBool::new(false));
-    let mut runtime = Some(Runtime::new(config.clone(), healthy.clone()).await?);
+    let mut initial_runtime = Runtime::new(config.clone(), healthy.clone()).await?;
+    if url.starts_with("ws://") { initial_runtime.loopback_media_transport(&url)?; }
+    let mut runtime = Some(initial_runtime);
     let (telemetry_tx, telemetry) = watch::channel(Telemetry::sample(&config.root).await);
     let root = config.root.clone();
     let mut sampler = AbortTask(tokio::spawn(async move {
@@ -236,7 +238,9 @@ async fn run_inner(
         let mut failure = 0u32;
         while !shutdown.is_cancelled() {
             if runtime.is_none() {
-                runtime = Some(Runtime::new(config.clone(), healthy.clone()).await?);
+                let mut replacement_runtime = Runtime::new(config.clone(), healthy.clone()).await?;
+                if url.starts_with("ws://") { replacement_runtime.loopback_media_transport(&url)?; }
+                runtime = Some(replacement_runtime);
             }
             let started = Instant::now();
             let result = session(
@@ -530,7 +534,7 @@ async fn registered_session(
                             ensure!(frame.data["worker_id"] == config.worker_id, "Assignment worker mismatch");
                             if !matches!(journal.begin_attempt(&identity, &frame.data)?, BeginOutcome::New) { continue; }
                             let workload=frame.data["request"]["workload"].as_str().unwrap_or("");
-                            let can_run = operation.is_none() && active.is_none() && healthy.load(Ordering::Acquire) && matches!(workload,"text"|"embedding"|"image"|"video") && super::operations::is_active(config,frame.data["model_id"].as_str().unwrap_or(""),frame.data["model_version"].as_str().unwrap_or("")) && runtime.as_ref().is_some_and(|runtime| runtime.supports_workload(workload,frame.data["model_id"].as_str().unwrap_or(""), frame.data["model_version"].as_str().unwrap_or("")));
+                            let can_run = operation.is_none() && active.is_none() && healthy.load(Ordering::Acquire) && matches!(workload,"text"|"embedding"|"image"|"video"|"audio") && super::operations::is_active(config,frame.data["model_id"].as_str().unwrap_or(""),frame.data["model_version"].as_str().unwrap_or("")) && runtime.as_ref().is_some_and(|runtime| runtime.supports_workload(workload,frame.data["model_id"].as_str().unwrap_or(""), frame.data["model_version"].as_str().unwrap_or("")));
                             if !can_run {
                                 emit(&outgoing, &identity, "JOB_REJECT", json!({"reason":"Worker busy, workload unsupported, or exact model unavailable"}), None)?;
                                 journal.finish_attempt(&identity.attempt_id, OperationState::Failed, None)?;
@@ -556,7 +560,7 @@ async fn registered_session(
                             let output = batches_tx.clone();
                             journal.finish_attempt(&identity.attempt_id, OperationState::Running, None)?;
                             emit(&outgoing, &identity, "JOB_ACCEPT", json!({}), None)?;
-                            let task = tokio::spawn(async move { let result = if workload=="text" {owned.execute(&model,&version,input,task_cancel,lease_rx,deadline,output).await} else if workload=="embedding" {owned.execute_embedding(&model,&version,input,task_cancel,lease_rx,deadline,output).await} else {owned.execute_media(&model,&version,input,&job_id,&attempt_id,&worker_id,&worker_session,worker_token.as_str(),task_cancel,lease_rx,deadline,output).await}; (owned, result) });
+                            let task = tokio::spawn(async move { let result = if workload=="text" {owned.execute(&model,&version,input,task_cancel,lease_rx,deadline,output).await} else if workload=="embedding" {owned.execute_embedding(&model,&version,input,task_cancel,lease_rx,deadline,output).await} else {owned.execute_media_workload(&workload,&model,&version,input,&job_id,&attempt_id,&worker_id,&worker_session,worker_token.as_str(),task_cancel,lease_rx,deadline,output).await}; (owned, result) });
                             active = Some(Active { identity:Some(identity), cancel, cancelled_by_master:false, lease, deadline, task:Some(task), fence:Some(fence), failure_queued:false, requires_gpu });
                         }
                         "JOB_CANCEL" if reconciled => {

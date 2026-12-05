@@ -213,7 +213,7 @@ impl Cluster {
             let runtime = string(model, "runtime_version")?;
             let approved = transaction.query_opt("SELECT workload,runtime,manifest_json::text FROM model_versions WHERE model_id=$1 AND version=$2 AND manifest_sha256=$3 AND runtime_version=$4 AND NOT deprecated", &[&model_id,&version,&hash,&runtime]).await?.context("unknown or unverified model version")?;
             if approved.get::<_, &str>(0) == "embedding" {
-                ensure!(approved.get::<_, &str>(1) == "llama.cpp" && model["workload"] == "embedding", "Unsupported embedding inventory profile");
+                ensure!(["llama.cpp", "openai-compatible"].contains(&approved.get::<_, &str>(1)) && model["workload"] == "embedding", "Unsupported embedding inventory profile");
             }
             let manifest: Value = serde_json::from_str(approved.get(2))?;
             let endpoint = approved.get::<_, &str>(1) == "openai-compatible";
@@ -221,7 +221,7 @@ impl Cluster {
             let metadata = if endpoint {
                 let metadata: super::signing::EndpointMetadata = serde_json::from_value(manifest["endpoint_profile"].clone())?;
                 metadata.validate()?;
-                ensure!(capacity == 1 && model["runtime"] == "openai-compatible" && model["resource_class"] == "endpoint" && model["workload"] == "text" && model["endpoint_profile"] == manifest["endpoint_profile"] && model["capabilities"] == manifest["endpoint_profile"]["capabilities"], "Endpoint inventory must match the locally pinned signed catalogue profile and single slot");
+                ensure!(capacity == 1 && model["runtime"] == "openai-compatible" && model["resource_class"] == "endpoint" && model["workload"] == approved.get::<_, &str>(0) && model["endpoint_profile"] == manifest["endpoint_profile"] && model["capabilities"] == manifest["endpoint_profile"]["capabilities"], "Endpoint inventory must match the locally pinned signed catalogue profile and single slot");
                 Some(manifest["endpoint_profile"].to_string())
             } else {
                 ensure!(model.get("resource_class").is_none_or(|value| value == "gpu") && model.get("endpoint_profile").is_none(), "GPU inventory cannot claim endpoint capacity");
@@ -384,11 +384,12 @@ impl Cluster {
         let version = string(request, "model_version")?;
         let workload = string(request, "workload")?;
         ensure!(
-            ["text", "image", "video", "embedding"].contains(&workload),
+            ["text", "image", "video", "embedding", "audio"].contains(&workload),
             "invalid workload"
         );
         ensure!(request.get("input").is_some(), "missing input");
         if workload == "embedding" { super::embeddings::request(&request["input"])?; }
+        if workload == "audio" { super::gateway_request::speech_request(&request["input"])?; }
         let seconds = request
             .get("deadline_seconds")
             .map(|value| {
@@ -439,23 +440,26 @@ impl Cluster {
             }
         }
         let approved = transaction.query_opt("SELECT manifest_json::text,min_vram_mb,runtime,workload FROM model_versions WHERE model_id=$1 AND version=$2 AND NOT deprecated", &[&model,&version]).await?.ok_or_else(|| anyhow::anyhow!("model/version unavailable"))?;
-        if approved.get::<_, &str>(3) != workload {
+        if approved.get::<_, &str>(2) != "openai-compatible" && approved.get::<_, &str>(3) != workload {
             return Err(UnsupportedWorkload.into());
         }
-        if workload == "embedding" { ensure!(approved.get::<_, &str>(2) == "llama.cpp", "Unsupported embedding runtime"); }
+        if workload == "embedding" { ensure!(["llama.cpp", "openai-compatible"].contains(&approved.get::<_, &str>(2)), "Unsupported embedding runtime"); }
         let manifest: Value = serde_json::from_str(approved.get(0))?;
         super::scheduler::execution_vram(&manifest, approved.get(1))?;
         if approved.get::<_, &str>(2) == "openai-compatible" {
             let profile: super::signing::EndpointMetadata = serde_json::from_value(manifest["endpoint_profile"].clone())?;
             profile.validate()?;
-            if !(manifest["runtime"] == "openai-compatible" && workload == "text" && (request["input"]["stream"] != true || profile.capabilities.iter().any(|value| value == "chat-stream"))) {
+            crate::worker::endpoint_config::validate_request(workload, &request["input"])?;
+            if !(manifest["runtime"] == "openai-compatible" && profile.supports(workload) && (request["input"]["stream"] != true || profile.capabilities.iter().any(|value| value == "chat-stream"))) {
                 return Err(UnsupportedWorkload.into());
             }
         }
         super::quotas::admit(&transaction, actor, &policy, request).await?;
         let id = protocol::identifier();
         let api_key_id = api_key.map(|key| key.id.as_str());
-        transaction.execute("INSERT INTO jobs(id,user_id,idempotency_key,workload,model_id,model_version,request_json,deadline_at,api_key_id) VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,now()+$8::bigint*interval '1 second',$9)", &[&id,&actor,&key,&workload,&model,&version,&request.to_string(),&seconds,&api_key_id]).await?;
+        // A lost generation response has an unknown provider outcome; never duplicate a paid mutation.
+        let max_attempts: i32 = if approved.get::<_, &str>(2) == "openai-compatible" && matches!(workload, "image" | "video" | "audio") { 1 } else { 3 };
+        transaction.execute("INSERT INTO jobs(id,user_id,idempotency_key,workload,model_id,model_version,request_json,deadline_at,api_key_id,max_attempts) VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,now()+$8::bigint*interval '1 second',$9,$10)", &[&id,&actor,&key,&workload,&model,&version,&request.to_string(),&seconds,&api_key_id,&max_attempts]).await?;
         event(
             &transaction,
             &id,
@@ -606,7 +610,7 @@ impl Cluster {
             }
             "JOB_PROGRESS" => {
                 ensure!(row.get::<_, &str>(0) == "RUNNING", "attempt not running");
-                if matches!(job_row.get::<_, &str>(5), "image" | "video") {
+                if matches!(job_row.get::<_, &str>(5), "image" | "video" | "audio") {
                     ensure!(
                         frame
                             .data

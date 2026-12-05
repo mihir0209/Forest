@@ -12,7 +12,7 @@ Each profile binds an exact catalogue `model_id` and `version`, the requested
 URL, protected credential path, capabilities, and concurrency. The runtime and
 runtime version advertised to the master are `openai-compatible` and
 `openai-compatible-v1`. The base URL is the API prefix, normally ending in
-`/v1`: the worker appends `/models` and `/chat/completions`.
+`/v1`: the worker appends `/models` and the fixed operation path documented below.
 
 The base URL accepts literal loopback HTTP (also `localhost`) or remote HTTPS
 with certificate and hostname verification. Userinfo, queries, fragments,
@@ -21,14 +21,14 @@ Redirects and environment HTTP proxies are disabled. Requests cannot provide
 destinations, authorization, custom headers, or arbitrary additional options.
 Only the local worker configuration selects the destination and credential.
 
-`capabilities` must contain `chat` and may also contain `chat-stream`.
+For a text profile, `capabilities` contains `chat` and may also contain `chat-stream`.
 `concurrency` must be exactly `1`; larger values are rejected because a worker
 executes one fenced attempt at a time. Separate workers provide real fleet
 parallelism. Profiles support nonstream JSON and SSE chat completions.
 The existing `/v1/messages` and `/v1/responses` translators convert requests
-and results through the same cluster job protocol. Image, video and embedding
-generation are unsupported for this runtime and never redirected to a chat
-endpoint. A profile without `chat-stream` rejects streaming admission.
+and results through the same cluster job protocol. Gemini content generation
+uses that same text path. Independently approved multimodal capabilities use
+the fixed mappings below. A profile without `chat-stream` rejects streaming admission.
 
 ## Protect the credential under the worker account
 
@@ -128,3 +128,93 @@ directory, create it beforehand under the worker account, and keep it private
 other service homes, symlinks, traversal, and system directories remain rejected.
 The service state directory itself can be the worker root; ordinary user home
 directories still require a dedicated subdirectory.
+
+## Explicit multimodal operations
+
+[The multimodal profile example](worker-openai-compatible.multimodal.example.json)
+shows separate primary workloads. Replace the illustrative generation model
+identities with models whose exact operation contracts you have tested. Upgrade
+the master and workers together before enabling new capabilities.
+
+A profile can independently declare `embedding`, `image-generation`,
+`video-generation`, and `audio-speech`. `chat` is required only for text work;
+`chat-stream` still requires `chat`. Set the local `workload` to the primary
+manifest workload (`text`, `embedding`, `image`, `video`, or `audio`). Omitted
+`workload` remains `text`. An endpoint with several capabilities can run each
+corresponding workload through the same single non-GPU slot. The manifest
+primary workload and inventory must match, and the scheduler checks the signed
+capability for the actual job workload. Model catalogues report explicit signed
+capabilities; `/models` provider flags and model names do not establish them.
+
+| Capability | Client and upstream operation relative to the API base | Output |
+| --- | --- | --- |
+| `embedding` | `POST /embeddings` | Validated float embedding JSON; at most 8,192 finite values across a batch |
+| `image-generation` | `POST /images/generations` | Owner-scoped durable media references, one to four images |
+| `video-generation` | `POST /videos/generations`, then upstream `GET /videos/{id}` | Immediate client HTTP 202 with a scoped `forest-` handle; poll the client `GET /v1/videos/forest-{id}` for durable results |
+| `audio-speech` | `POST /audio/speech` | Verified binary speech bytes with the correct audio media type |
+
+Generation mappings are fixed in the binary; requests cannot select a URL,
+headers, credential, alternate operation or provider. Endpoint video editing and
+extension are rejected before admission. Transcription and translation are not
+declared or synthesized: this contract supports speech generation only. Legacy
+provider routes are unchanged. Speech accepts the existing request structure
+with bounded nonempty input, optional voice, speed 0.25–4, and output `mp3`
+(default), `wav`, `flac`, `aac`, `opus` or `ogg`. Raw PCM has no independently
+verifiable container signature and is rejected. Endpoint images return JSON
+media references to clients even when the upstream returns inline `b64_json`.
+
+Video upstream status responses must have the same finite alphanumeric/`_`/`-`
+ID and a known status: `queued`, `pending`, `processing`, `in_progress`,
+`running`, `completed`, `succeeded`, `failed`, `cancelled`, or `canceled`.
+Successful outputs use `data:[{"url":"..."}]`, a top-level `url`, or
+`output:{"url":"..."}`. Polling is bounded to 120 one-second intervals and the
+job's lease/deadline. Unknown statuses, changed IDs, malformed outputs and
+provider errors fail the attempt. The provider model field is optional for
+standard image/audio responses; if present in JSON it must match a signed alias.
+Embeddings and text still require model identity. For example, the requested
+embedding `h/Qwen3-Embedding-8B` may have the explicit response alias
+`Qwen3-Embedding-8B`; aliases are never inferred by stripping prefixes.
+
+### Artifact origins and durable delivery
+
+For URL outputs, add `artifact_origins` to the local profile, for example
+`["https://media.example.com"]`. Entries are exact unique origins, including a
+nondefault port where applicable; paths and wildcards are forbidden. The list,
+primary workload and all other semantic settings are covered by the existing
+profile digest and signed metadata. Existing text profile digests remain stable
+when the new default fields are omitted. Recompute and re-sign when changing
+capabilities or artifact origins.
+
+Artifact downloads use a separate client without endpoint authorization,
+redirects, cookies or environment proxies. Every resolved address must be public
+and is pinned to that request, preventing DNS rebinding to private, loopback,
+link-local, reserved or metadata destinations. HTTPS certificate and hostname
+verification remain enabled. An explicitly approved loopback HTTP endpoint may download loopback artifacts
+only when their allowlisted origin exactly matches that upstream. A different
+loopback origin is rejected. Redirect targets are never fetched.
+
+Upstream binary responses and decoded inline media are capped at 64 MiB per
+artifact, checked for their expected media signature, hashed and written under
+the fenced job/attempt output directory. Image/video JSON is bounded at 90 MiB
+before decoding; generated bytes and base64 never travel over worker WSS.
+Progress and verified receipt IDs are the only control-plane media payloads.
+The existing authenticated upload grants, immutable S3/R2 objects, receipt
+verification, owner authorization, daily media quota, cancellation and expired
+session/lease rejection apply to audio as well as image/video. Speech waits for
+a durable settled asset and proxies only that owner's verified bytes. Images and
+video use the existing authorized `/v1/media/{asset_id}` delivery route.
+
+Production media needs the existing storage settings: `MEDIA_STORAGE_BACKEND`
+(`s3` or `r2`), `MEDIA_S3_ENDPOINT` (verified HTTPS), `MEDIA_S3_BUCKET`,
+`MEDIA_S3_REGION`, `MEDIA_S3_ACCESS_KEY_ID`, and `MEDIA_S3_SECRET_ACCESS_KEY`.
+Neither a local filesystem URL nor an arbitrary upstream URL is returned as a
+durable asset. Local incomplete output files are removed after cancellation or
+failure. A remote provider may continue computing after cancellation. To avoid
+duplicating an unknown provider outcome, endpoint image/video/audio jobs have
+one attempt and are not automatically resubmitted after failure or disconnect;
+clients may resume the same job with `X-Forest-Job-Id` and the exact request.
+
+Only declare generation capabilities after testing the actual provider route.
+Presence in `/models`, a product name, or generic advertised media flags is
+insufficient. An upstream unsupported-route error remains a failure; the worker
+never reroutes generation to chat or silently substitutes another model.

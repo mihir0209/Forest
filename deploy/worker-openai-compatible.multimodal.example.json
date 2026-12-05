@@ -1,0 +1,79 @@
+{
+  "openai_compatible": [
+    {
+      "model_id": "custom-embedding",
+      "version": "v1",
+      "workload": "embedding",
+      "upstream_model": "h/Qwen3-Embedding-8B",
+      "response_models": [
+        "h/Qwen3-Embedding-8B",
+        "Qwen3-Embedding-8B"
+      ],
+      "base_url": "https://api.example.com/v1",
+      "credential_file": "config/upstream-api.key",
+      "capabilities": [
+        "embedding"
+      ],
+      "concurrency": 1,
+      "resource_class": "endpoint",
+      "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "model_id": "custom-image",
+      "version": "v1",
+      "workload": "image",
+      "upstream_model": "operator-tested-image-model",
+      "response_models": [
+        "operator-tested-image-model"
+      ],
+      "base_url": "https://api.example.com/v1",
+      "credential_file": "config/upstream-api.key",
+      "capabilities": [
+        "image-generation"
+      ],
+      "concurrency": 1,
+      "resource_class": "endpoint",
+      "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "artifact_origins": [
+        "https://media.example.com"
+      ]
+    },
+    {
+      "model_id": "custom-video",
+      "version": "v1",
+      "workload": "video",
+      "upstream_model": "operator-tested-video-model",
+      "response_models": [
+        "operator-tested-video-model"
+      ],
+      "base_url": "https://api.example.com/v1",
+      "credential_file": "config/upstream-api.key",
+      "capabilities": [
+        "video-generation"
+      ],
+      "concurrency": 1,
+      "resource_class": "endpoint",
+      "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "artifact_origins": [
+        "https://media.example.com"
+      ]
+    },
+    {
+      "model_id": "custom-speech",
+      "version": "v1",
+      "workload": "audio",
+      "upstream_model": "operator-tested-speech-model",
+      "response_models": [
+        "operator-tested-speech-model"
+      ],
+      "base_url": "https://api.example.com/v1",
+      "credential_file": "config/upstream-api.key",
+      "capabilities": [
+        "audio-speech"
+      ],
+      "concurrency": 1,
+      "resource_class": "endpoint",
+      "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

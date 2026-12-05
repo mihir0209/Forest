@@ -30,7 +30,7 @@ pub async fn upload_artifacts(
             artifact.index <= 31
                 && matches!(
                     artifact.format.as_str(),
-                    "png" | "jpg" | "jpeg" | "webp" | "mp4" | "webm"
+                    "png" | "jpg" | "jpeg" | "webp" | "mp4" | "webm" | "mp3" | "wav" | "flac" | "aac" | "opus" | "ogg"
                 )
                 && artifact.path
                     == config
@@ -54,7 +54,9 @@ pub async fn upload_artifacts(
         let expected_bytes = artifact.bytes;
         tokio::task::spawn_blocking(move || verify_artifact(&path, expected_bytes, &expected_hash))
             .await??;
-        let resource_type = if matches!(artifact.format.as_str(), "mp4" | "webm") {
+        let resource_type = if matches!(artifact.format.as_str(), "mp3" | "wav" | "flac" | "aac" | "opus" | "ogg") {
+            "audio"
+        } else if matches!(artifact.format.as_str(), "mp4" | "webm") {
             "video"
         } else {
             "image"

@@ -101,6 +101,14 @@ pub struct EndpointMetadata {
 }
 
 impl EndpointMetadata {
+    pub fn supports(&self, workload: &str) -> bool {
+        let capability = match workload {
+            "text" => "chat", "embedding" => "embedding", "image" => "image-generation",
+            "video" => "video-generation", "audio" => "audio-speech", _ => return false,
+        };
+        self.capabilities.iter().any(|value| value == capability)
+    }
+
     pub fn validate(&self) -> Result<()> {
         crate::worker::config::validate_digest(&self.profile_sha256)?;
         let model_identity = |value: &str| !value.is_empty() && value.len() <= 256 && !value.contains('*') && !value.chars().any(|character| character.is_control() || character.is_whitespace());
@@ -108,8 +116,9 @@ impl EndpointMetadata {
         let aliases: HashSet<_> = self.response_models.iter().collect();
         let capabilities: HashSet<_> = self.capabilities.iter().map(String::as_str).collect();
         ensure!(aliases.len() == self.response_models.len() && capabilities.len() == self.capabilities.len()
-            && capabilities.contains("chat") && capabilities.iter().all(|value| ["chat", "chat-stream"].contains(value))
-            && self.concurrency == 1 && self.resource_class == "endpoint", "Endpoint supports chat, optional chat-stream, and exactly one non-GPU slot");
+            && !capabilities.is_empty() && capabilities.iter().all(|value| ["chat", "chat-stream", "embedding", "image-generation", "video-generation", "audio-speech"].contains(value))
+            && (!capabilities.contains("chat-stream") || capabilities.contains("chat"))
+            && self.concurrency == 1 && self.resource_class == "endpoint", "Endpoint requires explicit supported capabilities and exactly one non-GPU slot");
         Ok(())
     }
 }
@@ -151,8 +160,10 @@ impl Manifest {
             "Invalid model resource profile"
         );
         if self.runtime == "openai-compatible" {
-            ensure!(self.workload == "text" && self.runtime_version == crate::worker::endpoint_config::RUNTIME_VERSION && self.min_vram_mb == 0 && self.min_disk_bytes == 0 && self.execution_vram_mb.is_none() && self.files.is_empty(), "Endpoint manifests require text, no weight artifacts, and non-GPU resources");
-            self.endpoint_profile.as_ref().context("Endpoint metadata required")?.validate()?;
+            ensure!(["text", "embedding", "image", "video", "audio"].contains(&self.workload.as_str()) && self.runtime_version == crate::worker::endpoint_config::RUNTIME_VERSION && self.min_vram_mb == 0 && self.min_disk_bytes == 0 && self.execution_vram_mb.is_none() && self.files.is_empty(), "Endpoint manifests require an approved workload, no weight artifacts, and non-GPU resources");
+            let metadata = self.endpoint_profile.as_ref().context("Endpoint metadata required")?;
+            metadata.validate()?;
+            ensure!(metadata.supports(&self.workload), "Endpoint primary workload lacks signed capability");
             ensure!(canonical(self)?.len() <= MAX_MANIFEST_BYTES, "Manifest too large");
             return Ok(());
         }

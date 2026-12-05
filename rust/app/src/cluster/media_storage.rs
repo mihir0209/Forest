@@ -159,7 +159,7 @@ impl S3Storage {
         ensure!(
             matches!(
                 content_type,
-                "image/png" | "image/jpeg" | "image/webp" | "video/mp4" | "video/webm"
+                "image/png" | "image/jpeg" | "image/webp" | "video/mp4" | "video/webm" | "audio/mpeg" | "audio/wav" | "audio/flac" | "audio/aac" | "audio/opus" | "audio/ogg"
             ),
             "Unsupported media type"
         );
@@ -189,6 +189,22 @@ impl S3Storage {
             headers,
             expires_in: 300,
         })
+    }
+
+    pub(crate) async fn audio_bytes(&self, key: &str, expected_bytes: u64, hash: &str, format: &str) -> Result<Vec<u8>> {
+        ensure!(expected_bytes > 0 && expected_bytes <= 64 * 1024 * 1024, "Audio delivery size exceeded cap");
+        let response = self.client.get(self.presign("GET", key, 60, "host", None)?).send().await?;
+        ensure!(response.status().is_success() && response.content_length().is_none_or(|size| size == expected_bytes), "Audio storage unavailable or size mismatch");
+        use futures_util::StreamExt;
+        let mut stream = response.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            ensure!(bytes.len() + chunk.len() <= expected_bytes as usize, "Audio delivery exceeded authorized size");
+            bytes.extend_from_slice(&chunk);
+        }
+        ensure!(bytes.len() == expected_bytes as usize && valid_magic(format, &bytes) && crate::cluster::signing::sha256(&bytes) == hash, "Audio storage integrity mismatch");
+        Ok(bytes)
     }
 
     pub async fn verify_remote(

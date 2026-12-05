@@ -137,6 +137,7 @@ pub fn verify_inventory(config: &WorkerConfig) -> Result<Vec<ApprovedModel>> {
 }
 
 pub struct Runtime {
+    media_control_url: String,
     config: WorkerConfig,
     inventory: Vec<ApprovedModel>,
     managed: Vec<(crate::cluster::signing::SignedManifest,bool)>,
@@ -167,6 +168,7 @@ impl Runtime {
             .transpose()?;
         let endpoints = config.openai_compatible.iter().map(|profile| openai::EndpointRuntime::new(&config.root, profile.clone())).collect::<Result<Vec<_>>>()?;
         Ok(Self {
+            media_control_url: config.control_url.clone(),
             config,
             inventory,
             managed,
@@ -232,7 +234,7 @@ impl Runtime {
     }
 
     fn endpoint_record(&self, profile: &super::endpoint_config::EndpointProfile) -> Value {
-        json!({"model_id":profile.model_id,"version":profile.version,"workload":"text","runtime":"openai-compatible","runtime_version":super::endpoint_config::RUNTIME_VERSION,"manifest_sha256":profile.manifest_sha256,"endpoint_profile":profile.metadata().expect("validated endpoint metadata"),"resource_class":"endpoint","capabilities":profile.capabilities,"verified":true,"active":super::operations::is_active(&self.config,&profile.model_id,&profile.version),"is_loaded":self.endpoint_loaded && self.loaded.as_ref().is_some_and(|loaded| loaded.0 == profile.model_id && loaded.1 == profile.version)})
+        json!({"model_id":profile.model_id,"version":profile.version,"workload":profile.workload,"runtime":"openai-compatible","runtime_version":super::endpoint_config::RUNTIME_VERSION,"manifest_sha256":profile.manifest_sha256,"endpoint_profile":profile.metadata().expect("validated endpoint metadata"),"resource_class":"endpoint","capabilities":profile.capabilities,"verified":true,"active":super::operations::is_active(&self.config,&profile.model_id,&profile.version),"is_loaded":self.endpoint_loaded && self.loaded.as_ref().is_some_and(|loaded| loaded.0 == profile.model_id && loaded.1 == profile.version)})
     }
 
     pub fn requires_gpu(&self) -> bool {
@@ -269,8 +271,9 @@ impl Runtime {
     }
 
     pub fn supports_workload(&self, workload: &str, model: &str, version: &str) -> bool {
+        if self.endpoints.iter().any(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version && endpoint.profile.supports(workload)) { return true; }
         if matches!(workload, "text" | "embedding") {
-            (workload == "text" && self.endpoints.iter().any(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version)) || self.inventory
+            self.inventory
                 .iter()
                 .any(|entry| entry.model_id == model && entry.version == version && entry.workload == workload)
         } else {
@@ -641,7 +644,7 @@ impl Runtime {
                 let started = std::time::Instant::now();
                 self.prepare(model, version).await?;
                 let load_ms = super::timing::elapsed(started);
-                let mut result = endpoint.execute(input, &output).await?;
+                let mut result = if input.get("messages").is_some() { endpoint.execute(input, &output).await? } else { endpoint.embedding(input).await? };
                 if let Some(load_ms) = load_ms { result["_forest_timing"]["load_ms"] = json!(load_ms); }
                 Ok(result)
             };
@@ -662,6 +665,7 @@ impl Runtime {
         deadline: tokio::time::Instant,
         output: mpsc::Sender<Value>,
     ) -> Result<Value> {
+        if self.endpoints.iter().any(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version) { return self.execute(model, version, input, cancel, lease, deadline, output).await; }
         self.execute_llama("embedding", model, version, input, cancel, lease, deadline, output).await
     }
 
@@ -722,7 +726,26 @@ impl Runtime {
     }
 
     pub async fn execute_media(
+        &mut self, model: &str, version: &str, input: Value, job: &str, attempt: &str,
+        worker: &str, session: &str, token: &str, cancel: CancellationToken,
+        lease: watch::Receiver<tokio::time::Instant>, deadline: tokio::time::Instant, output: mpsc::Sender<Value>,
+    ) -> Result<Value> {
+        let workload = self.endpoints.iter().find(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version).map(|endpoint| endpoint.profile.workload.clone())
+            .or_else(|| self.workflows.iter().find(|workflow| workflow.model_id == model && workflow.version == version).map(|workflow| workflow.workload.clone())).context("Exact media workload unavailable")?;
+        self.execute_media_workload(&workload, model, version, input, job, attempt, worker, session, token, cancel, lease, deadline, output).await
+    }
+
+    /// Explicit test transport, scoped to this runtime; production configuration remains WSS-only.
+    pub(crate) fn loopback_media_transport(&mut self, control: &str) -> Result<()> {
+        let url = url::Url::parse(control)?;
+        ensure!(url.scheme() == "ws" && url.host_str().and_then(|host| host.parse::<std::net::IpAddr>().ok()).is_some_and(|ip| ip.is_loopback()) && url.username().is_empty() && url.query().is_none() && url.fragment().is_none(), "Loopback test media transport required");
+        self.media_control_url = control.into();
+        Ok(())
+    }
+
+    pub async fn execute_media_workload(
         &mut self,
+        workload: &str,
         model: &str,
         version: &str,
         input: Value,
@@ -736,27 +759,28 @@ impl Runtime {
         deadline: tokio::time::Instant,
         output: mpsc::Sender<Value>,
     ) -> Result<Value> {
+        crate::cluster::signing::identity(job)?;
+        crate::cluster::signing::identity(attempt)?;
+        let output_directory = self.config.root.join("outputs").join(job).join(attempt);
+        super::config::reject_links(&output_directory)?;
+        let cleanup = EndpointOutputCleanup(output_directory);
         let scope = super::comfyui::ExecutionScope::new(cancel.clone(), lease.clone(), deadline);
         let operation = async {
             let prepare_started = std::time::Instant::now();
             self.prepare_scoped(model, version, &scope).await?;
             let load_ms = super::timing::elapsed(prepare_started);
-            let workflow = self
-                .workflows
-                .iter()
-                .find(|workflow| workflow.model_id == model && workflow.version == version)
-                .context("Exact ComfyUI workload not installed")?
-                .clone();
             let inference_started = std::time::Instant::now();
-            let artifacts = self
-                .comfy
-                .as_mut()
-                .context("ComfyUI runtime is not configured")?
-                .execute(&workflow, &input, job, attempt, output, scope.clone())
-                .await?;
+            let artifacts = if let Some(endpoint) = self.endpoints.iter().find(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version).cloned() {
+                endpoint.media(workload, input.clone(), &self.config.root, job, attempt, &output).await?
+            } else {
+                let workflow = self.workflows.iter().find(|workflow| workflow.model_id == model && workflow.version == version).context("Exact ComfyUI workload not installed")?.clone();
+                self.comfy.as_mut().context("ComfyUI runtime is not configured")?.execute(&workflow, &input, job, attempt, output, scope.clone()).await?
+            };
             let inference_ms = super::timing::elapsed(inference_started);
+            let mut upload_config = self.config.clone();
+            upload_config.control_url = self.media_control_url.clone();
             let mut result = super::comfyui::upload_artifacts(
-                &self.config,
+                &upload_config,
                 worker,
                 session,
                 token,
@@ -772,6 +796,7 @@ impl Runtime {
             Ok(result)
         };
         let result = tokio::select! {biased;_=cancel.cancelled()=>Err(anyhow::anyhow!("Attempt cancelled")),_ = lease_expired(&mut lease,deadline)=>Err(anyhow::anyhow!("Attempt lease/deadline expired")),result=operation=>result};
+        drop(cleanup);
         if result.is_err() {
             self.stop().await;
         }
@@ -864,3 +889,6 @@ pub async fn bounded_json(response: reqwest::Response, limit: usize) -> Result<V
     }
     Ok(serde_json::from_slice(&bytes)?)
 }
+
+struct EndpointOutputCleanup(std::path::PathBuf);
+impl Drop for EndpointOutputCleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }

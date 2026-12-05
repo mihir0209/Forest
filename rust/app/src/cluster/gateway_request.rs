@@ -14,6 +14,7 @@ pub(super) fn endpoint(path: &str) -> Option<&'static str> {
         "/messages" | "/v1/messages" => Some("/v1/messages"),
         "/v1/responses" => Some("/v1/responses"),
         "/v1/responses/compact" => Some("/v1/responses/compact"),
+        "/audio/speech" | "/v1/audio/speech" => Some("/v1/audio/speech"),
         "/embeddings" | "/v1/embeddings" => Some("/v1/embeddings"),
         "/images/generations" | "/v1/images/generations" => Some("/v1/images/generations"),
         "/videos/generations" | "/v1/videos/generations" => Some("/v1/videos/generations"),
@@ -110,6 +111,10 @@ pub(super) fn normalize(
 ) -> Result<(Value, Format, &'static str, bool), String> {
     let streaming = raw["stream"].as_bool().unwrap_or(false);
     let (mut input, format, workload) = match endpoint {
+        "/v1/audio/speech" => {
+            speech_request(&raw).map_err(|error| error.to_string())?;
+            (raw, Format::Embedding, "audio")
+        }
         "/v1/embeddings" => {
             super::embeddings::request(&raw).map_err(|error| error.to_string())?;
             (raw, Format::Embedding, "embedding")
@@ -236,6 +241,17 @@ pub(super) fn normalize(
         input["stream"] = json!(runtime != "openai-compatible" || streaming);
     }
     Ok((input, format, workload, streaming))
+}
+
+pub(crate) fn speech_request(raw: &Value) -> anyhow::Result<crate::media::audio::AudioSpeechRequest> {
+    use anyhow::ensure;
+    ensure!(raw.as_object().is_some_and(|object| object.keys().all(|key| ["model", "input", "voice", "response_format", "speed"].contains(&key.as_str()))), "Unsupported speech option");
+    let request: crate::media::audio::AudioSpeechRequest = serde_json::from_value(raw.clone())?;
+    ensure!(!request.input.trim().is_empty() && request.input.len() <= 16384, "Speech input must contain 1 to 16384 bytes");
+    ensure!(request.voice.as_ref().is_none_or(|voice| !voice.is_empty() && voice.len() <= 128 && !voice.chars().any(char::is_control)), "Invalid speech voice");
+    ensure!(request.response_format.as_deref().is_none_or(|format| ["mp3", "wav", "flac", "aac", "opus", "ogg"].contains(&format)), "Unsupported speech output format");
+    ensure!(request.speed.is_none_or(|speed| speed.is_finite() && (0.25..=4.0).contains(&speed)), "Speech speed outside allowed range");
+    Ok(request)
 }
 
 #[cfg(test)]

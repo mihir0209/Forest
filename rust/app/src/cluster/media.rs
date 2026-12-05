@@ -201,7 +201,7 @@ impl Cluster {
         ensure!(
             matches!(
                 request.format.as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "mp4" | "webm"
+                "png" | "jpg" | "jpeg" | "webp" | "mp4" | "webm" | "mp3" | "wav" | "flac" | "aac" | "opus" | "ogg"
             ),
             "Unsupported output format"
         );
@@ -210,7 +210,7 @@ impl Cluster {
         super::store::guard(&transaction, &self.owner).await?;
         let row = transaction
             .query_opt(
-                "SELECT user_id,workload,cancel_requested,deadline_at>now() FROM jobs WHERE id=$1 AND status='RUNNING' FOR UPDATE",
+                "SELECT j.user_id,j.workload,j.cancel_requested,j.deadline_at>now(),m.runtime FROM jobs j JOIN model_versions m ON m.model_id=j.model_id AND m.version=j.model_version WHERE j.id=$1 AND j.status='RUNNING' FOR UPDATE OF j",
                 &[&request.job_id],
             )
             .await?
@@ -225,8 +225,11 @@ impl Cluster {
             .context("current attempt unavailable")?;
         let user_id: String = row.get(0);
         let workload: &str = row.get(1);
+        if row.get::<_, &str>(4) == "openai-compatible" || workload == "audio" {
+            ensure!(request.bytes <= 64 * 1024 * 1024 && request.artifact_index <= 3, "Endpoint artifact exceeds count or byte cap");
+        }
         ensure!(
-            matches!(workload, "image" | "video") && request.resource_type == workload,
+            matches!(workload, "image" | "video" | "audio") && request.resource_type == workload,
             "Output workload mismatch"
         );
         ensure!(
@@ -238,7 +241,8 @@ impl Cluster {
         ensure!(
             (workload == "image"
                 && matches!(request.format.as_str(), "png" | "jpg" | "jpeg" | "webp"))
-                || (workload == "video" && matches!(request.format.as_str(), "mp4" | "webm")),
+                || (workload == "video" && matches!(request.format.as_str(), "mp4" | "webm"))
+                || (workload == "audio" && matches!(request.format.as_str(), "mp3" | "wav" | "flac" | "aac" | "opus" | "ogg")),
             "Media format does not match workload"
         );
         let content_type = match request.format.as_str() {
@@ -247,6 +251,12 @@ impl Cluster {
             "webp" => "image/webp",
             "mp4" => "video/mp4",
             "webm" => "video/webm",
+            "mp3" => "audio/mpeg",
+            "wav" => "audio/wav",
+            "flac" => "audio/flac",
+            "aac" => "audio/aac",
+            "opus" => "audio/opus",
+            "ogg" => "audio/ogg",
             _ => unreachable!(),
         };
         let user = transaction
@@ -418,7 +428,7 @@ pub(crate) async fn settle_job_media(
     workload: &str,
     result: &mut Value,
 ) -> Result<()> {
-    if matches!(workload, "image" | "video") {
+    if matches!(workload, "image" | "video" | "audio") {
         ensure!(
             result
                 .as_object()
@@ -432,7 +442,7 @@ pub(crate) async fn settle_job_media(
         .cloned()
         .unwrap_or_default();
     ensure!(grants.len() <= 32, "too many media outputs");
-    if matches!(workload, "image" | "video") {
+    if matches!(workload, "image" | "video" | "audio") {
         ensure!(
             !grants.is_empty(),
             "media job completed without verified outputs"
@@ -442,6 +452,12 @@ pub(crate) async fn settle_job_media(
     }
     if grants.is_empty() {
         return Ok(());
+    }
+    let profile = tx.query_one("SELECT m.runtime,j.request_json::text FROM jobs j JOIN model_versions m ON m.model_id=j.model_id AND m.version=j.model_version WHERE j.id=$1", &[&job]).await?;
+    if profile.get::<_, &str>(0) == "openai-compatible" {
+        let request: Value = serde_json::from_str(profile.get(1))?;
+        let expected = if workload == "image" { request["input"]["n"].as_u64().unwrap_or(1) } else { 1 };
+        ensure!(grants.len() as u64 == expected && grants.len() <= 4, "Endpoint durable output count mismatch");
     }
     let owner: String = tx
         .query_one("SELECT user_id FROM jobs WHERE id=$1", &[&job])
@@ -528,8 +544,22 @@ mod tests {
 
 #[cfg(test)]
 #[path = "media_tests.rs"]
-mod integration_tests;
+pub(super) mod integration_tests;
 
 #[cfg(test)]
 #[path = "media_gateway_tests.rs"]
 mod gateway_tests;
+
+/// Return standard speech bytes only after the durable artifact has settled to this owner/job.
+pub(crate) async fn audio_response(cluster: &Cluster, actor: &str, result: &Value, job: &str, storage: Option<S3Storage>) -> Result<Response> {
+    let storage = storage.map(Ok).unwrap_or_else(S3Storage::from_env)?;
+    let assets = result["media_assets"].as_array().context("Audio asset missing")?;
+    ensure!(assets.len() == 1, "Speech requires one durable audio output");
+    let asset = assets[0]["id"].as_str().context("Audio asset identity missing")?;
+    let connection = cluster.pool()?.acquire().await?;
+    let row = connection.client().query_opt("SELECT g.object_key,a.bytes,a.format,g.sha256 FROM media_assets a JOIN media_upload_grants g ON g.asset_id=a.id WHERE a.id=$1 AND a.user_id=$2 AND a.job_id=$3 AND a.workload='audio' AND g.state='settled' AND (a.expires_at IS NULL OR a.expires_at>now()) AND EXISTS(SELECT 1 FROM users WHERE id=$2 AND status='active')", &[&asset,&actor,&job]).await?.context("Audio asset not found or not authorized")?;
+    let format: &str = row.get(2);
+    let bytes = storage.audio_bytes(row.get(0), row.get::<_,i64>(1) as u64, row.get(3), format).await?;
+    let mime = crate::media::audio::resolve_audio_content_type(Some(format));
+    Ok((StatusCode::OK, [(axum::http::header::CONTENT_TYPE,mime), (axum::http::header::CACHE_CONTROL,"no-store"), (axum::http::header::HeaderName::from_static("x-forest-job-id"),job)], bytes).into_response())
+}

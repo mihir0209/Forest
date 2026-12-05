@@ -25,7 +25,7 @@ WITH available AS MATERIALIZED (
     JOIN worker_models inventory ON inventory.worker_id = available.id
     JOIN model_versions profile ON profile.model_id = inventory.model_id AND profile.version = inventory.version
     WHERE inventory.state = 'active' AND inventory.verified_at IS NOT NULL
-      AND profile.workload = 'text' AND NOT profile.deprecated
+      AND (profile.workload = 'text' OR profile.runtime = 'openai-compatible' AND profile.manifest_json->'endpoint_profile'->'capabilities' ? 'chat') AND NOT profile.deprecated
       AND available.disk_free_bytes >= profile.min_disk_bytes
       AND available.free_vram >= CASE
           WHEN profile.runtime = 'openai-compatible' AND inventory.resource_class = 'endpoint' THEN 0
@@ -81,7 +81,10 @@ CROSS JOIN LATERAL (
                 ELSE GREATEST(1000, LEAST(3600000, COALESCE(measured.load_ms, 60000))) END AS load_ms
 ) predicted
 WHERE m.state = 'active' AND m.verified_at IS NOT NULL
-  AND m.resource_class = $9::text AND ($9::text <> 'endpoint' OR available.capacity = 1)
+  AND m.resource_class = $9::text AND ($9::text <> 'endpoint' OR (available.capacity = 1
+      AND m.endpoint_profile->'capabilities' ? CASE $7::text
+          WHEN 'text' THEN 'chat' WHEN 'embedding' THEN 'embedding' WHEN 'image' THEN 'image-generation'
+          WHEN 'video' THEN 'video-generation' WHEN 'audio' THEN 'audio-speech' ELSE 'unsupported' END))
   AND available.disk_free_bytes >= $4::bigint AND available.free_vram >= reservation.vram
 ORDER BY
     CASE WHEN $7 IN ('image', 'video') AND (SELECT count(*) FROM ready_text) = 1

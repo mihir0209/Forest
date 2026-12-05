@@ -11,7 +11,7 @@ use crate::{
 };
 use std::sync::atomic::Ordering;
 
-pub(super) fn state(db: Arc<Database>, config: Arc<Config>) -> AppState {
+pub(crate) fn state(db: Arc<Database>, config: Arc<Config>) -> AppState {
     let tracker = crate::combo_router::ComboTracker::new();
     AppState {
         db,

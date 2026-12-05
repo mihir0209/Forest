@@ -48,6 +48,7 @@ async fn bridge_inner(
     request: axum::http::Request<Body>,
     next: Next,
 ) -> Response {
+    let storage = request.extensions().get::<super::media_storage::S3Storage>().cloned();
     let path = request.uri().path().to_owned();
     if request.method() == Method::GET && ["/v1/models", "/api/v1/models"].contains(&path.as_str())
     {
@@ -312,6 +313,9 @@ async fn bridge_inner(
     } else {
         match wait(&cluster, &actor, &id).await {
             Ok(mut result) => {
+                if workload == "audio" {
+                    return super::media::audio_response(&cluster, &actor, &result, &id, storage).await.unwrap_or_else(api::error);
+                }
                 if matches!(workload, "text" | "embedding") {
                     if !result.is_object() {
                         return api::failure(StatusCode::BAD_GATEWAY, "invalid worker completion");
@@ -373,14 +377,14 @@ impl Cluster {
         let rows = connection.client().query("SELECT model_id,version,workload,manifest_json::text,min_vram_mb,min_disk_bytes,runtime FROM model_versions WHERE NOT deprecated ORDER BY model_id,version", &[]).await?;
         let mut models = Vec::new();
         for row in rows {
-            if row.get::<_, &str>(2) == "embedding" && row.get::<_, &str>(6) != "llama.cpp" { continue; }
+            if row.get::<_, &str>(2) == "embedding" && !["llama.cpp", "openai-compatible"].contains(&row.get::<_, &str>(6)) { continue; }
             let manifest: Value = serde_json::from_str(row.get(3))?;
-            let cold_vram = row.get::<_, i64>(4).max(1);
+            let cold_vram = if row.get::<_, &str>(6) == "openai-compatible" { 0 } else { row.get::<_, i64>(4).max(1) };
             let Ok(execution_vram) = execution_vram(&manifest, cold_vram) else {
                 continue;
             };
             let available: bool = connection.client().query_one("SELECT EXISTS(SELECT 1 FROM worker_models m JOIN workers w ON w.id=m.worker_id JOIN worker_sessions s ON s.session_id=w.active_session_id JOIN worker_credentials c ON c.id=s.credential_id JOIN cluster_master a ON a.singleton AND a.owner_id=s.master_id AND a.renewed_at>now()-interval '20 seconds' WHERE m.model_id=$1 AND m.version=$2 AND m.state='active' AND m.verified_at IS NOT NULL AND w.status='online' AND w.runtime_healthy AND NOT w.drained AND w.last_heartbeat_at>now()-interval '20 seconds' AND s.status='active' AND s.registered AND c.revoked_at IS NULL AND w.disk_free_bytes >= $3::bigint AND w.capacity > COALESCE((SELECT sum(l.slots_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0) AND w.vram_free_mb-COALESCE((SELECT sum(l.vram_mb_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0) >= CASE WHEN m.is_loaded THEN $4::bigint ELSE $5::bigint END AND NOT EXISTS(SELECT 1 FROM deployment_targets t WHERE t.worker_id=w.id AND t.status='RUNNING'))", &[&row.get::<_, &str>(0),&row.get::<_, &str>(1),&row.get::<_, i64>(5),&execution_vram,&cold_vram]).await?.get(0);
-            models.push(json!({"id":format!("cluster/{}@{}",row.get::<_, &str>(0),row.get::<_, &str>(1)),"object":"model","owned_by":"cluster","model_id":row.get::<_, &str>(0),"version":row.get::<_, &str>(1),"workload":row.get::<_, &str>(2),"available":available}));
+            models.push(json!({"id":format!("cluster/{}@{}",row.get::<_, &str>(0),row.get::<_, &str>(1)),"object":"model","owned_by":"cluster","model_id":row.get::<_, &str>(0),"version":row.get::<_, &str>(1),"workload":row.get::<_, &str>(2),"capabilities":manifest["endpoint_profile"]["capabilities"],"available":available}));
         }
         Ok(models)
     }

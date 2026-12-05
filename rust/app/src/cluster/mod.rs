@@ -2,7 +2,7 @@ pub mod api;
 pub mod media;
 mod media_storage;
 pub mod gateway;
-mod gateway_request;
+pub(crate) mod gateway_request;
 mod gateway_stream;
 pub(crate) mod embeddings;
 pub mod protocol;
@@ -220,3 +220,6 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod endpoint_multimodal_tests;

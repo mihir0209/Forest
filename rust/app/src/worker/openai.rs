@@ -9,6 +9,9 @@ use tokio::sync::mpsc;
 #[path = "openai_tls_tests.rs"]
 mod tls_tests;
 
+#[path = "openai_multimodal.rs"]
+mod multimodal;
+
 fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .no_proxy()
@@ -78,6 +81,7 @@ impl EndpointRuntime {
     }
 
     pub async fn execute(&self, mut input: Value, output: &mpsc::Sender<Value>) -> Result<Value> {
+        ensure!(self.profile.supports("text"), "Endpoint chat capability unavailable");
         let request = input
             .as_object_mut()
             .context("Endpoint requires a chat request object")?;

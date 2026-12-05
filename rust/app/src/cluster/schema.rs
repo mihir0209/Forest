@@ -1,4 +1,4 @@
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -44,7 +44,7 @@ DO $$ BEGIN
 END $$;
 CREATE TABLE IF NOT EXISTS model_versions (
     id TEXT PRIMARY KEY, model_id TEXT NOT NULL, version TEXT NOT NULL,
-    workload TEXT NOT NULL CHECK(workload IN ('text','image','video','embedding')),
+    workload TEXT NOT NULL CHECK(workload IN ('text','image','video','embedding','audio')),
     runtime TEXT NOT NULL CHECK(runtime IN ('llama.cpp','comfyui','openai-compatible')), manifest_json JSONB NOT NULL,
     manifest_sha256 TEXT NOT NULL, signature_b64 TEXT NOT NULL,
     min_vram_mb BIGINT NOT NULL CHECK(min_vram_mb >= 0), min_disk_bytes BIGINT NOT NULL CHECK(min_disk_bytes >= 0),
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS worker_models (
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), api_key_id TEXT REFERENCES "apiKeys"(id) ON DELETE SET NULL,
-    idempotency_key TEXT, workload TEXT NOT NULL CHECK(workload IN ('text','image','video','embedding')),
+    idempotency_key TEXT, workload TEXT NOT NULL CHECK(workload IN ('text','image','video','embedding','audio')),
     model_id TEXT NOT NULL, model_version TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'QUEUED' CHECK(status IN ('QUEUED','RESERVED','RUNNING','SUCCEEDED','FAILED','CANCELLED','INTERRUPTED')),
     request_json JSONB NOT NULL, result_json JSONB, error_json JSONB, priority INTEGER NOT NULL DEFAULT 0,
@@ -109,9 +109,9 @@ CREATE TABLE IF NOT EXISTS operation_events (
 );
 CREATE TABLE IF NOT EXISTS media_assets (
     id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), worker_id TEXT NOT NULL REFERENCES workers(id),
-    user_id TEXT NOT NULL REFERENCES users(id), workload TEXT NOT NULL CHECK(workload IN ('image','video')),
+    user_id TEXT NOT NULL REFERENCES users(id), workload TEXT NOT NULL CHECK(workload IN ('image','video','audio')),
     provider TEXT NOT NULL CHECK(provider IN ('cloudinary','s3')), public_id TEXT NOT NULL,
-    resource_type TEXT NOT NULL CHECK(resource_type IN ('image','video')), format TEXT NOT NULL,
+    resource_type TEXT NOT NULL CHECK(resource_type IN ('image','video','audio')), format TEXT NOT NULL,
     bytes BIGINT NOT NULL CHECK(bytes >= 0), width INTEGER CHECK(width > 0), height INTEGER CHECK(height > 0),
     duration_secs DOUBLE PRECISION CHECK(duration_secs >= 0), delivery_meta_json JSONB NOT NULL DEFAULT '{}',
     expires_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(provider,public_id)
@@ -120,8 +120,8 @@ CREATE TABLE IF NOT EXISTS media_upload_grants (
     id TEXT PRIMARY KEY, asset_id TEXT NOT NULL UNIQUE,
     job_id TEXT NOT NULL REFERENCES jobs(id), attempt_id TEXT NOT NULL REFERENCES job_attempts(attempt_id),
     worker_id TEXT NOT NULL REFERENCES workers(id), session_id TEXT NOT NULL REFERENCES worker_sessions(session_id),
-    user_id TEXT NOT NULL REFERENCES users(id), workload TEXT NOT NULL CHECK(workload IN ('image','video')),
-    resource_type TEXT NOT NULL CHECK(resource_type IN ('image','video')), format TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id), workload TEXT NOT NULL CHECK(workload IN ('image','video','audio')),
+    resource_type TEXT NOT NULL CHECK(resource_type IN ('image','video','audio')), format TEXT NOT NULL,
     object_key TEXT NOT NULL UNIQUE, sha256 TEXT NOT NULL CHECK(sha256 ~ '^[0-9a-f]{64}$'),
     bytes BIGINT NOT NULL CHECK(bytes > 0), artifact_index INTEGER NOT NULL CHECK(artifact_index BETWEEN 0 AND 31),
     state TEXT NOT NULL CHECK(state IN ('authorized','verified','settled','expired')),
@@ -282,7 +282,26 @@ DO $$ DECLARE legacy RECORD; BEGIN
         ALTER TABLE deployments ADD CONSTRAINT deployments_action_v12 CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','GET_STATUS','EXECUTE_COMMAND'));
     END IF;
 END $$;
-INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','12') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+DO $$ DECLARE target TEXT; column_name TEXT; old RECORD; BEGIN
+    FOREACH target IN ARRAY ARRAY['model_versions','jobs','media_assets','media_upload_grants'] LOOP
+        FOREACH column_name IN ARRAY ARRAY['workload','resource_type'] LOOP
+            IF EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=target::regclass AND attname=column_name) THEN
+                FOR old IN SELECT conname FROM pg_constraint WHERE conrelid=target::regclass AND contype='c'
+                    AND conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=target::regclass AND attname=column_name)]
+                    AND position('audio' IN pg_get_constraintdef(oid))=0
+                LOOP EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I',target,old.conname); END LOOP;
+                IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=target::regclass AND conname=target||'_'||column_name||'_v13') THEN
+                    IF target IN ('model_versions','jobs') THEN
+                        EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK(%I IN (''text'',''embedding'',''image'',''video'',''audio''))',target,target||'_'||column_name||'_v13',column_name);
+                    ELSE
+                        EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK(%I IN (''image'',''video'',''audio''))',target,target||'_'||column_name||'_v13',column_name);
+                    END IF;
+                END IF;
+            END IF;
+        END LOOP;
+    END LOOP;
+END $$;
+INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','13') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
 "#;
 
 pub async fn migrate(client: &mut tokio_postgres::Client) -> anyhow::Result<()> {
