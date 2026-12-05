@@ -1,5 +1,5 @@
 use super::{AttemptIdentity, Journal, Telemetry};
-use crate::cluster::protocol;
+use crate::cluster::{protocol, diagnostics::SessionEnd};
 use anyhow::{Context, Result, ensure};
 use futures_util::SinkExt;
 use serde_json::{Value, json};
@@ -80,7 +80,7 @@ pub(super) async fn run(
             let operation = frame.data["operation_id"].as_str().map(str::to_owned);
             super::send(&mut sink,protocol::envelope(&frame.kind,&state.session,frame.data)).await?;
             if frame.kind=="OP_RESULT" {
-                state.terminal_sent.try_send(format!("operation:{}",operation.context("Missing operation receipt identity")?)).context("Operation receipt backpressure")?;
+                state.terminal_sent.try_send(format!("operation:{}",operation.context("Missing operation receipt identity")?)).context(SessionEnd::ChannelClosed)?;
             }
             continue;
         }
@@ -91,7 +91,7 @@ pub(super) async fn run(
                 state
                     .terminal_sent
                     .try_send(attempt)
-                    .context("Terminal receipt backpressure")?;
+                    .context(SessionEnd::ChannelClosed)?;
             }
         }
     }
@@ -145,7 +145,8 @@ async fn write_attempt(
         Ok(Some(frame.identity.attempt_id))
     })
     .await
-    .context("Control socket write timed out")?
+    .context(SessionEnd::SendFailure)?
+    .context(SessionEnd::SendFailure)
 }
 
 #[cfg(test)]

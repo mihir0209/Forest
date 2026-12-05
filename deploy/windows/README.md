@@ -57,7 +57,9 @@ registration process. The credential is passed directly to Task Scheduler
 in memory, never in the 9r/PowerShell command line or a file. Registration uses
 an at-startup trigger with a 45-second delay, Limited run level, IgnoreNew,
 restart on failure (up to 999 attempts, one-minute intervals), and no execution
-time limit. The startup log rolls over at 16 MiB and keeps one previous file. Set
+time limit. At startup and restart the wrapper checks the startup log against
+16 MiB and rotates it, keeping one previous file. It does not continuously cap
+the log during a single run; continuous rotation remains deferred. Set
 `FOREST_CONTROL_URL` in the task environment to override the protected JSON
 endpoint; startup/reload validates it as strict WSS. Policy failures require IT;
 the script never substitutes a different logon type.

@@ -120,6 +120,12 @@ pub(crate) fn failure(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({"error":message}))).into_response()
 }
 pub(crate) fn error(error: anyhow::Error) -> Response {
+    if error.is::<super::store::UnsupportedWorkload>() {
+        return failure(StatusCode::BAD_REQUEST, "unsupported model workload or capability");
+    }
+    if error.is::<tokio_postgres::Error>() {
+        return failure(StatusCode::SERVICE_UNAVAILABLE, "cluster unavailable");
+    }
     let message = error.to_string();
     if message == "cluster job failed" {
         return failure(StatusCode::BAD_GATEWAY, "cluster job failed");

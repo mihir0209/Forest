@@ -11,6 +11,7 @@ pub mod schema;
 pub mod store;
 mod dashboard;
 pub mod ws;
+pub(crate) mod diagnostics;
 pub mod signing;
 pub mod deployments;
 mod lifecycle_api;

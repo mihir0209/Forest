@@ -412,6 +412,100 @@ chronological order. Each row states the decision and the consequence if wrong.
 | 9, 09:31Z | Interpret the latest request as three Azure workers, two Windows and one Linux, plus the local master. Keep the same RG and expiry. | This adds one CPU VM for the remainder of the bounded trial. Treating the master as one of the requested workers would fail the named OS counts. |
 | 10, 10:50Z | Permit only owned private `/var/lib/<service>` state roots, fixing the documented systemd path mismatch. | An overly broad exception would admit system/shared roots. Ownership, private mode, traversal, and link checks remain required. |
 | 11, 11:20Z | Regenerate Task 4's stale two-Linux wording to require the final two-Windows/one-Linux topology. | Using stale requirements would report incomplete topology as complete acceptance. No expiry extension accompanied the correction. |
+| 12, final repair | Repair the inherited owning WebSocket/admission paths in one final wave and add actual-master/PostgreSQL/native-worker concurrency and restart regressions. These paths are required for the authorized recovery goal. | A broader local repair could introduce regressions; focused behavior tests and independent scoped review constrain it. No new cloud trial, security relaxation or deadline change is authorized. |
 
 Local decisions after those rulings corrected failed setup/test assumptions as
 described above. None converts a failed live acceptance assertion into a pass.
+
+## Local runtime repair evidence after the deleted trial
+
+The final repair wave is based on `deb1abc8129dd36efcc7a9f9f7e3c9eec00e71f5`.
+It accepts valid WebSocket Pong without renewing application leases, records
+fixed safe session/job failure categories, and returns 400 for an existing
+model's unsupported workload or capability. Windows startup-log documentation
+now describes rotation checks at startup/restart and the deferred continuous
+rotation limit.
+
+The following evidence is **local integration evidence**. It uses real
+PostgreSQL, master HTTP/WebSocket sockets, in-process native Rust worker
+connection loops, and a deterministic HTTP endpoint fixture. It does not run
+new OS worker services, execute a Windows binary, perform GPU inference, contact
+an external model provider, or create a new cloud trial. The test-only explicit
+loopback connection helper leaves production CLI WSS validation intact. No
+heartbeat, lease, retry, fencing, approval or native GPU gate was relaxed.
+
+| Local check | Result | Observable evidence |
+| --- | --- | --- |
+| Pong, heartbeat and fenced work on actual master | PASS | Regression failed before repair, then passed; heartbeat and 302-frame text completion persist on the same registered session after Pong. A replaced session's job frame remains rejected. |
+| Three workers, two signed endpoint profiles, six concurrent ~3 s jobs | PASS | Six successes, six attempts, three overlapping fixture requests, all three workers used, exact model results, contiguous durable attempt events, no unexpected reconnect/expired lease, one slot per worker. |
+| Controlled channel loss | PASS | All three native loops reconnect; subsequent exact-model work completes in one attempt. |
+| In-flight master replacement | PASS | Interrupted attempt plus successful retry: exactly two attempts within stored maximum three; success in 23.270 s on the initial full-run receipt. Old lease safety remains intact. |
+| Direct jobs and gateway unsupported workloads | PASS | Six image/video/embedding requests return 400; zero jobs/attempts and zero endpoint generation calls before supported text is exercised. |
+| Unavailable model and DB ownership loss | PASS | Missing identity and actual isolated PostgreSQL owner-connection loss retain 503; readiness is 503 during recovery; workers recover and supported text succeeds. |
+| Safe diagnostic categories | PASS | Actual master distinguishes malformed frame, remote close, application rejection, stale frame and database failure. Native worker distinguishes malformed master output, transport/channel loss and local shutdown. Unsafe peer identifier is omitted. |
+| Runtime/provider failure diagnostic | PASS | Every attempt carries fixed `runtime_failed`; all three permitted failure attempts are retained. No fixture credential, endpoint/control URL, body or arbitrary close reason appears in captured diagnostics. |
+
+Validation used the supplied disposable PostgreSQL fixture and isolated schemas.
+Every Cargo command ran sequentially with `--locked` and the normal host queue.
+The initial full invocation was:
+
+```sh
+cargo test --locked --manifest-path rust/app/Cargo.toml -- --test-threads=2
+```
+
+It passed 561 tests across its first ten targets. The new runtime target then
+reported three passes and one failure **during schema teardown**, after all
+fleet completion/recovery assertions had passed. Dropping its isolated schema
+deadlocked with a master disconnect query still draining. The test fixture now
+waits at most eight seconds for the actual `Cluster` weak reference to become
+unupgradeable after joining workers, stopping its listener and cutting channels;
+only then does it delete its schema. This changes no production behavior.
+
+The affected target and targets not reached by the initial command were run as:
+
+```sh
+cargo test --locked --manifest-path rust/app/Cargo.toml \
+  --test forest_runtime_recovery --test forest_scheduler \
+  --test forest_security --test forest_worker --test pg_live_bench \
+  --test rate_limit_bench -- --test-threads=2
+cargo test --locked --manifest-path rust/app/Cargo.toml --doc -- --test-threads=2
+```
+
+They passed 53 tests and zero doctests. Combined completed coverage is **614
+unique tests passed, zero failed, zero ignored across 17 targets**. This is a
+failed initial full invocation followed by a successful affected-target rerun
+and continuation; it is not a single clean full-suite invocation. The original
+failure receipt remains in the local repair report. The Python acceptance
+harness did not change, and its historical twenty-test receipt was not rerun.
+
+The exact runtime/test source set is identified by SHA-256
+`f91413b2f45fe6a24054d5cb3f3a1b912b9d8f9ab6877cc05603c165b666f14c`;
+the adjacent JSON lists the ordered paths and digest encoding. Final build
+receipts are recorded separately below.
+
+These local results leave the historical Azure checks, source snapshot and
+binary hashes above unchanged. In particular, the four failed live gates and
+all hardware/deployment/timer `UNVERIFIED` outcomes remain open. There is still
+no frame trace establishing Pong as the cause of the Azure failures.
+
+Both local build checks passed:
+
+```sh
+cargo build --locked --manifest-path rust/app/Cargo.toml --bin 9r
+cargo build --locked --manifest-path rust/app/Cargo.toml \
+  --target x86_64-pc-windows-gnu --bin 9r \
+  --config 'profile.dev.split-debuginfo="off"'
+```
+
+The Windows build used process-local `PATH`, target linker, `CC` and `AR` pointing
+to the existing `forest-windows-toolchain`. It emitted six pre-existing Windows
+unused-import/variable warnings and finished in 41.04 s; the Linux build finished
+in 0.11 s. No Rust flags, committed split-debuginfo override or gate bypass was
+used. The local Linux SHA-256 is
+`3309a638bf2ed88316ce9fb46f00009cb8f4efcf16d07dbd502060bf0391bd66`;
+the Windows GNU cross-build SHA-256 is
+`4a33791775a9b7736dad65201110affe98ca73c361a990f85ca9af8e134b70d4`.
+These artifacts were built from the repair working tree before commit, so
+embedded Git metadata may retain the base HEAD. The source-set digest above
+identifies the tested source; the original Azure artifact hashes remain in the
+historical record. Neither new artifact was deployed to the deleted trial VMs.

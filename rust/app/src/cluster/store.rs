@@ -43,6 +43,15 @@ pub struct WorkerAuth {
     pub reconnect_token: Option<String>,
 }
 
+#[derive(Debug)]
+pub(crate) struct UnsupportedWorkload;
+impl std::fmt::Display for UnsupportedWorkload {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("unsupported model workload or capability")
+    }
+}
+impl std::error::Error for UnsupportedWorkload {}
+
 impl Cluster {
     pub async fn enroll(&self, worker: &str, actor: &str) -> Result<String> {
         ensure!(
@@ -429,14 +438,19 @@ impl Cluster {
                 );
             }
         }
-        let approved = transaction.query_opt("SELECT manifest_json::text,min_vram_mb,runtime FROM model_versions WHERE model_id=$1 AND version=$2 AND workload=$3 AND NOT deprecated", &[&model,&version,&workload]).await?.ok_or_else(|| anyhow::anyhow!("model/version/workload unavailable"))?;
+        let approved = transaction.query_opt("SELECT manifest_json::text,min_vram_mb,runtime,workload FROM model_versions WHERE model_id=$1 AND version=$2 AND NOT deprecated", &[&model,&version]).await?.ok_or_else(|| anyhow::anyhow!("model/version unavailable"))?;
+        if approved.get::<_, &str>(3) != workload {
+            return Err(UnsupportedWorkload.into());
+        }
         if workload == "embedding" { ensure!(approved.get::<_, &str>(2) == "llama.cpp", "Unsupported embedding runtime"); }
         let manifest: Value = serde_json::from_str(approved.get(0))?;
         super::scheduler::execution_vram(&manifest, approved.get(1))?;
         if approved.get::<_, &str>(2) == "openai-compatible" {
             let profile: super::signing::EndpointMetadata = serde_json::from_value(manifest["endpoint_profile"].clone())?;
             profile.validate()?;
-            ensure!(manifest["runtime"] == "openai-compatible" && workload == "text" && (request["input"]["stream"] != true || profile.capabilities.iter().any(|value| value == "chat-stream")), "Unsupported endpoint workload/capability");
+            if !(manifest["runtime"] == "openai-compatible" && workload == "text" && (request["input"]["stream"] != true || profile.capabilities.iter().any(|value| value == "chat-stream"))) {
+                return Err(UnsupportedWorkload.into());
+            }
         }
         super::quotas::admit(&transaction, actor, &policy, request).await?;
         let id = protocol::identifier();

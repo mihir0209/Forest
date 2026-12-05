@@ -128,8 +128,10 @@ to the approved installation rather than installing them automatically:
 
 The checked-in [worker unit](systemd/9router-worker.service) provides a complete
 example with a bounded restart rate and journald log rate. Install and enable it
-only through the approved host-management process. Windows startup output rolls
-over at 16 MiB and retains one previous log file.
+only through the approved host-management process. At startup and restart, the
+Windows wrapper checks whether startup output has reached 16 MiB and rotates it,
+retaining one previous log file. It does not continuously cap output during a
+single run; continuous rotation remains deferred.
 Keep `StateDirectoryMode=0700`: systemd otherwise applies its default 0755 on
 service startup, which fails the worker's private service-state validation.
 

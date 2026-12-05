@@ -6,7 +6,7 @@ use super::{
     secrets,
     telemetry::Telemetry,
 };
-use crate::cluster::protocol::{self, Frame};
+use crate::cluster::{protocol::{self, Frame}, diagnostics::{SessionEnd, SessionLog}};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -331,67 +331,79 @@ async fn session(
     replacement: Option<&str>,
     transport: &ControlTransport,
 ) -> Result<()> {
-    let socket_config = WebSocketConfig::default()
-        .max_message_size(Some(protocol::MAX_FRAME_BYTES))
-        .max_frame_size(Some(protocol::MAX_FRAME_BYTES));
-    let mut socket = tokio::select! {
-        _ = shutdown.cancelled() => return Ok(()),
-        connected = tokio::time::timeout(Duration::from_secs(10), transport.connect(url, socket_config)) => connected.context("Control connection timed out")?.context("Control TLS/WebSocket connection failed")?,
-    };
-    let token = secrets::load_token(&config.root.join("config/worker.token"))?;
-    let auth = protocol::envelope(
-        "AUTH",
-        "",
-        json!({"worker_id":config.worker_id,"token":validate_token(&token)?}),
-    );
-    send(&mut socket, auth).await?;
-    let welcome = tokio::time::timeout(Duration::from_secs(5), socket.next())
+    let mut record = SessionLog::new("worker");
+    record.worker = Some(config.worker_id.clone());
+    let result = async {
+        let socket_config = WebSocketConfig::default()
+            .max_message_size(Some(protocol::MAX_FRAME_BYTES))
+            .max_frame_size(Some(protocol::MAX_FRAME_BYTES));
+        let mut socket = tokio::select! {
+            _ = shutdown.cancelled() => return Ok(()),
+            connected = tokio::time::timeout(Duration::from_secs(10), transport.connect(url, socket_config)) => connected.context(SessionEnd::TransportFailure)?.context(SessionEnd::TransportFailure)?,
+        };
+        let token = secrets::load_token(&config.root.join("config/worker.token"))?;
+        let auth = protocol::envelope(
+            "AUTH",
+            "",
+            json!({"worker_id":config.worker_id,"token":validate_token(&token)?}),
+        );
+        send(&mut socket, auth).await?;
+        let welcome = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .context(SessionEnd::AuthenticationTimeout)?
+            .context(SessionEnd::RemoteEof)?.context(SessionEnd::TransportFailure)?;
+        let Message::Text(text) = welcome else {
+            return Err(SessionEnd::AuthenticationRejected.into())
+        };
+        let welcome = Frame::decode_master(&text).context(SessionEnd::MalformedFrame)?;
+        ensure!(
+            welcome.kind == "AUTH_OK"
+                && welcome.data["worker_id"] == config.worker_id
+                && welcome.data["heartbeat_seconds"] == 5
+                && welcome.data["stale_seconds"] == 20,
+            "Invalid AUTH_OK"
+        );
+        if let Some(token) = welcome.data["reconnect_token"].as_str() {
+            secrets::replace_token(&config.root.join("config/worker.token"), token.as_bytes())
+                .map_err(|_| CredentialPersistenceFailure)?;
+        }
+        let session = welcome.session_id;
+        record.session = Some(session.clone());
+        let current_token = secrets::load_token(&config.root.join("config/worker.token"))?;
+        let worker_token = Arc::new(zeroize::Zeroizing::new(
+            validate_token(&current_token)?.to_owned(),
+        ));
+        let metrics = telemetry.borrow().clone();
+        let register = json!({"hostname":super::telemetry::hostname(),"os_info":std::env::consts::OS,"models":runtime.as_ref().context("Runtime missing")?.inventory(),"command_profiles":super::commands::inventory(config)?,"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":journal.active_attempts()?,"telemetry":metrics});
+        send(
+            &mut socket,
+            protocol::envelope("REGISTER", &session, register),
+        )
+        .await?;
+        let (sink, source) = socket.split();
+        registered_session(
+            config,
+            session,
+            worker_token,
+            sink,
+            source,
+            runtime,
+            journal,
+            telemetry,
+            healthy,
+            shutdown,
+            replacement,
+            vec![zeroize::Zeroizing::new(validate_token(&token)?.to_owned())],
+        )
         .await
-        .context("AUTH timed out")?
-        .context("Control connection closed")??;
-    let Message::Text(text) = welcome else {
-        bail!("Expected AUTH_OK text frame")
+    }.await;
+    record.reason = match &result {
+        Ok(()) => SessionEnd::LocalShutdown,
+        Err(error) if error.is::<RestartAgent>() => SessionEnd::LocalRestart,
+        Err(error) if error.is::<CredentialPersistenceFailure>() || error.is::<rusqlite::Error>() => SessionEnd::LocalStateFailure,
+        Err(error) => error.downcast_ref::<SessionEnd>().copied().unwrap_or(SessionEnd::ApplicationRejected),
     };
-    let welcome = Frame::decode_master(&text)?;
-    ensure!(
-        welcome.kind == "AUTH_OK"
-            && welcome.data["worker_id"] == config.worker_id
-            && welcome.data["heartbeat_seconds"] == 5
-            && welcome.data["stale_seconds"] == 20,
-        "Invalid AUTH_OK"
-    );
-    if let Some(token) = welcome.data["reconnect_token"].as_str() {
-        secrets::replace_token(&config.root.join("config/worker.token"), token.as_bytes())
-            .map_err(|_| CredentialPersistenceFailure)?;
-    }
-    let session = welcome.session_id;
-    let current_token = secrets::load_token(&config.root.join("config/worker.token"))?;
-    let worker_token = Arc::new(zeroize::Zeroizing::new(
-        validate_token(&current_token)?.to_owned(),
-    ));
-    let metrics = telemetry.borrow().clone();
-    let register = json!({"hostname":super::telemetry::hostname(),"os_info":std::env::consts::OS,"models":runtime.as_ref().context("Runtime missing")?.inventory(),"command_profiles":super::commands::inventory(config)?,"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":journal.active_attempts()?,"telemetry":metrics});
-    send(
-        &mut socket,
-        protocol::envelope("REGISTER", &session, register),
-    )
-    .await?;
-    let (sink, source) = socket.split();
-    registered_session(
-        config,
-        session,
-        worker_token,
-        sink,
-        source,
-        runtime,
-        journal,
-        telemetry,
-        healthy,
-        shutdown,
-        replacement,
-        vec![zeroize::Zeroizing::new(validate_token(&token)?.to_owned())],
-    )
-    .await
+    result
 }
 
 async fn registered_session(
@@ -452,7 +464,9 @@ async fn registered_session(
                     pending.cancel.cancel();
                     if let Some(runtime) = runtime.as_mut() { runtime.stop().await; }
                     let identity = pending.identity.as_ref().context("Pending attempt identity missing")?;
-                    let payload = json!({"reason":"Worker execution stopped or failed its runtime/lease safety gate","cancelled":pending.cancelled_by_master});
+                    let reason = execution_failure(pending);
+                    tracing::warn!(worker = %config.worker_id, session = crate::cluster::diagnostics::safe_id(Some(&session)), reason, "Forest job execution failed");
+                    let payload = json!({"reason":"Worker execution stopped or failed its runtime/lease safety gate","error_code":reason,"cancelled":pending.cancelled_by_master});
                     journal.finish_attempt(&identity.attempt_id, OperationState::Failed, Some(&payload.to_string()))?;
                     emit(&outgoing, identity, "JOB_FAILED", payload, pending.fence.as_ref())?;
                     pending.failure_queued = true;
@@ -461,10 +475,10 @@ async fn registered_session(
             tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => return Ok(()),
-                _ = tokio::time::sleep_until(master_by) => bail!("Master lease channel stale"),
-                result = &mut writer.0 => { result??; bail!("Control writer stopped"); }
+                _ = tokio::time::sleep_until(master_by) => return Err(SessionEnd::LeaseChannelTimeout.into()),
+                result = &mut writer.0 => { result.context(SessionEnd::ChannelClosed)??; return Err(SessionEnd::ChannelClosed.into()); }
                 terminal = terminals.recv() => {
-                    let attempt = terminal.context("Control writer receipt channel closed")?;
+                    let attempt = terminal.context(SessionEnd::ChannelClosed)?;
                     if let Some(id)=attempt.strip_prefix("operation:") {
                         if operation.as_ref().is_some_and(|operation|operation.signed.operation.operation_id==id && operation.task.is_none()) {
                             operation.take();
@@ -477,8 +491,15 @@ async fn registered_session(
                     if operation.is_none() && runtime.as_mut().is_some_and(|runtime| !runtime.healthy()) { start_warmup(runtime, &mut active)?; }
                 }
                 frame = source.next() => {
-                    let frame = match frame { Some(Ok(Message::Text(text))) => Frame::decode_master(&text)?, Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue, _ => bail!("Control connection closed") };
-                    ensure!(frame.session_id == session, "Stale master session");
+                    let frame = match frame {
+                        Some(Ok(Message::Text(text))) => Frame::decode_master(&text).context(SessionEnd::MalformedFrame)?,
+                        Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
+                        Some(Ok(Message::Close(_))) => return Err(SessionEnd::RemoteClose.into()),
+                        Some(Ok(_)) => return Err(SessionEnd::UnsupportedFrame.into()),
+                        Some(Err(_)) => return Err(SessionEnd::TransportFailure.into()),
+                        None => return Err(SessionEnd::RemoteEof.into()),
+                    };
+                    if frame.session_id != session { return Err(SessionEnd::StaleFrame.into()); }
                     match frame.kind.as_str() {
                         "RECONCILE" => {
                             ensure!(frame.data["unknown_attempt_action"] == "cancel", "Unsupported reconciliation policy");
@@ -605,7 +626,11 @@ async fn registered_session(
                                 if let Some(timing) = timing { payload["timing"] = timing; }
                                 ("JOB_COMPLETE", OperationState::Succeeded, payload)
                             },
-                            _ => ("JOB_FAILED", OperationState::Failed, json!({"reason":"Worker execution stopped or failed its runtime/lease safety gate","cancelled":completed.cancelled_by_master})),
+                            _ => {
+                                let reason = execution_failure(completed);
+                                tracing::warn!(worker = %config.worker_id, session = crate::cluster::diagnostics::safe_id(Some(&session)), reason, "Forest job execution failed");
+                                ("JOB_FAILED", OperationState::Failed, json!({"reason":"Worker execution stopped or failed its runtime/lease safety gate","error_code":reason,"cancelled":completed.cancelled_by_master}))
+                            },
                         };
                         journal.finish_attempt(&identity.attempt_id, state, Some(&payload.to_string()))?;
                         emit(&outgoing, identity, kind, payload, completed.fence.as_ref())?;
@@ -666,6 +691,14 @@ async fn registered_session(
     result
 }
 
+fn execution_failure(active: &Active) -> &'static str {
+    if active.cancelled_by_master { "master_cancelled" }
+    else if Instant::now() >= active.deadline { "job_deadline" }
+    else if Instant::now() >= *active.lease.borrow() { "lease_expired" }
+    else if active.cancel.is_cancelled() { "execution_cancelled" }
+    else { "runtime_failed" }
+}
+
 fn start_warmup(runtime: &mut Option<Runtime>, active: &mut Option<Active>) -> Result<()> {
     let owned = runtime.as_ref().context("Runtime missing")?;
     let inventory = owned.inventory();
@@ -711,7 +744,7 @@ async fn operation_finished(operation:&mut Option<OperationTask>)->Result<(Runti
 }
 
 async fn emit_raw(outgoing:&mpsc::Sender<writer::Outbound>,session:&str,kind:&str,data:Value)->Result<()> {
-    outgoing.send(writer::Outbound {identity:AttemptIdentity {job_id:String::new(),attempt_id:String::new(),lease_id:String::new(),session_id:session.into()},kind:kind.into(),data,fence:None}).await.context("Operation socket queue closed")
+    outgoing.send(writer::Outbound {identity:AttemptIdentity {job_id:String::new(),attempt_id:String::new(),lease_id:String::new(),session_id:session.into()},kind:kind.into(),data,fence:None}).await.context(SessionEnd::ChannelClosed)
 }
 
 async fn emit_operation(outgoing:&mpsc::Sender<writer::Outbound>,session:&str,mut event:Value)->Result<()> {
@@ -751,7 +784,7 @@ fn emit(
             data,
             fence: fence.cloned(),
         })
-        .map_err(|_| anyhow::anyhow!("Control output backpressure; execution must stop"))
+        .map_err(|_| anyhow::Error::from(SessionEnd::ChannelClosed))
 }
 
 fn emit_runtime_output(
@@ -796,6 +829,6 @@ async fn send(
         sink.send(Message::Text(frame.to_string().into())),
     )
     .await
-    .context("Control socket write timed out")??;
+    .context(SessionEnd::SendFailure)?.context(SessionEnd::SendFailure)?;
     Ok(())
 }

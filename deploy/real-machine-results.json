@@ -120,5 +120,197 @@
     "temporary_tls_transport": "STOPPED",
     "cleanup_timers": "STOPPED",
     "disposable_postgresql": "Temporarily retained for final regression"
+  },
+  "local_final_repair": {
+    "scope": "local-real-postgresql-master-sockets-and-in-process-native-rust-worker-loops",
+    "historical_azure_outcomes_unchanged": true,
+    "historical_cause_of_live_failures": "UNVERIFIED",
+    "base_commit": "deb1abc8129dd36efcc7a9f9f7e3c9eec00e71f5",
+    "tested_working_tree": {
+      "sha256": "f91413b2f45fe6a24054d5cb3f3a1b912b9d8f9ab6877cc05603c165b666f14c",
+      "digest_encoding": "For each ordered UTF-8 path: path bytes, NUL, complete file bytes, NUL; concatenate and SHA-256.",
+      "paths": [
+        "rust/app/src/cluster/api.rs",
+        "rust/app/src/cluster/mod.rs",
+        "rust/app/src/cluster/store.rs",
+        "rust/app/src/cluster/ws.rs",
+        "rust/app/src/cluster/diagnostics.rs",
+        "rust/app/src/worker/connection.rs",
+        "rust/app/src/worker/connection_writer.rs",
+        "rust/app/tests/forest_master.rs",
+        "rust/app/tests/forest_runtime_recovery.rs"
+      ]
+    },
+    "fixes": [
+      "I1 valid Pong retained on authenticated master session without lease renewal",
+      "I2 fixed safe master/worker session and runtime failure categories",
+      "I3 unsupported exact-model workload/capability returns400 before creation",
+      "M1 untrack scratch report while preserving local review copy",
+      "M2 startup/restart-only log rotation wording"
+    ],
+    "checks": [
+      {
+        "check": "actual-master-pong-heartbeat-fenced-work",
+        "status": "PASS",
+        "red_passed": 0,
+        "red_failed": 1,
+        "green_passed": 1,
+        "green_failed": 0,
+        "old_session_rejected": true
+      },
+      {
+        "check": "three-native-loops-two-signed-profiles-six-delayed-jobs",
+        "status": "PASS",
+        "workers": 3,
+        "profiles": 2,
+        "jobs_succeeded": 6,
+        "attempts": 6,
+        "extra_attempts": 0,
+        "unexpected_reconnects": 0,
+        "expired_leases": 0,
+        "worker_max_slots": 1,
+        "concurrent_fixture_requests": 3,
+        "exact_results": true,
+        "contiguous_attempt_events": true,
+        "initial_full_receipt_ms": 6225
+      },
+      {
+        "check": "controlled-byte-channel-loss-and-recovery",
+        "status": "PASS",
+        "reconnected_workers": 3,
+        "post_recovery_job_attempts": 1
+      },
+      {
+        "check": "inflight-master-replacement",
+        "status": "PASS",
+        "attempts": 2,
+        "stored_max_attempts": 3,
+        "old_status": "INTERRUPTED",
+        "retry_status": "SUCCEEDED",
+        "initial_full_receipt_ms": 23270
+      },
+      {
+        "check": "unsupported-image-video-embedding-on-direct-and-gateway",
+        "status": "PASS",
+        "requests": 6,
+        "http": 400,
+        "jobs_created": 0,
+        "attempts_created": 0,
+        "endpoint_generation_requests": 0,
+        "original_lookup_red_http": 503
+      },
+      {
+        "check": "missing-model-and-postgresql-owner-connection-loss",
+        "status": "PASS",
+        "unavailable_http": 503,
+        "ready_during_recovery_http": 503,
+        "native_worker_recovery": "PASS",
+        "supported_text": "PASS"
+      },
+      {
+        "check": "fixed-safe-diagnostics",
+        "status": "PASS",
+        "master_categories": [
+          "malformed_frame",
+          "remote_close",
+          "application_rejected",
+          "stale_frame",
+          "database_failure",
+          "master_recovery"
+        ],
+        "worker_categories": [
+          "malformed_frame",
+          "transport_failure-or-remote_eof",
+          "local_shutdown"
+        ],
+        "unsafe_peer_session_id": "omitted",
+        "fixture_secret_url_body_close_reason_leaks": 0
+      },
+      {
+        "check": "native-provider-runtime-failure",
+        "status": "PASS",
+        "category": "runtime_failed",
+        "finite_attempts": 3,
+        "raw_provider_body_logged": false
+      }
+    ],
+    "rust_validation": {
+      "status": "PASS_AFTER_TEST_FIX_AND_SCOPED_CONTINUATION",
+      "requires_environment": [
+        "TEST_DATABASE_URL"
+      ],
+      "disposable_postgresql_supplied": true,
+      "initial_full_command": "cargo test --locked --manifest-path rust/app/Cargo.toml -- --test-threads=2",
+      "initial_full_status": "FAIL_TEST_SCHEMA_TEARDOWN_DEADLOCK",
+      "initial_full_passed": 564,
+      "initial_full_failed": 1,
+      "first_ten_targets_passed": 561,
+      "initial_failure_scope": "All runtime acceptance assertions passed; isolated schema deletion deadlocked against a still-draining master disconnect transaction.",
+      "test_cleanup_fix": "Bounded8s wait for actual Cluster Weak::upgrade to become None after workers join/listener stop/channel cut/root Arc drop, before DROP SCHEMA.",
+      "continuation_command": "cargo test --locked --manifest-path rust/app/Cargo.toml --test forest_runtime_recovery --test forest_scheduler --test forest_security --test forest_worker --test pg_live_bench --test rate_limit_bench -- --test-threads=2",
+      "continuation_passed": 53,
+      "continuation_failed": 0,
+      "continuation_ignored": 0,
+      "doctest_command": "cargo test --locked --manifest-path rust/app/Cargo.toml --doc -- --test-threads=2",
+      "doctests": 0,
+      "combined_unique_passed": 614,
+      "combined_failed": 0,
+      "combined_ignored": 0,
+      "target_count": 17,
+      "single_clean_full_suite_invocation": false,
+      "targets": {
+        "library": 502,
+        "binary": 0,
+        "forest_dashboard": 4,
+        "forest_foundations": 12,
+        "forest_gateway": 15,
+        "forest_lifecycle": 6,
+        "forest_lifecycle_transport": 2,
+        "forest_master": 6,
+        "forest_openai": 10,
+        "forest_openai_scheduler": 4,
+        "forest_runtime_recovery": 4,
+        "forest_scheduler": 8,
+        "forest_security": 14,
+        "forest_worker": 22,
+        "pg_live_bench": 4,
+        "rate_limit_bench": 1,
+        "doctests": 0
+      },
+      "python_harness": "UNCHANGED_NOT_RERUN"
+    },
+    "builds": {
+      "linux": {
+        "status": "PASS",
+        "command": "cargo build --locked --manifest-path rust/app/Cargo.toml --bin 9r",
+        "profile": "native-debug",
+        "elapsed_seconds": 0.11,
+        "sha256": "3309a638bf2ed88316ce9fb46f00009cb8f4efcf16d07dbd502060bf0391bd66"
+      },
+      "windows_gnu": {
+        "status": "PASS",
+        "command": "cargo build --locked --manifest-path rust/app/Cargo.toml --target x86_64-pc-windows-gnu --bin 9r --config 'profile.dev.split-debuginfo=\"off\"'",
+        "environment": "Process-local PATH/target linker/CC/AR use existing forest-windows-toolchain; no RUSTFLAGS or committed override.",
+        "profile": "cross-compiled-native-debug",
+        "elapsed_seconds": 41.04,
+        "existing_warnings": 6,
+        "sha256": "4a33791775a9b7736dad65201110affe98ca73c361a990f85ca9af8e134b70d4",
+        "windows_execution": "NOT_RUN",
+        "gpu_acceptance": "UNVERIFIED"
+      },
+      "identity_note": "Built from this repair working tree before commit. Embedded Git version metadata may report the base HEAD; source-set digest identifies the tested source. Neither artifact was deployed to deleted trial VMs."
+    },
+    "controller_ruling": {
+      "decision": "Repair inherited owning WebSocket/admission paths in one final wave and add actual-master/PG/native-worker concurrent and restart regressions, necessary for authorized recovery.",
+      "consequence_if_wrong": "Broader local repair diff constrained by focused behavior tests and independent scoped review.",
+      "constraints": "No new cloud trial, relaxed security, heartbeat/lease deadlines, fencing, retry budgets or native GPU gates."
+    },
+    "remaining_limits": [
+      "historical-Azure-four-live-gates-remain-FAIL",
+      "Pong-as-historical-cause-UNVERIFIED",
+      "GPU-media-production-MSVC-timer-gates-remain-UNVERIFIED",
+      "in-process-native-loops-not-OS-service-deployment",
+      "continuous-Windows-startup-log-rotation-deferred"
+    ]
   }
 }

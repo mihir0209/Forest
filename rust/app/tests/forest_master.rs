@@ -568,6 +568,7 @@ async fn loopback_worker_auth_register_reconnect_and_sse_resume_are_durable() {
     let reconcile: serde_json::Value =
         serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(reconcile["type"], "RECONCILE");
+    socket.send(Message::Pong(b"valid-control-pong".to_vec().into())).await.unwrap();
     socket.send(Message::Text(json!({"v":1,"type":"HEARTBEAT","session_id":session,"ts":chrono::Utc::now().to_rfc3339()}).to_string().into())).await.unwrap();
     let renewal: serde_json::Value =
         serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
@@ -665,6 +666,10 @@ async fn loopback_worker_auth_register_reconnect_and_sse_resume_are_durable() {
     let reconciled: serde_json::Value =
         serde_json::from_str(new_socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(reconciled["type"], "RECONCILE");
+    new_socket.send(Message::Pong(b"registered-pong".to_vec().into())).await.unwrap();
+    new_socket.send(Message::Text(ninerouter::cluster::protocol::envelope("HEARTBEAT", new_session, json!({"runtime_healthy":true})).to_string().into())).await.unwrap();
+    let renewed: serde_json::Value = serde_json::from_str(new_socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(renewed["type"], "LEASE_RENEW");
     let streaming = cluster
         .submit("admin:dashboard", None, &request)
         .await
@@ -672,6 +677,11 @@ async fn loopback_worker_auth_register_reconnect_and_sse_resume_are_durable() {
     let streaming_id = streaming["id"].as_str().unwrap();
     let assignment = cluster.reserve().await.unwrap().unwrap();
     assert_eq!(assignment["job_id"], streaming_id);
+    let mut stale = assignment.clone();
+    stale["session_id"] = json!(session);
+    stale["seq"] = json!(1);
+    let stale = ninerouter::cluster::protocol::envelope("JOB_ACCEPT", session, stale);
+    assert!(cluster.apply_frame("PC01", &Frame::decode(&stale.to_string()).unwrap()).await.is_err());
     let stream_router =
         ninerouter::cluster::api::router(state(db.clone(), config.clone()), cluster.clone());
     let stream_response = stream_router

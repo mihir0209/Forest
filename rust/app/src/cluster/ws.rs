@@ -1,6 +1,7 @@
 use super::{
     Cluster,
     api::failure,
+    diagnostics::{SessionEnd, SessionLog},
     protocol::{self, Frame, MAX_FRAME_BYTES},
 };
 use axum::{
@@ -68,37 +69,67 @@ async fn run(
     cluster: Arc<Cluster>,
     authenticated: Option<(String, super::store::WorkerAuth)>,
 ) {
+    let mut record = SessionLog::new("master");
     let authenticated = match authenticated {
         Some(auth) => auth,
         None => {
-            let frame = match tokio::time::timeout(Duration::from_secs(5), socket.recv()).await {
-                Ok(Some(Ok(Message::Text(text)))) => Frame::decode(&text),
-                _ => return,
+            let text = match tokio::time::timeout(Duration::from_secs(5), socket.recv()).await {
+                Err(_) => {
+                    record.reason = SessionEnd::AuthenticationTimeout;
+                    return;
+                }
+                Ok(None) => {
+                    record.reason = SessionEnd::RemoteEof;
+                    return;
+                }
+                Ok(Some(Err(_))) => {
+                    record.reason = SessionEnd::TransportFailure;
+                    return;
+                }
+                Ok(Some(Ok(Message::Close(_)))) => {
+                    record.reason = SessionEnd::RemoteClose;
+                    return;
+                }
+                Ok(Some(Ok(Message::Text(text)))) => text,
+                _ => {
+                    record.reason = SessionEnd::UnsupportedFrame;
+                    return;
+                }
             };
-            let Ok(frame) = frame else { return };
+            let Ok(frame) = Frame::decode(&text) else {
+                record.reason = SessionEnd::MalformedFrame;
+                return;
+            };
+            record.reason = SessionEnd::AuthenticationRejected;
             if frame.kind != "AUTH" || !frame.session_id.is_empty() {
                 return;
             }
-            let Some(worker) = frame.data["worker_id"].as_str() else {
-                return;
-            };
-            let Some(token) = frame.data["token"].as_str() else {
+            let (Some(worker), Some(token)) = (
+                frame.data["worker_id"].as_str(),
+                frame.data["token"].as_str(),
+            ) else {
                 return;
             };
             match cluster.connect_worker(worker, token).await {
                 Ok(auth) => (worker.to_owned(), auth),
-                Err(_) => return,
+                Err(error) => {
+                    if error.is::<tokio_postgres::Error>() {
+                        record.reason = SessionEnd::DatabaseFailure;
+                    }
+                    return;
+                }
             }
         }
     };
     let (worker, auth) = authenticated;
     let session = auth.session_id;
+    record.worker = Some(worker.clone());
+    record.session = Some(session.clone());
+    record.reason = SessionEnd::LocalShutdown;
     let (sender, mut receiver) = tokio::sync::mpsc::channel::<Value>(super::OUTBOUND_CAPACITY);
-    if cluster
-        .attach_transport(&worker, &session, sender)
-        .await
-        .is_err()
-    {
+    if let Err(error) = cluster.attach_transport(&worker, &session, sender).await {
+        record.reason = application_exit(&error, &cluster);
+        record.disconnect_persistence_failed = cluster.disconnect(&worker, &session).await.is_err();
         return;
     }
     let welcome = protocol::envelope(
@@ -114,41 +145,83 @@ async fn run(
         .await,
         Ok(Ok(()))
     ) {
-        let _ = cluster.disconnect(&worker, &session).await;
+        record.reason = SessionEnd::SendFailure;
+        cluster
+            .transports
+            .remove_if(&worker, |_, entry| entry.0 == session);
+        record.disconnect_persistence_failed = cluster.disconnect(&worker, &session).await.is_err();
         return;
     }
     let (mut sink, mut source) = socket.split();
     let mut registered = false;
     let registered_by = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut heartbeat_by = tokio::time::Instant::now() + Duration::from_secs(20);
-    loop {
+    let reason = loop {
         let timeout = if registered {
             heartbeat_by
         } else {
             registered_by
         };
         tokio::select! {
-            _=tokio::time::sleep_until(timeout)=>break,
-            outgoing=receiver.recv()=>match outgoing {Some(frame)=>{if !cluster.transport_is_current(&worker,&session){break;}if !matches!(tokio::time::timeout(Duration::from_secs(5),sink.send(Message::Text(frame.to_string().into()))).await,Ok(Ok(()))){break;}},None=>break},
-            incoming=source.next()=>{
-                if !cluster.transport_is_current(&worker,&session){break;}
-                let frame=match incoming {Some(Ok(Message::Text(text)))=>Frame::decode(&text),Some(Ok(Message::Ping(_)))=>continue,_=>break};
-                let Ok(frame)=frame else {break};
-                if frame.session_id!=session {break;}
-                let response=match frame.kind.as_str() {
-                    "REGISTER"=>match cluster.register(&worker,&session,&frame.data).await {Ok(reconcile)=>{registered=true;heartbeat_by=tokio::time::Instant::now()+Duration::from_secs(20);Ok(Some(reconcile))},Err(err)=>Err(err)},
-                    "HEARTBEAT" if registered=>match cluster.heartbeat(&worker,&session,&frame.data).await {Ok(renew)=>{heartbeat_by=tokio::time::Instant::now()+Duration::from_secs(20);Ok(Some(renew))},Err(err)=>Err(err)},
-                    "JOB_ACCEPT"|"JOB_REJECT"|"TOKEN_BATCH"|"JOB_PROGRESS"|"JOB_COMPLETE"|"JOB_FAILED" if registered=>cluster.apply_frame(&worker,&frame).await.map(|_|None),
-                    "OP_PROGRESS"|"OP_RESULT" if registered=>cluster.apply_operation_frame(&worker,&frame).await.map(|_|None),
-                    _=>Err(anyhow::anyhow!("unexpected worker frame")),
+            _ = tokio::time::sleep_until(timeout) => break if registered { SessionEnd::HeartbeatTimeout } else { SessionEnd::RegistrationTimeout },
+            outgoing = receiver.recv() => {
+                let Some(frame) = outgoing else {
+                    break if cluster.is_ready() { SessionEnd::ChannelClosed } else { SessionEnd::MasterRecovery };
                 };
-                match response {Ok(Some(frame))=>if !matches!(tokio::time::timeout(Duration::from_secs(5),sink.send(Message::Text(frame.to_string().into()))).await,Ok(Ok(()))){break},Ok(None)=>(),Err(_)=>break}
+                if !cluster.transport_is_current(&worker, &session) { break SessionEnd::StaleFrame; }
+                if !matches!(tokio::time::timeout(Duration::from_secs(5), sink.send(Message::Text(frame.to_string().into()))).await, Ok(Ok(()))) {
+                    break SessionEnd::SendFailure;
+                }
+            }
+            incoming = source.next() => {
+                if !cluster.transport_is_current(&worker, &session) {
+                    break if cluster.is_ready() { SessionEnd::StaleFrame } else { SessionEnd::MasterRecovery };
+                }
+                let text = match incoming {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
+                    Some(Ok(Message::Close(_))) => break SessionEnd::RemoteClose,
+                    Some(Ok(_)) => break SessionEnd::UnsupportedFrame,
+                    Some(Err(_)) => break SessionEnd::TransportFailure,
+                    None => break SessionEnd::RemoteEof,
+                };
+                let Ok(frame) = Frame::decode(&text) else { break SessionEnd::MalformedFrame; };
+                if frame.session_id != session { break SessionEnd::StaleFrame; }
+                let response = match frame.kind.as_str() {
+                    "REGISTER" => match cluster.register(&worker, &session, &frame.data).await {
+                        Ok(reconcile) => { registered = true; heartbeat_by = tokio::time::Instant::now() + Duration::from_secs(20); Ok(Some(reconcile)) }
+                        Err(error) => Err(error),
+                    },
+                    "HEARTBEAT" if registered => match cluster.heartbeat(&worker, &session, &frame.data).await {
+                        Ok(renew) => { heartbeat_by = tokio::time::Instant::now() + Duration::from_secs(20); Ok(Some(renew)) }
+                        Err(error) => Err(error),
+                    },
+                    "JOB_ACCEPT" | "JOB_REJECT" | "TOKEN_BATCH" | "JOB_PROGRESS" | "JOB_COMPLETE" | "JOB_FAILED" if registered => cluster.apply_frame(&worker, &frame).await.map(|_| None),
+                    "OP_PROGRESS" | "OP_RESULT" if registered => cluster.apply_operation_frame(&worker, &frame).await.map(|_| None),
+                    _ => break SessionEnd::ApplicationRejected,
+                };
+                match response {
+                    Ok(Some(frame)) => if !matches!(tokio::time::timeout(Duration::from_secs(5), sink.send(Message::Text(frame.to_string().into()))).await, Ok(Ok(()))) { break SessionEnd::SendFailure; },
+                    Ok(None) => (),
+                    Err(error) => break application_exit(&error, &cluster),
+                }
             }
         }
-    }
+    };
+    record.reason = reason;
     let _ = tokio::time::timeout(Duration::from_secs(1), sink.send(Message::Close(None))).await;
     cluster
         .transports
         .remove_if(&worker, |_, entry| entry.0 == session);
-    let _ = cluster.disconnect(&worker, &session).await;
+    record.disconnect_persistence_failed = cluster.disconnect(&worker, &session).await.is_err();
+}
+
+fn application_exit(error: &anyhow::Error, cluster: &Cluster) -> SessionEnd {
+    if error.is::<tokio_postgres::Error>() {
+        SessionEnd::DatabaseFailure
+    } else if !cluster.is_ready() {
+        SessionEnd::MasterRecovery
+    } else {
+        SessionEnd::ApplicationRejected
+    }
 }
