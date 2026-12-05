@@ -80,6 +80,41 @@ fixture or direct embedding never establishes real image/audio/video generation.
 Record preprovision TTL ordering, VM shutdown fallback and final deletion receipts
 as measured facts; absence remains an explicit limitation rather than a pass.
 
+Structurally valid incomplete or failed receipts remain reportable. Overall PASS
+additionally requires exactly two activated workers, both activation booleans
+true, matching `activation.linux_sha256` / `windows_sha256` and build hashes,
+and passing named `source_builds.gates` entries (`gate`, `status`) for
+`rust_full_suite`, `linux_build`, and `windows_build`. Endpoint receipts need
+`modality`, `evidence_kind`, `status` for all five modalities separately in fixture
+and external-api layers; `probe_runs.recovery` must be nonempty.
+
+Required passing `checks[].check` identities are `queue_completion`,
+`all_expected_workers_execute`, `native_events_replay`, `cancel_running_job`,
+`artifact_ownership`, `live_command_fanout`, `live_duplicate_operation_safety`,
+`windows_forced_kill_recovery`, `windows_prelogin_reboot`,
+`windows_network_reconnect`, `master_restart_inflight_job`,
+`postgresql_outage_recovery`, `native_startup_single_child`, and
+`generated_log_rotation`. Map an actual measured receipt to an identity only
+when it establishes that requirement. Unsupported upstream generation remains
+UNSUPPORTED/FAIL; the report lists each missing successful requirement explicitly.
+
+`times.started_at`, `times.completed_at`, and `cleanup.deletion_checked_at` need
+timezone-aware ISO timestamps. `cleanup.ttl` needs `ttl_seconds: 18000`, true
+`preprovision_deletion_timer_verified` and `vm_shutdown_fallback_verified`,
+plus timezone-aware `timer_activated_at` and `provision_started_at` with the timer
+active first. Missing or invalid acceptance facts produce INCOMPLETE; recorded
+check failures still produce FAIL. The report prints the recorded worker count,
+and describes two Windows workers as the required scope.
+
+Receipt redaction rejects Authorization/Cookie headers, Bearer forms, IPv4/IPv6,
+URLs, raw/body/provider-response/stdout/stderr fields, multiline or overlong
+strings, and JSON/HTML strings embedded as purported facts. `error`, `reason`,
+and `message` fields accept fixed lowercase codes only. Keep HTTP status and
+bounded counts instead of arbitrary provider diagnostic prose. Validation errors
+never echo rejected values. These restrictions apply recursively to optional
+fields too. Async video handles are registered as owned jobs immediately, so
+polling timeout or malformed poll results still reach existing cancellation cleanup.
+
 ```sh
 python3 deploy/real_machine_acceptance.py --mode receipt \
   --receipt /tmp/forest-native-redacted-receipts.json \

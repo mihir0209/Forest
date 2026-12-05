@@ -350,12 +350,81 @@ class ProbeTests(unittest.TestCase):
             probe.validate_windows_trial_receipt(receipt)
 
     def test_trial_receipt_rejects_private_values_without_echoing_them(self):
-        for private in ["https://private.invalid/signed?key=secret", "10.2.3.4", "token=DO-NOT-RETAIN"]:
+        for private in ["https://private.invalid/signed?key=secret", "10.2.3.4", "token=DO-NOT-RETAIN",
+                        "Authorization: Bearer DO-NOT-RETAIN", "Bearer DO-NOT-RETAIN", "fd00::1234",
+                        "observed [2001:db8::42]", "::1", "Proxy-Authorization: Basic REDACT-ME"]:
             receipt = self.receipt()
             receipt["limitations"].append(private)
             with self.assertRaisesRegex(probe.ProbeFailure, "receipt_contains_private_value") as error:
                 probe.validate_windows_trial_receipt(receipt)
             self.assertNotIn(private, str(error.exception))
+
+    def test_trial_receipt_rejects_unstructured_provider_bodies_and_headers(self):
+        for key, value in [("response_body", "plain provider diagnostic with private content"),
+                           ("provider_body", {"code": "unavailable"}),
+                           ("headers", {"Authorization": "DO-NOT-RETAIN"}),
+                           ("reason", "raw provider prose must not be copied"),
+                           ("detail", '{"provider":"raw response"}'),
+                           ("detail", "provider line one\nprovider line two")]:
+            receipt = self.receipt()
+            receipt["checks"][1][key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(probe.ProbeFailure, "receipt_contains_private_value"):
+                probe.validate_windows_trial_receipt(receipt)
+
+    def complete_receipt(self):
+        receipt = self.receipt()
+        receipt["checks"][1].update(status="PASS", real_generation="PASS")
+        receipt["checks"].extend({"check": name, "status": "PASS", "evidence_kind": "native-service"}
+                                 for name in sorted(probe.MANDATORY_TRIAL_CHECKS))
+        receipt["source_builds"]["gates"] = [{"gate": name, "status": "PASS"}
+                                             for name in ("rust_full_suite", "linux_build", "windows_build")]
+        receipt["probe_runs"]["endpoints"] = [
+            {"modality": modality, "evidence_kind": kind, "status": "PASS"}
+            for kind in ("fixture", "external-api") for modality in ("text", "embedding", "image", "video", "audio")]
+        receipt["probe_runs"]["recovery"] = [{"check": "windows_prelogin_reboot", "status": "PASS"}]
+        receipt["activation"].update(linux_sha256="c" * 64, windows_sha256="d" * 64)
+        receipt["cleanup"].update(
+            deletion_checked_at="2026-12-06T01:00:00Z",
+            ttl={"preprovision_deletion_timer_verified": True, "vm_shutdown_fallback_verified": True,
+                 "ttl_seconds": 18000, "timer_activated_at": "2026-12-05T23:00:00Z",
+                 "provision_started_at": "2026-12-05T23:01:00Z"})
+        receipt["times"].update(started_at="2026-12-05T23:00:00Z")
+        return receipt
+
+    def test_incomplete_trial_with_nominal_pass_labels_never_reports_pass(self):
+        receipt = self.receipt()
+        receipt["checks"][1].update(status="PASS", real_generation="PASS")
+        receipt["activation"].update(native_workers=0, standalone_fixture_disabled=False,
+                                     native_startup_owns_fixture=False)
+        receipt["times"] = {}
+        report = probe.windows_trial_markdown(receipt)
+        self.assertIn("**INCOMPLETE**", report)
+        self.assertNotIn("**PASS**", report)
+        self.assertIn("receipt records 0 native workers", report)
+        for missing in ("activation_exactly_two_native_workers", "gate_rust_full_suite",
+                        "endpoint_fixture_image", "recovery_probe_receipts", "ttl_18000_seconds",
+                        "timestamp_started_at", "check_live_duplicate_operation_safety"):
+            self.assertIn(missing, report)
+
+    def test_complete_trial_requires_all_facts_and_preserves_failed_receipts(self):
+        receipt = self.complete_receipt()
+        self.assertEqual(probe.windows_trial_missing_requirements(receipt), [])
+        self.assertIn("**PASS**", probe.windows_trial_markdown(receipt))
+        mutations = [lambda item: item["activation"].update(native_workers=1),
+                     lambda item: item["activation"].update(windows_sha256="a" * 64),
+                     lambda item: item["source_builds"].update(gates=[]),
+                     lambda item: item["probe_runs"].update(endpoints=[]),
+                     lambda item: item["probe_runs"].update(recovery=[]),
+                     lambda item: item["cleanup"].update(ttl={}),
+                     lambda item: item["cleanup"]["ttl"].update(timer_activated_at="2026-12-05T23:02:00Z"),
+                     lambda item: item["times"].update(completed_at="not-a-timestamp")]
+        for mutate in mutations:
+            receipt = self.complete_receipt()
+            mutate(receipt)
+            self.assertIn("**INCOMPLETE**", probe.windows_trial_markdown(receipt))
+        receipt = self.receipt()
+        receipt["checks"][1]["status"] = "FAIL"
+        self.assertIn("**FAIL**", probe.windows_trial_markdown(receipt))
 
     def test_trial_report_creation_is_exclusive_and_preserves_original_receipt(self):
         receipt = self.receipt()
@@ -410,6 +479,29 @@ class ProbeTests(unittest.TestCase):
                      {**handle, "status": "provider-custom"}]:
             with patch.object(acceptance.client, "json", side_effect=[handle, poll]), self.assertRaises(probe.ProbeFailure):
                 acceptance.media("video", set(), "/decoder", "a" * 64)
+
+    def test_video_timeout_cleanup_cancels_the_owned_underlying_job(self):
+        acceptance = self.acceptance()
+        handle = {"id": "forest-job-1", "model": acceptance.model, "status": "queued"}
+        with patch.object(acceptance.client, "json", side_effect=[handle, {"status": "RUNNING"}, {}]) as request:
+            with patch.object(probe.time, "monotonic", side_effect=[0, 2]), self.assertRaisesRegex(
+                probe.ProbeFailure, "video_poll_timeout"
+            ):
+                acceptance.media("video", set(), "/decoder", "a" * 64)
+            self.assertEqual(acceptance.owned_jobs, {"job-1"})
+            acceptance.cleanup()
+        self.assertEqual(request.call_args_list[-2].args, ("GET", "/v1/jobs/job-1"))
+        self.assertEqual(request.call_args_list[-1].args, ("POST", "/v1/jobs/job-1/cancel"))
+
+    def test_video_poll_failure_cleanup_retains_job_ownership(self):
+        acceptance = self.acceptance()
+        handle = {"id": "forest-job-1", "model": acceptance.model, "status": "queued"}
+        with patch.object(acceptance.client, "json", side_effect=[handle, {**handle, "id": "forest-other"},
+                                                               {"status": "RUNNING"}, {}]) as request:
+            with self.assertRaisesRegex(probe.ProbeFailure, "video_poll_identity_mismatch"):
+                acceptance.media("video", set(), "/decoder", "a" * 64)
+            acceptance.cleanup()
+        self.assertEqual(request.call_args_list[-1].args, ("POST", "/v1/jobs/job-1/cancel"))
 
     def test_artifact_requires_scoped_reference_and_matching_allowlisted_redirect(self):
         client = self.client()

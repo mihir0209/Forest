@@ -32,9 +32,21 @@ TRIAL_EVIDENCE_KINDS = {
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 SOURCE_RE = re.compile(r"[0-9a-f]{7,64}")
 PRIVATE_STRING_RE = re.compile(
-    r"(?:https?://|wss?://|(?:^|[\s=])(bearer|token|api[_-]?key|secret|credential)\s*[:=]|\b(?:\d{1,3}\.){3}\d{1,3}\b)",
+    r"(?:https?://|wss?://|\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:|\bbearer\s+\S+|(?:^|[\s=])(token|api[_-]?key|secret|credential)\s*[:=]|\b(?:\d{1,3}\.){3}\d{1,3}\b)",
     re.IGNORECASE,
 )
+RAW_EVIDENCE_KEYS = {
+    "authorization", "proxy_authorization", "cookie", "set_cookie", "headers",
+    "body", "raw_body", "response_body", "provider_body", "provider_response",
+    "raw_error", "raw_errors", "provider_error", "stderr", "stdout",
+}
+MANDATORY_TRIAL_CHECKS = {
+    "queue_completion", "all_expected_workers_execute", "native_events_replay",
+    "cancel_running_job", "artifact_ownership", "live_command_fanout",
+    "live_duplicate_operation_safety", "windows_forced_kill_recovery",
+    "windows_prelogin_reboot", "windows_network_reconnect", "master_restart_inflight_job",
+    "postgresql_outage_recovery", "native_startup_single_child", "generated_log_rotation",
+}
 
 
 class ProbeFailure(Exception):
@@ -53,10 +65,32 @@ def digest(value):
 def _receipt_value_is_redacted(value):
     """Reject values that could disclose controller credentials or private endpoints."""
     if isinstance(value, str):
-        return PRIVATE_STRING_RE.search(value) is None
+        if PRIVATE_STRING_RE.search(value) or len(value) > 512 or "\n" in value or "\r" in value:
+            return False
+        if value.lstrip().startswith(("{", "[", "<")):
+            return False
+        for candidate in re.findall(r"[0-9a-fA-F:.%]+", value):
+            if ":" not in candidate:
+                continue
+            try:
+                ipaddress.ip_address(candidate)
+                return False
+            except ValueError:
+                pass
+        return True
     if isinstance(value, dict):
-        return all(_receipt_value_is_redacted(key) and _receipt_value_is_redacted(item)
-                   for key, item in value.items())
+        for key, item in value.items():
+            if not isinstance(key, str):
+                return False
+            normalized = key.lower().replace("-", "_")
+            if normalized in RAW_EVIDENCE_KEYS or normalized.startswith("raw_") or normalized.endswith("_body"):
+                return False
+            if normalized in {"error", "reason", "message"} and isinstance(item, str):
+                if not re.fullmatch(r"[a-z][a-z0-9_.-]{0,127}", item):
+                    return False
+            if not _receipt_value_is_redacted(key) or not _receipt_value_is_redacted(item):
+                return False
+        return True
     if isinstance(value, list):
         return all(_receipt_value_is_redacted(item) for item in value)
     return True
@@ -154,6 +188,65 @@ def validate_windows_trial_receipt(receipt):
     return receipt
 
 
+def windows_trial_missing_requirements(receipt):
+    """Keep absent or unsuccessful mandatory evidence from becoming acceptance PASS."""
+    missing = []
+    activation = receipt["activation"]
+    if activation["native_workers"] != 2:
+        missing.append("activation_exactly_two_native_workers")
+    for name in ("standalone_fixture_disabled", "native_startup_owns_fixture"):
+        if activation[name] is not True:
+            missing.append("activation_" + name)
+    for name in ("linux", "windows"):
+        if activation.get(name + "_sha256") != receipt["source_builds"][name]["sha256"]:
+            missing.append("activated_" + name + "_binary_identity")
+    gates = receipt["source_builds"]["gates"]
+    passed_gates = {item.get("gate") for item in gates if isinstance(item, dict) and item.get("status") == "PASS"}
+    missing.extend("gate_" + name for name in sorted({"rust_full_suite", "linux_build", "windows_build"} - passed_gates))
+    passed_checks = {item["check"] for item in receipt["checks"] if item["status"] == "PASS"}
+    missing.extend("check_" + name for name in sorted(MANDATORY_TRIAL_CHECKS - passed_checks))
+    for kind in ("fixture", "external-api"):
+        for modality in ("text", "embedding", "image", "video", "audio"):
+            if not any(isinstance(item, dict) and item.get("modality") == modality
+                       and item.get("evidence_kind") == kind and item.get("status") == "PASS"
+                       for item in receipt["probe_runs"]["endpoints"]):
+                missing.append("endpoint_" + kind + "_" + modality)
+    if not receipt["probe_runs"]["recovery"]:
+        missing.append("recovery_probe_receipts")
+    timestamps = {}
+    for name in ("started_at", "completed_at"):
+        value = receipt["times"].get(name)
+        try:
+            timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            require(timestamp.tzinfo is not None, "timezone_required")
+            timestamps[name] = timestamp
+        except (AttributeError, ValueError, ProbeFailure):
+            missing.append("timestamp_" + name)
+    if len(timestamps) == 2 and timestamps["completed_at"] < timestamps["started_at"]:
+        missing.append("timestamp_trial_order")
+    ttl = receipt["cleanup"].get("ttl")
+    ttl = ttl if isinstance(ttl, dict) else {}
+    for name in ("preprovision_deletion_timer_verified", "vm_shutdown_fallback_verified"):
+        if ttl.get(name) is not True:
+            missing.append("ttl_" + name)
+    if type(ttl.get("ttl_seconds")) is not int or ttl["ttl_seconds"] != 18000:
+        missing.append("ttl_18000_seconds")
+    cleanup_times = {}
+    for name, value in (("deletion_checked_at", receipt["cleanup"].get("deletion_checked_at")),
+                        ("timer_activated_at", ttl.get("timer_activated_at")),
+                        ("provision_started_at", ttl.get("provision_started_at"))):
+        try:
+            timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            require(timestamp.tzinfo is not None, "timezone_required")
+            cleanup_times[name] = timestamp
+        except (AttributeError, ValueError, ProbeFailure):
+            missing.append("timestamp_" + name)
+    if {"timer_activated_at", "provision_started_at"}.issubset(cleanup_times):
+        if cleanup_times["timer_activated_at"] > cleanup_times["provision_started_at"]:
+            missing.append("ttl_preprovision_timer_order")
+    return missing
+
+
 def validate_media_artifact(payload, media_type, ffmpeg, ffmpeg_sha256):
     """Decode bounded generated media using an explicitly pinned local decoder."""
     require(isinstance(payload, (bytes, bytearray)) and bool(payload), "empty_media_artifact")
@@ -197,11 +290,13 @@ def validate_media_artifact(payload, media_type, ffmpeg, ffmpeg_sha256):
 def windows_trial_markdown(receipt):
     validate_windows_trial_receipt(receipt)
     failed = any(check["status"] == "FAIL" for check in receipt["checks"])
-    incomplete = any(check["status"] in {"UNSUPPORTED", "UNVERIFIED"} for check in receipt["checks"])
+    missing = windows_trial_missing_requirements(receipt)
+    incomplete = bool(missing) or any(check["status"] in {"UNSUPPORTED", "UNVERIFIED"} for check in receipt["checks"])
     status = "FAIL" if failed else "INCOMPLETE" if incomplete else "PASS"
     builds = receipt["source_builds"]
     rows = ["# Forest Windows CPU trial", "", "Overall recorded acceptance: **" + status + "**.", "",
-            "Controller-executed trial: two Windows CPU VMs and a local Rust/PostgreSQL master. "
+            "Controller receipt records " + str(receipt["activation"]["native_workers"]) + " native workers. "
+            "The required trial scope is two Windows CPU VMs and a local Rust/PostgreSQL master. "
             "Fixture, external API, local Rust and Windows service evidence are separate. "
             "No physical GPU, CUDA, GGUF or ComfyUI production inference is established.", "",
             "Source commit: `" + builds["source_commit"] + "`; Rust tree: `" + builds["rust_tree"] + "`.", "",
@@ -219,6 +314,10 @@ def windows_trial_markdown(receipt):
                        ("Probe runs", "probe_runs"), ("Activation", "activation"),
                        ("Scoped cleanup", "cleanup"), ("Controller timestamps", "times")):
         rows.extend(["", "## " + title, "", "```json", json.dumps(receipt[key], indent=2, sort_keys=True), "```"])
+    rows.extend(["", "## Missing acceptance requirements", ""])
+    rows.extend("- " + name for name in missing)
+    if not missing:
+        rows.append("All mandatory receipt requirements are present.")
     rows.extend(["", "## Limits", ""])
     rows.extend("- " + str(item).replace("\n", " ") for item in receipt["limitations"])
     rows.extend(["", "Historical failed trial reports remain unchanged. Unsupported upstream endpoints "
@@ -616,6 +715,7 @@ class Acceptance:
             handle = result.get("id")
             require(isinstance(handle, str) and bool(re.fullmatch(r"forest-[A-Za-z0-9_-]+", handle)),
                     "invalid_video_handle")
+            self.owned_jobs.add(handle.removeprefix("forest-"))
             require(result.get("model") == self.model, "video_model_mismatch")
             deadline = time.monotonic() + self.timeout
             while time.monotonic() < deadline:

@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "forest-windows-trial-v1",
+  "description": "Structural receipt schema. Absent or unsuccessful mandatory acceptance facts remain representable but the Python semantic gate renders them INCOMPLETE, never PASS. Raw response bodies, headers, credentials and IP addresses are forbidden recursively.",
   "type": "object",
   "required": ["format", "source_builds", "model_discovery", "checks", "probe_runs", "activation", "cleanup", "limitations", "times"],
   "properties": {
@@ -13,7 +14,7 @@
         "rust_tree": {"type": "string", "minLength": 1},
         "linux": {"$ref": "#/$defs/artifact"},
         "windows": {"$ref": "#/$defs/artifact"},
-        "gates": {"type": "array"}
+        "gates": {"type": "array", "description": "Overall PASS requires passing gate identities rust_full_suite, linux_build and windows_build; missing entries render INCOMPLETE."}
       }
     },
     "model_discovery": {
@@ -42,7 +43,10 @@
     "probe_runs": {
       "type": "object",
       "required": ["endpoints", "recovery"],
-      "properties": {"endpoints": {"type": "array"}, "recovery": {"type": "array"}}
+      "properties": {
+        "endpoints": {"type": "array", "description": "PASS requires modality/evidence_kind/status receipts for text, embedding, image, video and audio in fixture and external-api layers."},
+        "recovery": {"type": "array", "description": "Empty recovery receipts render INCOMPLETE."}
+      }
     },
     "activation": {
       "type": "object",
@@ -50,16 +54,31 @@
       "properties": {
         "native_workers": {"type": "integer", "minimum": 0},
         "standalone_fixture_disabled": {"type": "boolean"},
-        "native_startup_owns_fixture": {"type": "boolean"}
+        "native_startup_owns_fixture": {"type": "boolean"},
+        "linux_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "windows_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
       }
     },
     "cleanup": {
       "type": "object",
       "required": ["resource_group_exists"],
-      "properties": {"resource_group_exists": {"const": false}}
+      "properties": {
+        "resource_group_exists": {"const": false},
+        "deletion_checked_at": {"type": "string"},
+        "ttl": {
+          "type": "object",
+          "properties": {
+            "ttl_seconds": {"type": "integer"},
+            "preprovision_deletion_timer_verified": {"type": "boolean"},
+            "vm_shutdown_fallback_verified": {"type": "boolean"},
+            "timer_activated_at": {"type": "string"},
+            "provision_started_at": {"type": "string"}
+          }
+        }
+      }
     },
     "limitations": {"type": "array"},
-    "times": {"type": "object"}
+    "times": {"type": "object", "properties": {"started_at": {"type": "string"}, "completed_at": {"type": "string"}}}
   },
   "$defs": {
     "artifact": {
