@@ -232,8 +232,23 @@ fn scheduled_task_definition_is_safe_without_installing_it() {
     assert!(!script.contains("-EncodedCommand"));
     assert!(!script.contains("/RP"));
     let wrapper = config.startup_wrapper().unwrap();
-    assert!(wrapper.contains("\"%~dp0bin\\9r.exe\" worker run"));
-    assert!(wrapper.contains("2>&1"));
+    assert!(wrapper.contains("\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\""));
+    assert!(wrapper.contains("-File \"%~dp0start-worker.ps1\""));
+    assert!(wrapper.contains("exit /b %errorlevel%"));
+    assert!(!wrapper.contains(">>"));
+    let logger = config.startup_logging_script().unwrap();
+    for required in [
+        "Join-Path $PSScriptRoot 'bin\\9r.exe'",
+        "Join-Path $PSScriptRoot 'config\\worker.json'",
+        "$limit = 16MB",
+        "Move-Item -LiteralPath $logPath -Destination $archivePath",
+        "$source.Position = $length - $limit",
+        "& $workerPath worker run --config $configPath 2>&1 | ForEach-Object { Write-BoundedLogLine '[worker output redacted]' }",
+        "$workerExit = $LASTEXITCODE",
+        "Start-Sleep -Seconds 60",
+    ] {
+        assert!(logger.contains(required), "missing {required}");
+    }
     std::fs::remove_dir_all(config.root).unwrap();
 }
 

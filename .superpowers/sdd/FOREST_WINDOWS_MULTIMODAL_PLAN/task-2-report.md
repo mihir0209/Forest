@@ -109,3 +109,24 @@ These are handoff receipts, not finalizer executions:
 
 Cargo ownership: finalizer has finished all Cargo invocations and hands exclusive
 sequential ownership back to the controller for final gates.
+
+## Fix round 1 — stale foundation wrapper assertion
+
+Baseline: `0088f4fba728f19e60d8c23a8ee66199701d4cdd`.
+The controller's full suite found that
+`scheduled_task_definition_is_safe_without_installing_it` still required direct
+CMD worker execution. Updated only `rust/app/tests/forest_foundations.rs` to check
+the pinned PowerShell delegation, wrapper exit status, absence of unbounded CMD
+redirection, and the generated logger's fixed paths, rotation/tail limit,
+redacted streaming pipeline, actual child status, and 60-second retry.
+Production code is unchanged.
+
+Fresh covering command:
+`TEST_DATABASE_URL=postgres://forest@127.0.0.1:55439/postgres?sslmode=disable cargo test --locked --manifest-path rust/app/Cargo.toml --test forest_foundations`.
+Result: **12 passed, 0 failed**, 0 filtered; compilation 1.80 seconds and test
+execution 0.61 seconds. This includes the PostgreSQL schema test and the native
+subprocess/init checks. The wrapper check remains generated-source verification;
+actual PowerShell execution remains the controller's Windows gate.
+
+Cargo ownership is handed back to the controller; no further Cargo invocation is
+active or planned by this finalizer.
