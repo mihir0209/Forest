@@ -1,6 +1,8 @@
 pub mod comfyui;
 pub mod config;
 pub mod endpoint_config;
+pub mod command_config;
+mod commands;
 pub mod journal;
 pub mod process;
 pub mod secrets;
@@ -30,7 +32,7 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
     if matches!(command, "help" | "--help" | "-h") || args.iter().skip(1).any(|value| matches!(value.as_str(), "--help" | "-h")) {
-        println!("9r worker init --worker-id PC01 --control-url wss://master/ws/v1/workers [--root PATH] [--token-stdin]\n9r worker run|status|install-service|uninstall-service [--config PATH]\n9r worker profile-digest|profile-secret --config PATH --profile MODEL_ID@VERSION [--token-stdin]");
+        println!("9r worker init --worker-id PC01 --control-url wss://master/ws/v1/workers [--root PATH] [--token-stdin]\n9r worker run|status|install-service|uninstall-service [--config PATH]\n9r worker profile-digest|profile-secret --config PATH --profile MODEL_ID@VERSION [--token-stdin]\n9r worker command-profile-digest --config PATH --profile PROFILE_ID");
         return Ok(());
     }
     let mut worker_id = None;
@@ -89,6 +91,12 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<()> {
     }
     anyhow::ensure!(worker_id.is_none() && control_url.is_none() && (!token_stdin || command == "profile-secret"), "Enrollment options are only valid with init or profile-secret");
     let config = WorkerConfig::load(&config_path.unwrap_or_else(|| root.join("config/worker.json")))?;
+    if command == "command-profile-digest" {
+        let id = profile_selector.context("--profile PROFILE_ID is required")?;
+        let profile = config.command_profiles.iter().find(|profile| profile.id == id).context("Local command profile not found")?;
+        println!("{}", profile.digest()?);
+        return Ok(());
+    }
     if matches!(command, "profile-digest" | "profile-secret") {
         let selector = profile_selector.context("--profile MODEL_ID@VERSION is required")?;
         let profile = config.openai_compatible.iter().find(|profile| format!("{}@{}", profile.model_id, profile.version) == selector).context("Exact local endpoint profile not found")?;

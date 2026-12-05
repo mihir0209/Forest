@@ -263,6 +263,7 @@ async fn signed_install_downloads_verifies_atomically_installs_and_refreshes_inv
         version: Some("v1".into()),
         manifest: Some(signed_manifest),
         sources,
+        command: None,
     };
     let signed = service.sign(operation).unwrap();
     let mut journal = Journal::open(&config.root.join("state/operations.sqlite")).unwrap();

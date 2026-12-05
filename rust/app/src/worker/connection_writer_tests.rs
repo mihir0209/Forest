@@ -401,6 +401,7 @@ async fn completed_attempt_stays_cancellable_until_terminal_write_and_cleanup_ac
             &healthy,
             &stop,
             None,
+            Vec::new(),
         )
         .await;
         if let Some(runtime) = runtime.as_mut() {

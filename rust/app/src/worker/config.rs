@@ -19,6 +19,8 @@ pub struct WorkerConfig {
     pub comfyui: Option<ComfyUiConfig>,
     #[serde(default)]
     pub openai_compatible: Vec<super::endpoint_config::EndpointProfile>,
+    #[serde(default)]
+    pub command_profiles: Vec<super::command_config::CommandProfile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +129,7 @@ impl WorkerConfig {
             heartbeat_secs: 5, runtime_templates: RuntimeTemplates::default(), llama: None, lifecycle:LifecycleConfig::default(),
             comfyui: None,
             openai_compatible: Vec::new(),
+            command_profiles: Vec::new(),
         };
         config.validate()?;
         Ok(config)
@@ -134,6 +137,12 @@ impl WorkerConfig {
 
     pub fn validate(&self) -> anyhow::Result<()> {
         validate_worker_id(&self.worker_id)?;
+        anyhow::ensure!(self.command_profiles.len() <= 128, "Too many command profiles");
+        let mut command_ids = std::collections::HashSet::new();
+        for profile in &self.command_profiles {
+            profile.validate()?;
+            anyhow::ensure!(command_ids.insert(&profile.id), "Duplicate command profile ID");
+        }
         anyhow::ensure!((1024..=1024*1024*1024).contains(&self.lifecycle.max_bytes_per_second) && self.lifecycle.max_storage_bytes>0 && self.lifecycle.max_storage_bytes<=crate::cluster::signing::MAX_PACKAGE_BYTES && self.lifecycle.repository_bases.len()<=16, "Invalid lifecycle limits");
         for base in &self.lifecycle.repository_bases { anyhow::ensure!(crate::cluster::signing::https_url(base)?.query().is_none(), "Repository base cannot contain credentials"); }
         let url = url::Url::parse(&self.control_url).context("Invalid control URL")?;
@@ -304,7 +313,7 @@ impl WorkerConfig {
 
     pub fn startup_wrapper(&self) -> anyhow::Result<String> {
         self.validate()?;
-        Ok("@echo off\r\nsetlocal DisableDelayedExpansion\r\nfor %%A in (\"%~dp0logs\\startup.log\") do if exist \"%%~fA\" if %%~zA GTR 16777216 move /y \"%%~fA\" \"%%~fA.1\" >nul\r\n\"%~dp0bin\\9r.exe\" worker run --config \"%~dp0config\\worker.json\" >> \"%~dp0logs\\startup.log\" 2>&1\r\n".into())
+        Ok("@echo off\r\nsetlocal DisableDelayedExpansion\r\n:forest_worker_restart\r\nfor %%A in (\"%~dp0logs\\startup.log\") do if exist \"%%~fA\" if %%~zA GTR 16777216 move /y \"%%~fA\" \"%%~fA.1\" >nul\r\n\"%~dp0bin\\9r.exe\" worker run --config \"%~dp0config\\worker.json\" >> \"%~dp0logs\\startup.log\" 2>&1\r\nset \"forest_worker_exit=%errorlevel%\"\r\necho Worker exited code %forest_worker_exit%; retry in 60 seconds >> \"%~dp0logs\\startup.log\"\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60\"\r\nif errorlevel 1 exit /b 1\r\ngoto forest_worker_restart\r\n".into())
     }
 }
 
@@ -414,6 +423,18 @@ pub fn reject_links(path: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{WorkerConfig, validate_worker_id};
+
+    #[test]
+    fn command_windows_startup_wrapper_restarts_exact_child_with_bounded_delay() {
+        let config = WorkerConfig::new("worker1","wss://master.example/ws/v1/workers",std::env::temp_dir().join("forest-wrapper-test")).unwrap();
+        let script = config.startup_wrapper().unwrap();
+        assert!(script.contains("\"%~dp0bin\\9r.exe\" worker run --config \"%~dp0config\\worker.json\""));
+        assert!(script.contains("set \"forest_worker_exit=%errorlevel%\""));
+        assert!(script.contains("\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60\""));
+        assert!(script.contains("if errorlevel 1 exit /b 1\r\ngoto forest_worker_restart"));
+        assert!(script.find(":forest_worker_restart").unwrap() < script.find("GTR 16777216").unwrap());
+        assert!(!script.contains("timeout.exe"));
+    }
 
     #[cfg(unix)]
     #[test]

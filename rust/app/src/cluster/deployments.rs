@@ -92,6 +92,8 @@ fn expiry_default() -> i64 {
 #[serde(deny_unknown_fields)]
 pub struct DeploymentRequest {
     pub action: Action,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<crate::worker::command_config::CommandInput>,
     #[serde(default)]
     pub workers: Vec<String>,
     #[serde(default)]
@@ -310,7 +312,23 @@ impl Cluster {
         } else {
             None
         };
-        let payload = json!({"operation_id":operation,"seq":sequence,"stage":stage,"bytes_downloaded":bytes,"total_bytes":total,"success":success,"error_code":if success==Some(false) {Some("operation_failed")} else {None}});
+        let mut payload = json!({"operation_id":operation,"seq":sequence,"stage":stage,"bytes_downloaded":bytes,"total_bytes":total,"success":success,"error_code":if success==Some(false) {Some("operation_failed")} else {None}});
+        if target.get::<_, &str>(4) == "EXECUTE_COMMAND" && frame.kind == "OP_RESULT" {
+            if let Some(value) = frame.data.get("result").filter(|value| !value.is_null()) {
+                if value["outcome"] == "interrupted_unknown" {
+                    ensure!(success == Some(false), "Unknown command outcome cannot succeed");
+                    payload["result"] = json!({"outcome":"interrupted_unknown","automatic_retry":false});
+                } else {
+                    let result: crate::worker::command_config::CommandResult = serde_json::from_value(value.clone())?;
+                    result.validate()?;
+                    let row = transaction.query_one("SELECT envelope_json::text FROM deployment_targets WHERE operation_id=$1", &[&operation]).await?;
+                    let envelope: SignedOperation = serde_json::from_str(row.get(0))?;
+                    let command = envelope.operation.command.context("Missing signed command")?;
+                    ensure!(result.profile_id == command.input.profile_id && result.profile_sha256 == command.profile_sha256 && Some(result.success) == success, "Command result differs from signed profile or status");
+                    payload["result"] = serde_json::to_value(result)?;
+                }
+            }
+        }
         transaction.execute("INSERT INTO operation_events(operation_id,worker_id,seq,stage,payload_json) VALUES($1,$2,$3,$4,$5::text::jsonb)", &[&operation,&worker,&sequence,&stage,&payload.to_string()]).await?;
         transaction.execute("UPDATE deployment_targets SET seq_high_water=$2,status=CASE WHEN $3::boolean IS NULL THEN status WHEN $3 THEN 'SUCCEEDED' ELSE 'FAILED' END,bytes_downloaded=COALESCE($4,bytes_downloaded),total_bytes=COALESCE($5,total_bytes),error_message=CASE WHEN $3=false THEN 'operation_failed' ELSE error_message END,updated_at=now() WHERE operation_id=$1", &[&operation,&sequence,&success,&bytes,&total]).await?;
         let deployment: &str = target.get(2);
@@ -379,6 +397,10 @@ impl DeploymentRequest {
                 "Unexpected control model"
             );
         }
+        if self.action == Action::ExecuteCommand {
+            self.command.as_ref().context("Missing command profile request")?.validate()?;
+            ensure!(self.sources.is_empty(), "Command operations cannot contain artifact grants");
+        } else { ensure!(self.command.is_none(), "Unexpected command parameters"); }
         ensure!(
             signing::canonical(self)?.len() <= 2_000_000,
             "Deployment request too large"
@@ -564,6 +586,15 @@ impl Cluster {
         let mut ids = HashSet::new();
         let mut nonces = HashSet::new();
         for worker in &workers {
+            let command = if let Some(input) = &request.command {
+                let row = transaction.query_opt("SELECT w.capabilities_json::text,w.active_session_id FROM workers w JOIN worker_sessions s ON s.session_id=w.active_session_id JOIN worker_credentials c ON c.id=s.credential_id WHERE w.id=$1 AND w.status='online' AND w.last_heartbeat_at>now()-interval '20 seconds' AND s.status='active' AND s.registered AND s.master_id=$2 AND c.revoked_at IS NULL FOR SHARE OF w,s", &[&worker,&self.owner]).await?.context("Current fenced command inventory unavailable")?;
+                let inventory: Value = serde_json::from_str(row.get(0))?;
+                ensure!(inventory["command_profiles_session"].as_str() == Some(row.get::<_, &str>(1)), "Command inventory belongs to an old worker session");
+                let profiles: Vec<crate::worker::command_config::CommandInventory> = serde_json::from_value(inventory["command_profiles"].clone())?;
+                let profile = profiles.iter().find(|profile| profile.id == input.profile_id).context("Command profile is not approved by target worker")?;
+                profile.validate()?;
+                Some(crate::worker::command_config::SignedCommand { input: input.clone(), profile_sha256: profile.profile_sha256.clone() })
+            } else { None };
             let signed = if request.pre_signed.is_empty() {
                 signer.sign(Operation {
                     operation_id: protocol::identifier(),
@@ -577,6 +608,7 @@ impl Cluster {
                     version: request.version.clone(),
                     manifest: manifest.clone(),
                     sources: request.sources.clone(),
+                    command: command.clone(),
                 })?
             } else {
                 let signed = request
@@ -592,6 +624,7 @@ impl Cluster {
                         && operation.model_id == request.model_id
                         && operation.version == request.version
                         && operation.manifest_sha256 == digest
+                        && operation.command == command
                         && operation.expires_at <= now + request.expires_in,
                     "Offline operation differs from requested deployment"
                 );
@@ -647,7 +680,7 @@ impl Cluster {
 
     pub async fn deployment(&self, id: &str) -> Result<Value> {
         let connection = self.pool()?.acquire().await?;
-        let row = connection.client().query_opt("SELECT (to_jsonb(d)||jsonb_build_object('targets',(SELECT coalesce(jsonb_agg(to_jsonb(t)-'envelope_json' ORDER BY t.worker_id),'[]'::jsonb) FROM deployment_targets t WHERE t.deployment_id=d.id)))::text FROM deployments d WHERE d.id=$1", &[&id]).await?.context("Deployment not found")?;
+        let row = connection.client().query_opt("SELECT (to_jsonb(d)||jsonb_build_object('targets',(SELECT coalesce(jsonb_agg((to_jsonb(t)-'envelope_json')||jsonb_build_object('result',(SELECT e.payload_json->'result' FROM operation_events e WHERE e.operation_id=t.operation_id AND e.stage IN ('complete','failed') ORDER BY e.seq DESC LIMIT 1)) ORDER BY t.worker_id),'[]'::jsonb) FROM deployment_targets t WHERE t.deployment_id=d.id)))::text FROM deployments d WHERE d.id=$1", &[&id]).await?.context("Deployment not found")?;
         row_json(&row)
     }
 
@@ -768,6 +801,57 @@ impl Cluster {
 #[cfg(test)]
 mod assurance_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn command_fanout_resolves_current_per_worker_digests_and_retains_bounded_results() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else { return; };
+        let root=std::env::temp_dir().join(format!("forest-command-pg-{}",protocol::identifier()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config=crate::db_pg::PgConfig::new(&url,root.to_str(),false,Some(4)).unwrap();
+        let backend=crate::db_pg::PgBackend::connect(config.clone()).unwrap();
+        use base64::Engine;
+        let key=ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let cluster=Cluster::with_signing(backend.cluster_pool(),signing::SigningService::new(Some(&base64::engine::general_purpose::STANDARD.encode(key.as_ref())),None,vec![]).unwrap());
+        cluster.recover().await.unwrap();
+        let mut sessions=Vec::new();
+        for (worker,digest) in [("PC01","a".repeat(64)),("PC02","b".repeat(64))] {
+            let token=cluster.enroll(worker,"admin:fixture").await.unwrap();
+            let auth=cluster.connect_worker(worker,&token).await.unwrap();
+            cluster.register(worker,&auth.session_id,&json!({"models":[],"vram_total_mb":0,"vram_free_mb":0,"disk_free_bytes":100000,"capacity":1,"runtime_healthy":false,
+                "command_profiles":[{"id":"identity","profile_sha256":digest,"parameter_mode":"fixed","timeout_secs":10,"max_output_bytes":4096,"concurrency":1,"trust_grant":"fixed"}]})).await.unwrap();
+            sessions.push((auth.session_id,auth.reconnect_token.unwrap()));
+        }
+        let alice=LifecycleActor::assured_fixture("admin:alice");
+        let plain=LifecycleActor::authenticated_admin("admin:alice").unwrap();
+        let mut request:DeploymentRequest=serde_json::from_value(json!({"action":"EXECUTE_COMMAND","all":true,"command":{"profile_id":"identity"}})).unwrap();
+        assert!(cluster.confirm_deployment(&plain,&request).await.is_err());
+        request.confirmation=Some(cluster.confirm_deployment(&alice,&request).await.unwrap());
+        let mut tampered=request.clone();tampered.command.as_mut().unwrap().arguments=vec!["injected".into()];
+        assert!(cluster.create_deployment(&alice,tampered).await.is_err());
+        let deployment=cluster.create_deployment(&alice,request.clone()).await.unwrap();
+        assert!(cluster.create_deployment(&alice,request).await.is_err());
+        let frames=cluster.reconcile_deployments().await.unwrap();
+        assert_eq!(frames.len(),1);assert_eq!(frames[0]["worker_id"],"PC01");
+        assert_eq!(frames[0]["signed"]["operation"]["command"]["profile_sha256"],"a".repeat(64));
+        let result=json!({"profile_id":"identity","profile_sha256":"a".repeat(64),"exit_code":0,"timed_out":false,"success":true,"started_at":chrono::Utc::now().to_rfc3339(),"duration_ms":4,"stdout":"fixture-worker","stderr":"","stdout_truncated":false,"stderr_truncated":false,"truncated":false,"trust_grant":"fixed"});
+        let frame:Frame=serde_json::from_value(protocol::envelope("OP_RESULT",&sessions[0].0,json!({"operation_id":frames[0]["operation_id"],"seq":1,"stage":"complete","success":true,"result":result}))).unwrap();
+        let mut stale=frame.clone();stale.session_id="old-session".into();assert!(cluster.apply_operation_frame("PC01",&stale).await.is_err());
+        cluster.apply_operation_frame("PC01",&frame).await.unwrap();
+        assert!(!cluster.apply_operation_frame("PC01",&frame).await.unwrap());
+        let frames=cluster.reconcile_deployments().await.unwrap();assert_eq!(frames.len(),1);assert_eq!(frames[0]["worker_id"],"PC02");
+        assert_eq!(frames[0]["signed"]["operation"]["command"]["profile_sha256"],"b".repeat(64));
+        let stored=cluster.deployment(deployment["id"].as_str().unwrap()).await.unwrap();
+        assert_eq!(stored["targets"][0]["result"]["stdout"],"fixture-worker");
+        let replacement=cluster.connect_worker("PC01",&sessions[0].1).await.unwrap();
+        let mut request:DeploymentRequest=serde_json::from_value(json!({"action":"EXECUTE_COMMAND","workers":["PC01"],"command":{"profile_id":"identity"}})).unwrap();
+        request.confirmation=Some(cluster.confirm_deployment(&alice,&request).await.unwrap());
+        assert!(cluster.create_deployment(&alice,request).await.is_err());
+        assert_ne!(replacement.session_id,sessions[0].0);
+        drop(cluster);
+        let connection=backend.cluster_pool().acquire().await.unwrap();
+        connection.client().batch_execute(&format!("DROP SCHEMA \"{}\" CASCADE",config.schema.unwrap())).await.unwrap();
+        drop(connection);drop(backend);std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn fresh_assurance_is_private_actor_bound_and_expires() {

@@ -165,6 +165,10 @@ impl Cluster {
     }
 
     pub async fn register(&self, worker: &str, session: &str, data: &Value) -> Result<Value> {
+        let command_profiles: Vec<crate::worker::command_config::CommandInventory> = serde_json::from_value(data.get("command_profiles").cloned().unwrap_or(json!([])))?;
+        ensure!(command_profiles.len() <= 128, "Excessive command inventory");
+        let mut command_ids = std::collections::HashSet::new();
+        for profile in &command_profiles { profile.validate()?; ensure!(command_ids.insert(&profile.id), "Duplicate command inventory"); }
         let telemetry = super::dashboard::telemetry(data)?;
         let hostname = super::dashboard::identity(data, "hostname")?;
         let os_info = super::dashboard::identity(data, "os_info")?;
@@ -184,6 +188,7 @@ impl Cluster {
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
         session_guard(&transaction, &self.owner, worker, session, false).await?;
+        transaction.execute("UPDATE workers SET capabilities_json=capabilities_json||jsonb_build_object('command_profiles',$2::text::jsonb,'command_profiles_session',$3::text) WHERE id=$1", &[&worker,&serde_json::to_string(&command_profiles)?,&session]).await?;
         transaction
             .execute(
                 "UPDATE worker_models SET verified_at=NULL,is_loaded=false WHERE worker_id=$1",

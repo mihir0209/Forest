@@ -15,7 +15,7 @@ use std::{
 #[path = "../../tests/fixtures/worker.rs"]
 mod fixture;
 
-fn signer(config: &WorkerConfig) -> (SigningService, Ed25519KeyPair) {
+pub(super) fn signer(config: &WorkerConfig) -> (SigningService, Ed25519KeyPair) {
     let document = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     let key = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
     std::fs::write(
@@ -29,7 +29,7 @@ fn signer(config: &WorkerConfig) -> (SigningService, Ed25519KeyPair) {
     )
 }
 
-fn worker() -> WorkerConfig {
+pub(super) fn worker() -> WorkerConfig {
     let config = WorkerConfig::new(
         "PC01",
         "wss://master.test/ws/v1/workers",
@@ -40,7 +40,7 @@ fn worker() -> WorkerConfig {
     config
 }
 
-fn operation(action: Action, manifest: Option<SignedManifest>) -> Operation {
+pub(super) fn operation(action: Action, manifest: Option<SignedManifest>) -> Operation {
     let now = chrono::Utc::now().timestamp();
     Operation {
         operation_id: protocol::identifier(),
@@ -61,6 +61,7 @@ fn operation(action: Action, manifest: Option<SignedManifest>) -> Operation {
             .map(|signed| signed.manifest.version.clone()),
         manifest,
         sources: BTreeMap::new(),
+        command: None,
     }
 }
 
@@ -104,7 +105,7 @@ fn package(
     signed
 }
 
-async fn execute_signed(
+pub(super) async fn execute_signed(
     config: &WorkerConfig,
     runtime: Runtime,
     signed: SignedOperation,

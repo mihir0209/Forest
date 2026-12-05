@@ -248,6 +248,7 @@ pub enum Action {
     Resume,
     RestartAgent,
     GetStatus,
+    ExecuteCommand,
 }
 
 impl Action {
@@ -262,6 +263,7 @@ impl Action {
             Self::Resume => "RESUME",
             Self::RestartAgent => "RESTART_AGENT",
             Self::GetStatus => "GET_STATUS",
+            Self::ExecuteCommand => "EXECUTE_COMMAND",
         }
     }
     pub fn needs_model(self) -> bool {
@@ -304,6 +306,8 @@ pub struct Operation {
     pub manifest: Option<SignedManifest>,
     #[serde(default)]
     pub sources: BTreeMap<String, SourceGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<crate::worker::command_config::SignedCommand>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -364,6 +368,13 @@ impl SignedOperation {
                     && operation.manifest_sha256.is_empty(),
                 "Unexpected model in control operation"
             );
+        }
+        if operation.action == Action::ExecuteCommand {
+            let command = operation.command.as_ref().context("Missing signed command profile")?;
+            command.input.validate()?;
+            crate::worker::config::validate_digest(&command.profile_sha256)?;
+        } else {
+            ensure!(operation.command.is_none(), "Unexpected command parameters");
         }
         if operation.action == Action::InstallModel {
             let manifest = &operation

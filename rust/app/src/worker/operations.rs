@@ -231,6 +231,7 @@ pub(super) fn accept(
 ) -> Result<BeginOutcome> {
     verify_operation(config, signed)?;
     let operation = &signed.operation;
+    if let Some(command) = &operation.command { super::command_config::CommandProfile::resolve(config, command)?; }
     ensure!(operation.manifest.as_ref().is_none_or(|signed| signed.manifest.runtime != "openai-compatible"), "Endpoint profiles are approved locally; remote model lifecycle cannot modify them");
     journal.begin(
         &operation.operation_id,
@@ -239,30 +240,52 @@ pub(super) fn accept(
     )
 }
 
+#[cfg(test)]
 pub(super) async fn run(
+    config: WorkerConfig,
+    runtime: Runtime,
+    signed: SignedOperation,
+    cancel: CancellationToken,
+    output: mpsc::Sender<Value>,
+) -> (Runtime, Result<Value>) {
+    run_with_redactions(config,runtime,signed,cancel,output,Vec::new()).await
+}
+
+pub(super) async fn run_with_redactions(
     config: WorkerConfig,
     mut runtime: Runtime,
     signed: SignedOperation,
     cancel: CancellationToken,
     output: mpsc::Sender<Value>,
+    redactions: Vec<zeroize::Zeroizing<String>>,
 ) -> (Runtime, Result<Value>) {
     let result=async {
         let mut journal=Journal::open(&config.root.join("state/operations.sqlite"))?;
         let operation=&signed.operation;
+        if operation.action == Action::ExecuteCommand {
+            ensure!(journal.get(&operation.operation_id)?.is_some_and(|record| record.state == OperationState::Received), "Command outcome already recorded or interrupted; automatic re-execution refused");
+        }
         journal.transition(&operation.operation_id,OperationState::Running,None)?;
         progress(&mut journal,&output,&operation.operation_id,"accepted",0,None).await?;
         let deadline=tokio::time::sleep(std::time::Duration::from_secs((operation.expires_at-chrono::Utc::now().timestamp()).max(0) as u64));
-        let result=if let Err(error)=verify_operation(&config,&signed) {Err(error)} else {tokio::select! {biased; _=cancel.cancelled()=>Err(anyhow::anyhow!("Operation interrupted")), _=deadline=>Err(anyhow::anyhow!("Operation authorization expired")), result=execute(&config,&mut runtime,&signed,&mut journal,&output,None)=>result}};
+        let result=if let Err(error)=verify_operation(&config,&signed) {Err(error)} else {tokio::select! {biased; _=cancel.cancelled()=>Err(anyhow::anyhow!("Operation interrupted")), _=deadline=>Err(anyhow::anyhow!("Operation authorization expired")), result=async {
+            if operation.action == Action::ExecuteCommand {
+                super::commands::run(&config,operation.command.as_ref().context("Missing command")?,&redactions).await
+            } else { execute(&config,&mut runtime,&signed,&mut journal,&output,None).await }
+        }=>result}};
         if cancel.is_cancelled() {
             runtime.stop().await;
-            journal.transition(&operation.operation_id,OperationState::Interrupted,None)?;
+            if operation.action == Action::ExecuteCommand {
+                let event=journal.operation_event(&operation.operation_id,"OP_RESULT",json!({"stage":"failed","success":false,"error_code":"command_interrupted_outcome_unknown","result":{"outcome":"interrupted_unknown","automatic_retry":false}}),Some(OperationState::Interrupted))?;
+                let _=output.try_send(event);
+            } else { journal.transition(&operation.operation_id,OperationState::Interrupted,None)?; }
             return Err(anyhow::anyhow!("Operation interrupted"));
         }
         if result.as_ref().is_ok_and(|value| value["restart_agent"] == true) {
             journal.request_restart(&operation.operation_id)?;
             return result;
         }
-        let success=result.is_ok();
+        let success=result.as_ref().is_ok_and(|value|value.get("success").and_then(Value::as_bool).unwrap_or(true));
         if !success && !runtime.healthy() {runtime.stop().await;}
         let data=json!({"stage":if success {"complete"} else {"failed"},"success":success,"result":result.as_ref().ok(),"error_code":if success {None} else {Some("operation_failed")}});
         let event=journal.operation_event(&operation.operation_id,"OP_RESULT",data,Some(if success {OperationState::Succeeded} else {OperationState::Failed}))?;
@@ -299,6 +322,7 @@ pub(super) async fn execute(
     let operation = &signed.operation;
     let mut active = active_models(config)?;
     match operation.action {
+        Action::ExecuteCommand => anyhow::bail!("Commands require the durable single-operation runner"),
         Action::GetStatus => Ok(
             json!({"worker_id":config.worker_id,"runtime_context_limit":config.runtime_templates.max_context,"active":active,"inventory":runtime.inventory()}),
         ),
@@ -624,3 +648,7 @@ pub fn verify_release(
 #[cfg(test)]
 #[path = "operation_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "command_tests.rs"]
+mod command_tests;

@@ -1,4 +1,4 @@
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS job_events (
     FOREIGN KEY(job_id,attempt_id) REFERENCES job_attempts(job_id,attempt_id)
 );
 CREATE TABLE IF NOT EXISTS deployments (
-    id TEXT PRIMARY KEY, parent_op_id TEXT, action TEXT NOT NULL CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','GET_STATUS')),
+    id TEXT PRIMARY KEY, parent_op_id TEXT, action TEXT NOT NULL CONSTRAINT deployments_action_v12 CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','GET_STATUS','EXECUTE_COMMAND')),
     model_id TEXT, version TEXT, target_selector_json JSONB NOT NULL, canary_worker_id TEXT REFERENCES workers(id),
     batch_size INTEGER NOT NULL DEFAULT 2 CHECK(batch_size BETWEEN 1 AND 256),
     status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','CANARY','RUNNING','PAUSED','SUCCEEDED','FAILED','CANCELLED','EXPIRED')),
@@ -272,7 +272,17 @@ END $$;
 ALTER TABLE worker_models ADD COLUMN IF NOT EXISTS resource_class TEXT NOT NULL DEFAULT 'gpu' CHECK(resource_class IN ('gpu','endpoint'));
 ALTER TABLE worker_models ADD COLUMN IF NOT EXISTS endpoint_profile JSONB;
 ALTER TABLE resource_leases ADD COLUMN IF NOT EXISTS resource_class TEXT NOT NULL DEFAULT 'gpu' CHECK(resource_class IN ('gpu','endpoint'));
-INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','11') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+DO $$ DECLARE legacy RECORD; BEGIN
+    FOR legacy IN SELECT conname FROM pg_constraint
+        WHERE conrelid='deployments'::regclass AND contype='c'
+          AND conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='deployments'::regclass AND attname='action')]
+          AND conname<>'deployments_action_v12'
+    LOOP EXECUTE format('ALTER TABLE deployments DROP CONSTRAINT %I',legacy.conname); END LOOP;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='deployments'::regclass AND conname='deployments_action_v12') THEN
+        ALTER TABLE deployments ADD CONSTRAINT deployments_action_v12 CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','GET_STATUS','EXECUTE_COMMAND'));
+    END IF;
+END $$;
+INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','12') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
 "#;
 
 pub async fn migrate(client: &mut tokio_postgres::Client) -> anyhow::Result<()> {

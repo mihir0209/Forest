@@ -370,7 +370,7 @@ async fn session(
         validate_token(&current_token)?.to_owned(),
     ));
     let metrics = telemetry.borrow().clone();
-    let register = json!({"hostname":super::telemetry::hostname(),"os_info":std::env::consts::OS,"models":runtime.as_ref().context("Runtime missing")?.inventory(),"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":journal.active_attempts()?,"telemetry":metrics});
+    let register = json!({"hostname":super::telemetry::hostname(),"os_info":std::env::consts::OS,"models":runtime.as_ref().context("Runtime missing")?.inventory(),"command_profiles":super::commands::inventory(config)?,"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":journal.active_attempts()?,"telemetry":metrics});
     send(
         &mut socket,
         protocol::envelope("REGISTER", &session, register),
@@ -389,6 +389,7 @@ async fn session(
         healthy,
         shutdown,
         replacement,
+        vec![zeroize::Zeroizing::new(validate_token(&token)?.to_owned())],
     )
     .await
 }
@@ -409,6 +410,7 @@ async fn registered_session(
     healthy: &Arc<AtomicBool>,
     shutdown: &CancellationToken,
     replacement: Option<&str>,
+    initial_redactions: Vec<zeroize::Zeroizing<String>>,
 ) -> Result<()> {
     let (outgoing, outgoing_rx) = mpsc::channel::<writer::Outbound>(32);
     let (terminal_sent, mut terminals) = mpsc::channel(32);
@@ -440,7 +442,7 @@ async fn registered_session(
                 let config=config.clone();
                 let cancel=pending.cancel.clone();
                 let output=operation_tx.clone();
-                pending.task=Some(tokio::spawn(super::operations::run(config,owned,signed,cancel,output)));
+                pending.task=Some(tokio::spawn(super::operations::run_with_redactions(config,owned,signed,cancel,output,initial_redactions.clone())));
             }
             // A completed task can still have unsent output. Keep its fence
             // alive until the writer confirms its terminal write, and clean up
@@ -547,6 +549,9 @@ async fn registered_session(
                             let outcome=super::operations::accept(config,journal,&signed)?;
                             let id=&signed.operation.operation_id;
                             if operation.is_some() {continue;}
+                            if signed.operation.action == crate::cluster::signing::Action::ExecuteCommand && matches!(outcome,BeginOutcome::Existing(OperationState::Running|OperationState::Interrupted)) && journal.get(id)?.is_some_and(|record|record.result.is_none()) {
+                                journal.operation_event(id,"OP_RESULT",json!({"stage":"failed","success":false,"error_code":"command_interrupted_outcome_unknown","result":{"outcome":"interrupted_unknown","automatic_retry":false}}),Some(OperationState::Interrupted))?;
+                            }
                             if replacement == Some(id.as_str()) && journal.pending_restart()?.as_deref() == Some(id.as_str()) {
                                 ensure!(signed.operation.action == crate::cluster::signing::Action::RestartAgent, "Restart intent action mismatch");
                                 // Redispatch after REGISTER/RECONCILE proves the master has
@@ -556,7 +561,7 @@ async fn registered_session(
                                 continue;
                             }
                             for event in journal.operation_events(id,0)? {emit_operation(&outgoing,&session,event).await?;}
-                            if matches!(outcome,BeginOutcome::Existing(OperationState::Succeeded|OperationState::Failed)) {continue;}
+                            if matches!(outcome,BeginOutcome::Existing(OperationState::Succeeded|OperationState::Failed)) || (signed.operation.action == crate::cluster::signing::Action::ExecuteCommand && matches!(outcome,BeginOutcome::Existing(OperationState::Running|OperationState::Interrupted))) {continue;}
                             if let Some(active)=active.as_ref().filter(|active|active.identity.is_none()) {active.cancel.cancel();}
                             operation=Some(OperationTask {signed,task:None,cancel:CancellationToken::new(),terminal:None});
                         }
@@ -579,7 +584,7 @@ async fn registered_session(
                         if event["event_type"]=="OP_RESULT" {pending.terminal=Some(event);} else {emit_operation(&outgoing,&session,event).await?;}
                     }
                     let metrics=telemetry.borrow().clone();
-                    let register=json!({"models":runtime.as_ref().context("Runtime missing")?.inventory(),"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":[]});
+                    let register=json!({"models":runtime.as_ref().context("Runtime missing")?.inventory(),"command_profiles":super::commands::inventory(config)?,"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":[]});
                     emit_raw(&outgoing,&session,"REGISTER",register).await?;
                     let terminal=match pending.terminal.clone() {Some(terminal)=>terminal,None=>journal.operation_event(&pending.signed.operation.operation_id,"OP_RESULT",json!({"stage":"failed","success":false,"error_code":"operation_failed"}),Some(OperationState::Failed))?};
                     pending.terminal=Some(terminal.clone());
