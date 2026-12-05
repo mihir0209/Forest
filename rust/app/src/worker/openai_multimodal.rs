@@ -111,14 +111,19 @@ impl EndpointRuntime {
         let mut value = super::super::bounded_json(response, MAX_MEDIA_JSON)
             .await
             .map_err(|_| anyhow::anyhow!("Endpoint media JSON invalid or oversized"))?;
+        ensure!(
+            value.get("error").is_none(),
+            "Endpoint returned media error"
+        );
         if value.get("model").is_some() {
             self.identity(&value)?;
         }
         if workload == "video" {
             let id = value["id"].as_str().unwrap_or_default().to_owned();
-            if value.get("data").is_none()
-                && value.get("url").is_none()
-                && value["output"]["url"].is_null()
+            if video_pending(&value)?
+                || (value.get("data").is_none()
+                    && value.get("url").is_none()
+                    && value["output"]["url"].is_null())
             {
                 ensure!(!id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')), "Endpoint video handle invalid");
                 for _ in 0..120 {
@@ -149,6 +154,10 @@ impl EndpointRuntime {
                         .map_err(|_| {
                             anyhow::anyhow!("Endpoint video status invalid or oversized")
                         })?;
+                    ensure!(
+                        value.get("error").is_none(),
+                        "Endpoint returned video error"
+                    );
                     if value.get("model").is_some() {
                         self.identity(&value)?;
                     }
@@ -280,6 +289,26 @@ impl EndpointRuntime {
             "Artifact rejected or redirect forbidden"
         );
         Ok(response)
+    }
+}
+
+/// A provider failure can include an output URL; that URL must never imply success.
+fn video_pending(value: &Value) -> Result<bool> {
+    ensure!(
+        value.get("error").is_none(),
+        "Endpoint returned video error"
+    );
+    match value.get("status") {
+        None => Ok(false),
+        Some(Value::String(status)) => match status.as_str() {
+            "completed" | "succeeded" => Ok(false),
+            "queued" | "pending" | "processing" | "in_progress" | "running" => Ok(true),
+            "failed" | "cancelled" | "canceled" => {
+                anyhow::bail!("Endpoint video generation failed")
+            }
+            _ => anyhow::bail!("Endpoint video status invalid"),
+        },
+        _ => anyhow::bail!("Endpoint video status invalid"),
     }
 }
 
@@ -466,6 +495,42 @@ mod tests {
             profile,
             client: client_builder().build().unwrap(),
         }
+    }
+
+    #[test]
+    fn video_failures_and_unknown_statuses_never_publish_partial_output_urls() {
+        for status in [
+            json!("failed"),
+            json!("cancelled"),
+            json!("canceled"),
+            json!("unknown"),
+            json!(null),
+            json!(1),
+        ] {
+            let value = json!({"id":"video_1","status":status,"data":[{"url":"https://approved.example/partial.mp4"}]});
+            assert!(video_pending(&value).is_err(), "{value}");
+        }
+        assert!(video_pending(&json!({"status":"completed","error":{"message":"failed"},"url":"https://approved.example/partial.mp4"})).is_err());
+        for status in ["queued", "pending", "processing", "in_progress", "running"] {
+            assert!(
+                video_pending(
+                    &json!({"status":status,"url":"https://approved.example/partial.mp4"})
+                )
+                .unwrap()
+            );
+        }
+        for status in ["completed", "succeeded"] {
+            assert!(
+                !video_pending(
+                    &json!({"status":status,"url":"https://approved.example/final.mp4"})
+                )
+                .unwrap()
+            );
+        }
+        assert!(
+            !video_pending(&json!({"data":[{"url":"https://approved.example/final.mp4"}]}))
+                .unwrap()
+        );
     }
 
     #[test]
