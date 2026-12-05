@@ -69,4 +69,6 @@ clock. Values are worker reports, not independently attested hardware measuremen
 Retries have distinct attempt IDs and event boundaries; prior tokens, counts or
 timing never become a new attempt's measurements. Measurements are observational
 and do not alter scheduling eligibility, success, model identity or lease fencing.
-Task 9 acceptance should consume these explicit boundaries and unavailable values.
+The scheduler consumes bounded successful history for ordering only; its
+[ranking policy](cluster-scheduling.md) specifies sample windows, conservative
+fallbacks, text-capacity conservation and the master-owned cold-reservation marker.
