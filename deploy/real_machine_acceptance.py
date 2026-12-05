@@ -128,6 +128,11 @@ def validate_windows_trial_receipt(receipt):
         require(type(artifact.get("bytes")) is int and artifact["bytes"] > 0,
                 "invalid_" + platform + "_build_size")
     require(isinstance(builds.get("gates"), list), "build_gates_required")
+    for gate in builds["gates"]:
+        require(isinstance(gate, dict), "build_gate_must_be_object")
+        _require_string(gate.get("gate"), "build_gate_name_required")
+        status = gate.get("status")
+        require(isinstance(status, str) and status in TRIAL_STATUSES, "invalid_build_gate_status")
 
     discovery = receipt.get("model_discovery")
     require(isinstance(discovery, dict), "model_discovery_required")
@@ -148,11 +153,13 @@ def validate_windows_trial_receipt(receipt):
         require(isinstance(check, dict), "check_must_be_object")
         _require_string(check.get("check"), "check_name_required")
         status = check.get("status")
-        require(status in TRIAL_STATUSES, "invalid_check_status")
+        require(isinstance(status, str) and status in TRIAL_STATUSES, "invalid_check_status")
         kind = check.get("evidence_kind")
-        require(kind in TRIAL_EVIDENCE_KINDS, "invalid_evidence_kind")
+        require(isinstance(kind, str) and kind in TRIAL_EVIDENCE_KINDS, "invalid_evidence_kind")
         evidence_kinds.add(kind)
         generation = check.get("real_generation")
+        require(generation is None or isinstance(generation, str) and generation in TRIAL_STATUSES,
+                "invalid_real_generation_status")
         if generation in {"FAIL", "UNSUPPORTED"}:
             require(status != "PASS", "failed_generation_cannot_pass")
         if "measured" in check:

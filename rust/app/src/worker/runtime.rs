@@ -239,7 +239,7 @@ impl Runtime {
     }
 
     fn endpoint_record(&self, profile: &super::endpoint_config::EndpointProfile) -> Value {
-        json!({"model_id":profile.model_id,"version":profile.version,"workload":profile.workload,"runtime":"openai-compatible","runtime_version":super::endpoint_config::RUNTIME_VERSION,"manifest_sha256":profile.manifest_sha256,"endpoint_profile":profile.metadata().expect("validated endpoint metadata"),"resource_class":"endpoint","capabilities":profile.capabilities,"verified":true,"active":super::operations::is_active(&self.config,&profile.model_id,&profile.version),"is_loaded":self.endpoint_loaded && self.loaded.as_ref().is_some_and(|loaded| loaded.0 == profile.model_id && loaded.1 == profile.version)})
+        json!({"model_id":profile.model_id,"version":profile.version,"workload":profile.workload,"runtime":"openai-compatible","runtime_version":super::endpoint_config::RUNTIME_VERSION,"manifest_sha256":profile.manifest_sha256,"endpoint_profile":profile.metadata().expect("validated endpoint metadata"),"resource_class":"endpoint","capabilities":profile.capabilities,"verified":true,"active":super::operations::is_active(&self.config,&profile.model_id,&profile.version),"is_loaded":self.endpoint_loaded && self.healthy.load(Ordering::Acquire) && self.loaded.as_ref().is_some_and(|loaded| loaded.0 == profile.model_id && loaded.1 == profile.version)})
     }
 
     pub fn requires_gpu(&self) -> bool {
@@ -365,15 +365,15 @@ impl Runtime {
             self.stop().await;
             let startup = endpoint.profile.startup.as_ref().and_then(|profile| self.startup_services.get(&profile.id)).cloned();
             if let Some(startup) = &startup {
-                startup.lock().await.ensure_ready(&endpoint).await?;
+                startup.lock().await.ensure_ready(&endpoint, || {}).await?;
             } else {
                 endpoint.probe().await?;
             }
             scope.check()?;
             self.endpoint_loaded = true;
             self.loaded = Some((model_id.into(), version.into()));
-            self.loaded_models.send_replace(json!([self.endpoint_record(&endpoint.profile)]));
             self.healthy.store(true, Ordering::Release);
+            self.loaded_models.send_replace(json!([self.endpoint_record(&endpoint.profile)]));
             let healthy = self.healthy.clone();
             let loaded = self.loaded_models.clone();
             let profile = endpoint.profile.clone();
@@ -382,7 +382,10 @@ impl Runtime {
                 loop {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     let result = if let Some(startup) = &startup {
-                        startup.lock().await.ensure_ready(&endpoint).await
+                        startup.lock().await.ensure_ready(&endpoint, || {
+                            healthy.store(false, Ordering::Release);
+                            loaded.send_replace(json!([]));
+                        }).await
                     } else {
                         endpoint.probe().await
                     };

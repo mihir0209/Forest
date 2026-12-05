@@ -371,6 +371,28 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(probe.ProbeFailure, "receipt_contains_private_value"):
                 probe.validate_windows_trial_receipt(receipt)
 
+    def test_trial_receipt_rejects_malformed_gate_and_enum_types_without_reflection(self):
+        canary = "malformed-value-canary"
+        mutations = [
+            (lambda item: item["source_builds"].update(gates={}), "build_gates_required"),
+            (lambda item: item["source_builds"].update(gates=[[canary]]), "build_gate_must_be_object"),
+            (lambda item: item["source_builds"]["gates"][0].update(gate=[canary]), "build_gate_name_required"),
+            (lambda item: item["source_builds"]["gates"][0].update(gate={"value": canary}), "build_gate_name_required"),
+            (lambda item: item["source_builds"]["gates"][0].update(status=[canary]), "invalid_build_gate_status"),
+            (lambda item: item["source_builds"]["gates"][0].update(status=canary), "invalid_build_gate_status"),
+            (lambda item: item["checks"][0].update(status=[canary]), "invalid_check_status"),
+            (lambda item: item["checks"][0].update(evidence_kind=[canary]), "invalid_evidence_kind"),
+            (lambda item: item["checks"][0].update(real_generation=[canary]), "invalid_real_generation_status"),
+        ]
+        for mutate, code in mutations:
+            receipt = self.complete_receipt()
+            mutate(receipt)
+            with self.subTest(code=code):
+                with self.assertRaises(probe.ProbeFailure) as error:
+                    probe.windows_trial_markdown(receipt)
+                self.assertEqual(str(error.exception), code)
+                self.assertNotIn(canary, str(error.exception))
+
     def complete_receipt(self):
         receipt = self.receipt()
         receipt["checks"][1].update(status="PASS", real_generation="PASS")
