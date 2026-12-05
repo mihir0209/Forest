@@ -703,7 +703,15 @@ impl Gateway {
                             }
                         }
                     };
-                    let mut frame=frame;frame["v"]=json!(1);frame["session_id"]=json!(session);frame["ts"]=json!(chrono::Utc::now().to_rfc3339());
+                    let mut frame=frame;
+                    if frame["type"] == "JOB_COMPLETE" {
+                        for (prompt, arguments) in [("malformed tool", "{"), ("array tool", "[]"), ("null tool", "null"), ("scalar tool", "42")] {
+                            if frame["request"]["input"]["messages"].to_string().contains(prompt) {
+                                frame["result"]["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = json!(arguments);
+                            }
+                        }
+                    }
+                    frame["v"]=json!(1);frame["session_id"]=json!(session);frame["ts"]=json!(chrono::Utc::now().to_rfc3339());
                     if socket.send(tokio_tungstenite::tungstenite::Message::Text(frame.to_string().into())).await.is_err(){break}
                     if frame["type"]=="JOB_FAILED" {
                         socket.send(tokio_tungstenite::tungstenite::Message::Text(json!({"v":1,"type":"HEARTBEAT","session_id":session,"ts":chrono::Utc::now().to_rfc3339(),"vram_free_mb":32768,"disk_free_bytes":10000,"runtime_healthy":true,"loaded_models":[]}).to_string().into())).await.unwrap();
@@ -762,6 +770,26 @@ impl Gateway {
         drop(self.db);
         std::fs::remove_dir_all(self.root).unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_nonstream_tool_arguments_require_valid_json_objects() {
+    let Some(gateway) = Gateway::new().await else { return; };
+    for prompt in ["valid tool", "malformed tool", "array tool", "null tool", "scalar tool"] {
+        let response = gateway.post("/v1beta/models/cluster/exact@1:generateContent", json!({"contents":[{"parts":[{"text":prompt}]}]})).await;
+        let status = response.status();
+        let value: Value = response.json().await.unwrap();
+        if prompt == "valid tool" {
+            assert_eq!(status, 200, "{value}");
+            assert_eq!(value["candidates"][0]["content"]["parts"][0]["functionCall"], json!({"name":"weather","args":{"city":"Paris"}}));
+        } else {
+            assert_eq!(status, 502, "{prompt}: {value}");
+            assert_eq!(value["error"]["status"], "UNAVAILABLE");
+            assert!(value.get("candidates").is_none());
+        }
+    }
+    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    gateway.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

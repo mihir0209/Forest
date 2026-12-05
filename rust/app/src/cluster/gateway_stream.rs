@@ -21,6 +21,19 @@ impl Format {
             Self::Chat | Self::Embedding => Ok(value),
             Self::Gemini => {
                 if !value["choices"].as_array().is_some_and(|choices| choices.len() == 1 && choices[0]["message"].is_object() && choices[0]["finish_reason"].is_string()) { return Err("invalid worker Gemini completion".into()); }
+                if let Some(tools) = value["choices"][0]["message"].get("tool_calls") {
+                    let tools = tools.as_array().ok_or("invalid worker Gemini tool calls")?;
+                    for tool in tools {
+                        let arguments = tool["function"]["arguments"]
+                            .as_str()
+                            .ok_or("invalid worker Gemini tool arguments")?;
+                        let arguments: Value = serde_json::from_str(arguments)
+                            .map_err(|_| "invalid worker Gemini tool arguments")?;
+                        if !arguments.is_object() {
+                            return Err("invalid worker Gemini tool arguments".into());
+                        }
+                    }
+                }
                 serde_json::to_value(crate::v1beta::openai_json_to_gemini(&value, value["model"].as_str().unwrap_or_default())).map_err(|error| error.to_string())
             }
             Self::Image => {
@@ -322,6 +335,16 @@ mod tests {
     use super::*;
     use axum::response::{IntoResponse, Sse};
     use std::convert::Infallible;
+
+    #[test]
+    fn gemini_nonstream_tool_arguments_reject_malformed_or_nonobject_values() {
+        for arguments in [json!("{"), json!("[]"), json!("null"), json!("42"), json!("\"text\""), json!({}), Value::Null] {
+            let completion = json!({"choices":[{"message":{"tool_calls":[{"function":{"name":"grow","arguments":arguments}}]},"finish_reason":"tool_calls"}]});
+            assert!(Format::Gemini.result(completion).is_err(), "{arguments}");
+        }
+        let completion = json!({"choices":[{"message":{"tool_calls":[{"function":{"name":"grow","arguments":"{}"}}]},"finish_reason":"tool_calls"}]});
+        assert_eq!(Format::Gemini.result(completion).unwrap()["candidates"][0]["content"]["parts"][0]["functionCall"], json!({"name":"grow","args":{}}));
+    }
 
     #[tokio::test]
     async fn gemini_failure_and_reset_never_emit_successful_finish_or_partial_tools() {
