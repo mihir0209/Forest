@@ -138,6 +138,29 @@ def sse_events(payload):
     return events
 
 
+def durable_events(payload):
+    events = []
+    previous_id = 0
+    for event in sse_events(payload):
+        identifier = event["id"]
+        require(isinstance(identifier, str) and bool(re.fullmatch(r"[1-9][0-9]{0,18}", identifier)),
+                "invalid_durable_event_id")
+        identifier = int(identifier)
+        require(previous_id < identifier <= 2 ** 63 - 1, "invalid_durable_event_order")
+        previous_id = identifier
+        require(event["event"] in {"status", "token", "progress", "reset", "complete", "error"},
+                "invalid_durable_event_type")
+        try:
+            data = json.loads(event["data"])
+        except ValueError:
+            raise ProbeFailure("invalid_durable_event_json") from None
+        require(isinstance(data, dict), "invalid_durable_event_data")
+        if event["event"] == "status":
+            require(data.get("status") in STATUSES, "invalid_durable_event_status")
+        events.append({"id": identifier, "event": event["event"], "data": data})
+    return events
+
+
 class Acceptance:
     def __init__(self, client, model, evidence_kind, timeout, expected_workers, prompt):
         require(bool(re.fullmatch(r"cluster/[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+", model)),
@@ -259,19 +282,38 @@ class Acceptance:
         events = sse_events(payload)
         require(bool(events) and events[-1]["data"] == "[DONE]", "missing_stream_success_terminator")
         chunks = 0
-        for event in events:
+        useful_text = False
+        finished = False
+        for event in events[:-1]:
             require(event["event"] not in {"error", "reset"}, "stream_error_or_reset")
-            if event["data"] == "[DONE]":
-                continue
+            require(event["data"] != "[DONE]", "premature_stream_terminator")
             try:
                 value = json.loads(event["data"])
             except ValueError:
                 raise ProbeFailure("invalid_stream_json") from None
             require(isinstance(value, dict) and "error" not in value, "stream_error_payload")
-            if "model" in value:
-                require(value["model"] == self.model, "stream_model_mismatch")
+            require(value.get("model") == self.model, "stream_model_mismatch")
+            require(value.get("object") == "chat.completion.chunk", "invalid_stream_chunk_object")
+            choices = value.get("choices")
+            require(isinstance(choices, list) and len(choices) == 1, "invalid_stream_choices")
+            choice = choices[0]
+            require(isinstance(choice, dict) and type(choice.get("index")) is int
+                    and choice["index"] == 0, "invalid_stream_choice_index")
+            delta = choice.get("delta")
+            require(isinstance(delta, dict), "invalid_stream_delta")
+            content = delta.get("content")
+            require(content is None or isinstance(content, str), "invalid_stream_text")
+            require(not finished, "stream_chunk_after_finish")
+            useful_text = useful_text or (isinstance(content, str) and bool(content.strip()))
+            require("finish_reason" in choice, "missing_stream_finish_reason")
+            reason = choice["finish_reason"]
+            require(reason is None or reason in ("stop", "length"), "invalid_stream_finish_reason")
+            finished = reason is not None
             chunks += 1
+        require(events[-1]["event"] not in {"error", "reset"}, "stream_error_or_reset")
         require(chunks > 0, "missing_stream_chunks")
+        require(useful_text, "missing_stream_text")
+        require(finished, "missing_stream_finish")
         return {"json_event_count": chunks}
 
     def messages(self):
@@ -295,18 +337,28 @@ class Acceptance:
         path = "/v1/jobs/" + urllib.parse.quote(identifier, safe="") + "/events"
         status, _, payload = self.client.request("GET", path)
         require(status == 200, "unexpected_http_status_" + str(status))
-        events = sse_events(payload)
-        identifiers = [int(event["id"]) for event in events if event["id"] is not None]
-        require(bool(identifiers) and identifiers == sorted(set(identifiers)), "invalid_durable_event_order")
-        cursor = identifiers[len(identifiers) // 2]
+        events = durable_events(payload)
+        require(len(events) >= 2, "insufficient_durable_events_for_resume")
+        require(events[0]["event"] == "status" and events[0]["data"].get("status") == "QUEUED",
+                "missing_initial_durable_status")
+        require(events[-1]["event"] == "complete"
+                and events[-1]["data"].get("status") == "SUCCEEDED"
+                and isinstance(events[-1]["data"].get("result"), dict)
+                and bool(events[-1]["data"]["result"]), "missing_successful_durable_completion")
+        require(all(event["event"] != "complete" for event in events[:-1]),
+                "durable_event_after_completion")
+        cursor_index = (len(events) - 2) // 2
+        cursor = events[cursor_index]["id"]
+        expected_suffix = events[cursor_index + 1:]
         status, _, payload = self.client.request("GET", path, headers={"Last-Event-ID": str(cursor)})
         require(status == 200, "unexpected_http_status_" + str(status))
-        replayed = [int(event["id"]) for event in sse_events(payload) if event["id"] is not None]
-        require(replayed == [identifier for identifier in identifiers if identifier > cursor],
+        replayed = durable_events(payload)
+        require(bool(replayed), "missing_durable_resume_suffix")
+        require(json.dumps(replayed, sort_keys=True) == json.dumps(expected_suffix, sort_keys=True),
                 "durable_event_replay_mismatch")
         status, _, _ = self.client.request("GET", path, headers={"Last-Event-ID": "invalid"})
         require(status == 400, "malformed_cursor_not_rejected")
-        return {"durable_event_count": len(identifiers), "replayed_event_count": len(replayed)}
+        return {"durable_event_count": len(events), "replayed_event_count": len(replayed)}
 
     def queue(self, count, require_distribution):
         identifiers = [self.submit() for _ in range(count)]

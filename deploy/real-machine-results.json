@@ -98,7 +98,9 @@
     "msvc-release-and-published-signatures",
     "live-fleet-command-replay-uncertain-outcomes-and-timeout-descendants",
     "optional-endpoint-startup-profile-attachment",
-    "live-execution-of-new-redacted-replay-script"
+    "live-execution-of-new-redacted-replay-script",
+    "full-resource-group-deletion-timer-activated-before-provisioning",
+    "vm-shutdown-fallback-configured"
   ],
   "teardown": {
     "status": "PASS",
@@ -111,6 +113,9 @@
     "exists_checked_at_utc": "2026-12-05T12:53:31.590737Z",
     "expiry_extended": false,
     "provider_deletion_completed_after_expiry": true,
+    "cleanup_timers_active": "Reported in progress ledger; activation receipt not retained",
+    "pre_provision_deletion_timer_ordering": "UNVERIFIED",
+    "vm_shutdown_fallback": "UNVERIFIED",
     "local_trial_master": "STOPPED",
     "temporary_tls_transport": "STOPPED",
     "cleanup_timers": "STOPPED",

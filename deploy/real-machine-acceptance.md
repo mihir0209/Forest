@@ -41,6 +41,13 @@ The local trial master, temporary TLS transport, and cleanup timers were stopped
 The disposable PostgreSQL instance remained temporarily for final regression
 checks. No resource outside the dedicated group was part of this trial.
 
+The progress ledger reports cleanup timers active and a persistent deletion
+timer added. Retained redacted receipts do not establish that the full-group
+deletion timer was activated **before provisioning**, or that a VM shutdown
+fallback was configured. Both requirements remain **UNVERIFIED**. The accepted
+deletion request and final `exists=false` receipt establish actual teardown;
+they do not establish those earlier safeguards or their ordering.
+
 ## Observed results
 
 `PASS` means the named check passed in its stated environment. `FAIL` records an
@@ -195,6 +202,16 @@ count and successful worker references. `cancel` waits until RUNNING, cancels,
 waits for CANCELLED, and requires a follow-up success. A follow-up on a different
 worker alone does not prove reuse of the same slot.
 
+The SSE check requires exact-model `chat.completion.chunk` objects with valid
+choice/delta structures, nonblank text, an explicit `stop` or `length` finish,
+and a single final `[DONE]`. Empty JSON, role-only streams, missing model
+identity, and missing finishes fail. The native replay check validates positive,
+strictly increasing signed-64-bit IDs, explicit recognized event types, and JSON
+object data. It requires an initial QUEUED status and a final successful complete
+event with a result, chooses a cursor before completion, and requires a nonempty
+suffix matching the original IDs, types, and parsed data. The bad-cursor request
+must still return 400.
+
 The wait budget applies to polling. Each in-progress HTTP request also has a
 bounded socket timeout. The script requests cleanup for its unfinished jobs
 after the probe, so total wall time can exceed `--timeout`. Cancellation-request
@@ -206,8 +223,12 @@ live executions are unverified here because the trial was already torn down.
 Run its local transport and reporting checks without deployment credentials:
 
 ```sh
-python3 -m unittest discover -s deploy -p test_real_machine_acceptance.py -v
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s deploy -p test_real_machine_acceptance.py -v
 ```
+
+These local tests cover malformed and valid SSE/replay payloads in addition to
+transport and reporting checks. They do not rerun the already torn-down Azure
+trial or strengthen any historical live result.
 
 ### Repeat service and fault drills on an authorized isolated deployment
 
