@@ -604,6 +604,7 @@ async fn live_worker_reports_monotonic_timing_separately_from_completion_result(
                     assert!(frame.data["timing"]["first_token_ms"].is_u64());
                     assert!(frame.data["result"].get("_forest_timing").is_none());
                     assert_eq!(frame.data["result"]["choices"][0]["message"]["content"], "🌲");
+                    println!("NATIVE_MEASUREMENTS source=real_native_worker_loopback_runtime timing={}", frame.data["timing"]);
                     stop.cancel();
                     break;
                 }
@@ -719,6 +720,7 @@ async fn runtime_flushes_incrementally_and_aborts_faults_and_backpressure() {
             runtime.stop().await;
             result
         });
+        let fault_started = tokio::time::Instant::now();
         if mode == "pause-stream" {
             fixture::wait_file(&fixture.root.join("first-event.sent")).await;
             let batch = tokio::time::timeout(std::time::Duration::from_millis(300), batches.recv())
@@ -750,6 +752,7 @@ async fn runtime_flushes_incrementally_and_aborts_faults_and_backpressure() {
             .parse()
             .unwrap();
         fixture::assert_process_stopped(pid).await;
+        println!("RUNTIME_RESILIENCE mode={mode} execution_and_cleanup_ms={}", fault_started.elapsed().as_millis());
     }
 }
 

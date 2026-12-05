@@ -467,6 +467,7 @@ async fn real_attempt_events_measure_boundaries_and_keep_retry_and_missing_metri
     );
     let expected_ttft = connection.client().query_one("SELECT (EXTRACT(EPOCH FROM(t.created_at-r.created_at))*1000)::bigint FROM job_events t JOIN job_events r ON r.job_id=t.job_id AND r.payload_json->>'attempt_id'=$2 AND r.payload_json->>'status'='RESERVED' WHERE t.job_id=$1 AND t.attempt_id=$2 AND t.event_type='token' AND t.payload_json->>'_observed_text'='true' ORDER BY t.id LIMIT 1", &[&id,&second["attempt_id"].as_str().unwrap()]).await.unwrap().get::<_,i64>(0);
     assert_eq!(complete["attempts"][1]["ttft_ms"], expected_ttft);
+    println!("MASTER_MEASUREMENTS source=real_pg_router retry_queue_ms={expected} retry_ttft_ms={expected_ttft} supplied_worker_timing={}", complete["attempts"][1]["worker_timing"]);
     drop(connection);
     let no_usage = fixture.job().await;
     let third = fixture.cluster.reserve().await.unwrap().unwrap();

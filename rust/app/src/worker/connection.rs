@@ -28,6 +28,32 @@ use tokio_util::sync::CancellationToken;
 #[path = "connection_writer.rs"]
 mod writer;
 
+#[cfg(test)]
+#[path = "connection_tls_tests.rs"]
+mod tls_tests;
+
+#[derive(Default)]
+struct ControlTransport {
+    #[cfg(test)]
+    connector: Option<tokio_tungstenite::Connector>,
+}
+
+impl ControlTransport {
+    async fn connect(
+        &self,
+        url: &str,
+        config: WebSocketConfig,
+    ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>> {
+        #[cfg(test)]
+        if let Some(connector) = &self.connector {
+            return Ok(tokio_tungstenite::connect_async_tls_with_config(
+                url, Some(config), false, Some(connector.clone()),
+            ).await?.0);
+        }
+        Ok(tokio_tungstenite::connect_async_with_config(url, Some(config), false).await?.0)
+    }
+}
+
 struct Active {
     identity: Option<AttemptIdentity>,
     cancel: CancellationToken,
@@ -221,6 +247,7 @@ async fn run_inner(
                 &healthy,
                 &shutdown,
                 replacement,
+                &ControlTransport::default(),
             )
             .await;
             if let Some(runtime) = runtime.as_mut() {
@@ -301,13 +328,14 @@ async fn session(
     healthy: &Arc<AtomicBool>,
     shutdown: &CancellationToken,
     replacement: Option<&str>,
+    transport: &ControlTransport,
 ) -> Result<()> {
     let socket_config = WebSocketConfig::default()
         .max_message_size(Some(protocol::MAX_FRAME_BYTES))
         .max_frame_size(Some(protocol::MAX_FRAME_BYTES));
-    let (mut socket, _) = tokio::select! {
+    let mut socket = tokio::select! {
         _ = shutdown.cancelled() => return Ok(()),
-        connected = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async_with_config(url, Some(socket_config), false)) => connected.context("Control connection timed out")?.context("Control TLS/WebSocket connection failed")?,
+        connected = tokio::time::timeout(Duration::from_secs(10), transport.connect(url, socket_config)) => connected.context("Control connection timed out")?.context("Control TLS/WebSocket connection failed")?,
     };
     let token = secrets::load_token(&config.root.join("config/worker.token"))?;
     let auth = protocol::envelope(

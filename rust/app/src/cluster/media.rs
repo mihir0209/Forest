@@ -25,6 +25,10 @@ struct UploadRequest {
     artifact_index: u32,
 }
 
+#[cfg(test)]
+#[path = "media_recovery_tests.rs"]
+mod recovery_tests;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/worker/media-upload", post(authorize_upload))
