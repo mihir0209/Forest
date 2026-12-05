@@ -66,6 +66,7 @@ pub fn is_active(config: &WorkerConfig, model: &str, version: &str) -> bool {
                             configured.model_id == model && configured.version == version
                         })
                     })))
+            || (!active.drained && config.openai_compatible.iter().any(|profile| profile.model_id == model && profile.version == version))
     })
 }
 
@@ -230,6 +231,7 @@ pub(super) fn accept(
 ) -> Result<BeginOutcome> {
     verify_operation(config, signed)?;
     let operation = &signed.operation;
+    ensure!(operation.manifest.as_ref().is_none_or(|signed| signed.manifest.runtime != "openai-compatible"), "Endpoint profiles are approved locally; remote model lifecycle cannot modify them");
     journal.begin(
         &operation.operation_id,
         &operation.nonce,

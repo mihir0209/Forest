@@ -91,6 +91,31 @@ pub struct ModelFile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct EndpointMetadata {
+    pub profile_sha256: String,
+    pub upstream_model: String,
+    pub response_models: Vec<String>,
+    pub capabilities: Vec<String>,
+    pub concurrency: u16,
+    pub resource_class: String,
+}
+
+impl EndpointMetadata {
+    pub fn validate(&self) -> Result<()> {
+        crate::worker::config::validate_digest(&self.profile_sha256)?;
+        let model_identity = |value: &str| !value.is_empty() && value.len() <= 256 && !value.contains('*') && !value.chars().any(|character| character.is_control() || character.is_whitespace());
+        ensure!(model_identity(&self.upstream_model) && (1..=16).contains(&self.response_models.len()) && self.response_models.iter().all(|value| model_identity(value)), "Invalid exact endpoint model identity");
+        let aliases: HashSet<_> = self.response_models.iter().collect();
+        let capabilities: HashSet<_> = self.capabilities.iter().map(String::as_str).collect();
+        ensure!(aliases.len() == self.response_models.len() && capabilities.len() == self.capabilities.len()
+            && capabilities.contains("chat") && capabilities.iter().all(|value| ["chat", "chat-stream"].contains(value))
+            && self.concurrency == 1 && self.resource_class == "endpoint", "Endpoint supports chat, optional chat-stream, and exactly one non-GPU slot");
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub model_id: String,
     pub version: String,
@@ -105,6 +130,8 @@ pub struct Manifest {
         skip_serializing_if = "Option::is_none"
     )]
     pub execution_vram_mb: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_profile: Option<EndpointMetadata>,
     pub files: Vec<ModelFile>,
 }
 
@@ -123,6 +150,13 @@ impl Manifest {
             self.min_vram_mb <= 1_048_576 && self.min_disk_bytes <= MAX_PACKAGE_BYTES,
             "Invalid model resource profile"
         );
+        if self.runtime == "openai-compatible" {
+            ensure!(self.workload == "text" && self.runtime_version == crate::worker::endpoint_config::RUNTIME_VERSION && self.min_vram_mb == 0 && self.min_disk_bytes == 0 && self.execution_vram_mb.is_none() && self.files.is_empty(), "Endpoint manifests require text, no weight artifacts, and non-GPU resources");
+            self.endpoint_profile.as_ref().context("Endpoint metadata required")?.validate()?;
+            ensure!(canonical(self)?.len() <= MAX_MANIFEST_BYTES, "Manifest too large");
+            return Ok(());
+        }
+        ensure!(self.endpoint_profile.is_none() && self.min_vram_mb > 0, "GPU profiles require positive VRAM and cannot claim endpoint resources");
         super::scheduler::execution_vram(&serde_json::to_value(self)?, self.min_vram_mb as i64)?;
         ensure!(
             (1..=128).contains(&self.files.len()),

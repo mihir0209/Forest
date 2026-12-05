@@ -17,6 +17,8 @@ pub struct WorkerConfig {
     pub lifecycle: LifecycleConfig,
     #[serde(default)]
     pub comfyui: Option<ComfyUiConfig>,
+    #[serde(default)]
+    pub openai_compatible: Vec<super::endpoint_config::EndpointProfile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +126,7 @@ impl WorkerConfig {
             worker_id: worker_id.into(), control_url: control_url.into(), root,
             heartbeat_secs: 5, runtime_templates: RuntimeTemplates::default(), llama: None, lifecycle:LifecycleConfig::default(),
             comfyui: None,
+            openai_compatible: Vec::new(),
         };
         config.validate()?;
         Ok(config)
@@ -259,6 +262,14 @@ impl WorkerConfig {
         {
             bail!("Runtime ports must be distinct and nonzero; context must be nonzero");
         }
+        anyhow::ensure!(self.openai_compatible.len() <= 128, "Too many endpoint profiles");
+        let mut endpoint_identities = std::collections::HashSet::new();
+        for profile in &self.openai_compatible {
+            profile.validate()?;
+            anyhow::ensure!(endpoint_identities.insert((&profile.model_id, &profile.version))
+                && self.llama.as_ref().is_none_or(|llama| !llama.models.iter().any(|model| model.model_id == profile.model_id && model.version == profile.version))
+                && self.comfyui.as_ref().is_none_or(|comfy| !comfy.workflows.iter().any(|model| model.model_id == profile.model_id && model.version == profile.version)), "Duplicate endpoint/model identity");
+        }
         Ok(())
     }
 
@@ -327,18 +338,35 @@ pub fn validate_root(root: &Path) -> anyhow::Result<()> {
     validate_windows_root(text, &std::env::var("USERPROFILE").context("USERPROFILE is required")?)?;
     #[cfg(unix)]
     {
+        let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is required")?;
+        let service_state = is_service_state_root(root, &home);
+        if service_state { validate_private_service_state(&home)?; }
         if root.parent() == Some(Path::new("/")) || ["/etc", "/usr", "/bin", "/sbin", "/dev", "/proc", "/sys", "/boot", "/lib", "/lib64", "/root", "/var", "/run", "/opt"]
-            .iter().any(|base| root.starts_with(base))
+            .iter().any(|base| root.starts_with(base) && !(*base == "/var" && service_state))
         {
             bail!("Worker root cannot be a system directory");
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is required")?;
-        if root == home { bail!("Use a dedicated worker directory inside the profile"); }
+        if root == home && !service_state { bail!("Use a dedicated worker directory inside the profile"); }
         if ["/home", "/Users"].iter().any(|base| root.starts_with(base)) && !root.starts_with(&home) {
             bail!("Worker root cannot be in another user's profile");
         }
     }
     reject_links(root)
+}
+
+#[cfg(unix)]
+fn is_service_state_root(root: &Path, home: &Path) -> bool {
+    home.parent() == Some(Path::new("/var/lib")) && root.starts_with(home)
+}
+
+#[cfg(unix)]
+fn validate_private_service_state(path: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    reject_links(path)?;
+    let metadata = std::fs::symlink_metadata(path).context("Service state directory must already exist")?;
+    anyhow::ensure!(metadata.is_dir() && metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0,
+        "Service state directory must be owned by the worker account and private (0700)");
+    Ok(())
 }
 
 pub fn validate_windows_root(root: &str, profile: &str) -> anyhow::Result<()> {
@@ -386,6 +414,41 @@ pub fn reject_links(path: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{WorkerConfig, validate_worker_id};
+
+    #[cfg(unix)]
+    #[test]
+    fn service_state_requires_existing_owned_private_directory_without_links() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = std::env::temp_dir().join(format!("forest-state-{}", crate::cluster::protocol::identifier()));
+        let home = std::path::Path::new("/var/lib/forest-service");
+        for path in ["/var/lib/forest-service", "/var/lib/forest-service/worker"] {
+            assert!(super::is_service_state_root(std::path::Path::new(path), home));
+        }
+        for path in ["/var/lib", "/var/lib/dpkg", "/var/lib/forest-service-other"] {
+            assert!(!super::is_service_state_root(std::path::Path::new(path), home));
+        }
+        assert!(!super::is_service_state_root(home, std::path::Path::new("/var/lib")));
+        assert!(!super::is_service_state_root(home, std::path::Path::new("/home/service")));
+        assert!(super::validate_private_service_state(&root).is_err());
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(super::validate_private_service_state(&root).is_ok());
+        for mode in [0o750, 0o707, 0o777] {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(super::validate_private_service_state(&root).is_err());
+        }
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let linked = root.join("linked");
+        symlink(&root, &linked).unwrap();
+        assert!(super::validate_private_service_state(&linked).is_err());
+        let file = root.join("file");
+        std::fs::write(&file, b"file").unwrap();
+        assert!(super::validate_private_service_state(&file).is_err());
+        for path in ["/var", "/var/lib", "/var/lib/dpkg", "/var/log/worker", "/etc/forest", "/var/lib/../worker"] {
+            assert!(super::validate_root(std::path::Path::new(path)).is_err(), "{path}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn worker_ids_are_portable_and_not_limited_to_the_original_fleet() {

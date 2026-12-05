@@ -168,12 +168,15 @@ impl Cluster {
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
-        let jobs=transaction.query("SELECT j.id,j.model_id,j.model_version,j.request_json::text,EXTRACT(EPOCH FROM j.deadline_at)::bigint,m.min_vram_mb,m.min_disk_bytes,m.manifest_json::text FROM jobs j JOIN model_versions m ON m.model_id=j.model_id AND m.version=j.model_version WHERE j.status='QUEUED' AND NOT j.cancel_requested AND j.deadline_at>now() AND NOT m.deprecated AND (SELECT count(*) FROM job_attempts a WHERE a.job_id=j.id)<j.max_attempts ORDER BY j.priority+EXTRACT(EPOCH FROM(now()-j.created_at))/60-(SELECT count(*) FROM jobs active WHERE active.user_id=j.user_id AND active.status IN ('RESERVED','RUNNING')) DESC,j.created_at,j.id LIMIT 32 FOR UPDATE OF j SKIP LOCKED", &[]).await?;
+        let jobs=transaction.query("SELECT j.id,j.model_id,j.model_version,j.request_json::text,EXTRACT(EPOCH FROM j.deadline_at)::bigint,m.min_vram_mb,m.min_disk_bytes,m.manifest_json::text,m.runtime FROM jobs j JOIN model_versions m ON m.model_id=j.model_id AND m.version=j.model_version WHERE j.status='QUEUED' AND NOT j.cancel_requested AND j.deadline_at>now() AND NOT m.deprecated AND (SELECT count(*) FROM job_attempts a WHERE a.job_id=j.id)<j.max_attempts ORDER BY j.priority+EXTRACT(EPOCH FROM(now()-j.created_at))/60-(SELECT count(*) FROM jobs active WHERE active.user_id=j.user_id AND active.status IN ('RESERVED','RUNNING')) DESC,j.created_at,j.id LIMIT 32 FOR UPDATE OF j SKIP LOCKED", &[]).await?;
         for job in jobs {
             let model: &str = job.get(1);
             let version: &str = job.get(2);
-            let cold_vram: i64 = job.get::<_, i64>(5).max(1);
+            let endpoint = job.get::<_, &str>(8) == "openai-compatible";
+            let resource_class = if endpoint { "endpoint" } else { "gpu" };
+            let cold_vram: i64 = if endpoint { job.get(5) } else { job.get::<_, i64>(5).max(1) };
             let manifest: Value = serde_json::from_str(job.get(7))?;
+            if endpoint != (manifest["runtime"] == "openai-compatible") { continue; }
             let Ok(execution_vram) = execution_vram(&manifest, cold_vram) else {
                 continue;
             };
@@ -183,7 +186,7 @@ impl Cluster {
             let output_tokens = output_budget(&request);
             let worker = transaction.query_opt(
                 include_str!("scheduler_rank.sql"),
-                &[&model, &version, &cold_vram, &disk, &self.owner, &execution_vram, &workload, &output_tokens],
+                &[&model, &version, &cold_vram, &disk, &self.owner, &execution_vram, &workload, &output_tokens, &resource_class],
             ).await?;
             let Some(worker) = worker else { continue };
             let id: &str = job.get(0);
@@ -191,14 +194,14 @@ impl Cluster {
             let session: &str = worker.get(1);
             let vram: i64 = worker.get(2);
             let loaded: bool = worker.get(3);
-            let capacity=transaction.query_one("SELECT w.capacity>COALESCE(sum(l.slots_reserved),0) AND w.vram_free_mb-COALESCE(sum(l.vram_mb_reserved),0)>=$2::bigint AND w.status='online' AND NOT w.drained AND w.runtime_healthy AND w.last_heartbeat_at>now()-interval '20 seconds' AND w.disk_free_bytes >= $3::bigint AND w.active_session_id=$4 AND EXISTS(SELECT 1 FROM worker_sessions s JOIN worker_credentials c ON c.id=s.credential_id WHERE s.session_id=$4 AND s.status='active' AND s.registered AND s.master_id=$5 AND c.revoked_at IS NULL) AND NOT EXISTS(SELECT 1 FROM deployment_targets t WHERE t.worker_id=w.id AND t.status='RUNNING') AND EXISTS(SELECT 1 FROM worker_models m WHERE m.worker_id=w.id AND m.model_id=$6 AND m.version=$7 AND m.state='active' AND m.verified_at IS NOT NULL AND m.is_loaded=$8) FROM workers w LEFT JOIN resource_leases l ON l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now() WHERE w.id=$1 GROUP BY w.id", &[&worker_id,&vram,&disk,&session,&self.owner,&model,&version,&loaded]).await?;
+            let capacity=transaction.query_one("SELECT w.capacity>COALESCE(sum(l.slots_reserved),0) AND w.vram_free_mb-COALESCE(sum(l.vram_mb_reserved),0)>=$2::bigint AND w.status='online' AND NOT w.drained AND w.runtime_healthy AND w.last_heartbeat_at>now()-interval '20 seconds' AND w.disk_free_bytes >= $3::bigint AND w.active_session_id=$4 AND EXISTS(SELECT 1 FROM worker_sessions s JOIN workers registered ON registered.id=s.worker_id JOIN worker_credentials c ON c.id=s.credential_id WHERE s.session_id=$4 AND s.status='active' AND s.registered AND s.master_id=$5 AND c.revoked_at IS NULL AND ($9::text<>'endpoint' OR registered.capacity=1)) AND NOT EXISTS(SELECT 1 FROM deployment_targets t WHERE t.worker_id=w.id AND t.status='RUNNING') AND EXISTS(SELECT 1 FROM worker_models m WHERE m.worker_id=w.id AND m.model_id=$6 AND m.version=$7 AND m.state='active' AND m.verified_at IS NOT NULL AND m.is_loaded=$8 AND m.resource_class=$9) FROM workers w LEFT JOIN resource_leases l ON l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now() WHERE w.id=$1 GROUP BY w.id", &[&worker_id,&vram,&disk,&session,&self.owner,&model,&version,&loaded,&resource_class]).await?;
             if !capacity.get::<_, bool>(0) {
                 continue;
             }
             let attempt = protocol::identifier();
             let lease = protocol::identifier();
             transaction.execute("INSERT INTO job_attempts(attempt_id,job_id,attempt_no,worker_id,session_id,status) SELECT $1,$2,COALESCE(max(attempt_no),0)+1,$3,$4,'RESERVED' FROM job_attempts WHERE job_id=$2", &[&attempt,&id,&worker_id,&session]).await?;
-            transaction.execute("INSERT INTO resource_leases(lease_id,worker_id,attempt_id,slots_reserved,vram_mb_reserved,expires_at) SELECT $1,$2,$3,1,$4,LEAST(deadline_at,now()+interval '20 seconds') FROM jobs WHERE id=$5", &[&lease,&worker_id,&attempt,&vram,&id]).await?;
+            transaction.execute("INSERT INTO resource_leases(lease_id,worker_id,attempt_id,slots_reserved,vram_mb_reserved,expires_at,resource_class) SELECT $1,$2,$3,1,$4,LEAST(deadline_at,now()+interval '20 seconds'),$6 FROM jobs WHERE id=$5", &[&lease,&worker_id,&attempt,&vram,&id,&resource_class]).await?;
             transaction
                 .execute("UPDATE jobs SET status='RESERVED' WHERE id=$1", &[&id])
                 .await?;
@@ -237,6 +240,12 @@ fn output_budget(request: &Value) -> i64 {
 }
 
 pub(crate) fn execution_vram(manifest: &Value, cold_vram: i64) -> Result<i64> {
+    if manifest["runtime"] == "openai-compatible" {
+        ensure!(cold_vram == 0 && manifest.get("execution_vram_mb").is_none(), "Endpoint profiles cannot reserve or prove GPU memory");
+        let profile: super::signing::EndpointMetadata = serde_json::from_value(manifest["endpoint_profile"].clone())?;
+        profile.validate()?;
+        return Ok(0);
+    }
     match manifest.get("execution_vram_mb") {
         None => Ok(cold_vram.max(1)),
         Some(value) => value

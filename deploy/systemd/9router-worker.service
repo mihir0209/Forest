@@ -10,6 +10,7 @@ Type=simple
 User=forest-worker
 Group=forest-worker
 StateDirectory=forest-worker
+StateDirectoryMode=0700
 WorkingDirectory=/var/lib/forest-worker
 Environment=DATA_DIR=/var/lib/forest-worker
 ExecStart=/usr/local/bin/9r worker run --config /var/lib/forest-worker/config/worker.json

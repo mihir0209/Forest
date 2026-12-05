@@ -21,6 +21,9 @@ the master and worker trust, API, and recovery contracts.
 
 ## Local pinned inventory
 
+For locally approved API endpoints with a separate non-GPU resource class, see
+[OpenAI-compatible endpoint profiles](worker-openai-compatible.md).
+
 After obtaining the approved executable/model through a trusted deployment
 process, add a `llama` object to the protected worker configuration:
 
@@ -127,11 +130,15 @@ The checked-in [worker unit](systemd/9router-worker.service) provides a complete
 example with a bounded restart rate and journald log rate. Install and enable it
 only through the approved host-management process. Windows startup output rolls
 over at 16 MiB and retains one previous log file.
+Keep `StateDirectoryMode=0700`: systemd otherwise applies its default 0755 on
+service startup, which fails the worker's private service-state validation.
 
 ```ini
 [Service]
 Type=simple
 User=forest-worker
+StateDirectory=forest-worker
+StateDirectoryMode=0700
 ExecStart=/usr/local/bin/9r worker run --config /var/lib/forest-worker/config/worker.json
 KillMode=control-group
 SendSIGKILL=yes

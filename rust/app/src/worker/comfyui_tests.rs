@@ -659,6 +659,7 @@ async fn approved_inventory_binds_entire_runtime_template_and_signed_checkpoint_
         min_vram_mb: 100,
         min_disk_bytes: 15,
         execution_vram_mb: Some(json!(100)),
+        endpoint_profile: None,
         files: vec![ModelFile {
             path: "approved.safetensors".into(),
             bytes: 15,

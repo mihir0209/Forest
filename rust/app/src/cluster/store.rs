@@ -197,13 +197,25 @@ impl Cluster {
             let version = string(model, "version")?;
             let hash = string(model, "manifest_sha256")?;
             let runtime = string(model, "runtime_version")?;
-            let approved = transaction.query_opt("SELECT workload,runtime FROM model_versions WHERE model_id=$1 AND version=$2 AND manifest_sha256=$3 AND runtime_version=$4 AND NOT deprecated", &[&model_id,&version,&hash,&runtime]).await?.context("unknown or unverified model version")?;
+            let approved = transaction.query_opt("SELECT workload,runtime,manifest_json::text FROM model_versions WHERE model_id=$1 AND version=$2 AND manifest_sha256=$3 AND runtime_version=$4 AND NOT deprecated", &[&model_id,&version,&hash,&runtime]).await?.context("unknown or unverified model version")?;
             if approved.get::<_, &str>(0) == "embedding" {
                 ensure!(approved.get::<_, &str>(1) == "llama.cpp" && model["workload"] == "embedding", "Unsupported embedding inventory profile");
             }
+            let manifest: Value = serde_json::from_str(approved.get(2))?;
+            let endpoint = approved.get::<_, &str>(1) == "openai-compatible";
+            let resource_class = if endpoint { "endpoint" } else { "gpu" };
+            let metadata = if endpoint {
+                let metadata: super::signing::EndpointMetadata = serde_json::from_value(manifest["endpoint_profile"].clone())?;
+                metadata.validate()?;
+                ensure!(capacity == 1 && model["runtime"] == "openai-compatible" && model["resource_class"] == "endpoint" && model["workload"] == "text" && model["endpoint_profile"] == manifest["endpoint_profile"] && model["capabilities"] == manifest["endpoint_profile"]["capabilities"], "Endpoint inventory must match the locally pinned signed catalogue profile and single slot");
+                Some(manifest["endpoint_profile"].to_string())
+            } else {
+                ensure!(model.get("resource_class").is_none_or(|value| value == "gpu") && model.get("endpoint_profile").is_none(), "GPU inventory cannot claim endpoint capacity");
+                None
+            };
             let loaded = false;
             let state = if model.get("active").map(|active|active.as_bool().context("Invalid active inventory flag")).transpose()?.unwrap_or(true) {"active"} else {"installed"};
-            transaction.execute("INSERT INTO worker_models(worker_id,model_id,version,state,is_loaded,verified_at) VALUES($1,$2,$3,$4,$5,now()) ON CONFLICT(worker_id,model_id,version) DO UPDATE SET state=$4,is_loaded=$5,verified_at=now()", &[&worker,&model_id,&version,&state,&loaded]).await?;
+            transaction.execute("INSERT INTO worker_models(worker_id,model_id,version,state,is_loaded,verified_at,resource_class,endpoint_profile) VALUES($1,$2,$3,$4,$5,now(),$6,$7::text::jsonb) ON CONFLICT(worker_id,model_id,version) DO UPDATE SET state=$4,is_loaded=$5,verified_at=now(),resource_class=$6,endpoint_profile=$7::text::jsonb", &[&worker,&model_id,&version,&state,&loaded,&resource_class,&metadata]).await?;
         }
         transaction
             .execute(
@@ -416,6 +428,11 @@ impl Cluster {
         if workload == "embedding" { ensure!(approved.get::<_, &str>(2) == "llama.cpp", "Unsupported embedding runtime"); }
         let manifest: Value = serde_json::from_str(approved.get(0))?;
         super::scheduler::execution_vram(&manifest, approved.get(1))?;
+        if approved.get::<_, &str>(2) == "openai-compatible" {
+            let profile: super::signing::EndpointMetadata = serde_json::from_value(manifest["endpoint_profile"].clone())?;
+            profile.validate()?;
+            ensure!(manifest["runtime"] == "openai-compatible" && workload == "text" && (request["input"]["stream"] != true || profile.capabilities.iter().any(|value| value == "chat-stream")), "Unsupported endpoint workload/capability");
+        }
         super::quotas::admit(&transaction, actor, &policy, request).await?;
         let id = protocol::identifier();
         let api_key_id = api_key.map(|key| key.id.as_str());

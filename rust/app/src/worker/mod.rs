@@ -1,5 +1,6 @@
 pub mod comfyui;
 pub mod config;
+pub mod endpoint_config;
 pub mod journal;
 pub mod process;
 pub mod secrets;
@@ -29,7 +30,7 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
     if matches!(command, "help" | "--help" | "-h") || args.iter().skip(1).any(|value| matches!(value.as_str(), "--help" | "-h")) {
-        println!("9r worker init --worker-id PC01 --control-url wss://master/ws/v1/workers [--root PATH] [--token-stdin]\n9r worker run|status|install-service|uninstall-service [--config PATH]");
+        println!("9r worker init --worker-id PC01 --control-url wss://master/ws/v1/workers [--root PATH] [--token-stdin]\n9r worker run|status|install-service|uninstall-service [--config PATH]\n9r worker profile-digest|profile-secret --config PATH --profile MODEL_ID@VERSION [--token-stdin]");
         return Ok(());
     }
     let mut worker_id = None;
@@ -37,14 +38,15 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<()> {
     let mut root = None;
     let mut config_path = None;
     let mut token_stdin = false;
+    let mut profile_selector = None;
     let mut arguments = args.iter().skip(1);
     while let Some(flag) = arguments.next() {
         if flag == "--token-stdin" { token_stdin = true; continue; }
-        if !matches!(flag.as_str(), "--worker-id" | "--control-url" | "--root" | "--config") { bail!("Unknown worker option: {flag}"); }
+        if !matches!(flag.as_str(), "--worker-id" | "--control-url" | "--root" | "--config" | "--profile") { bail!("Unknown worker option: {flag}"); }
         let value = arguments.next().with_context(|| format!("Missing value for {flag}"))?.clone();
         match flag.as_str() {
             "--worker-id" => worker_id = Some(value), "--control-url" => control_url = Some(value),
-            "--root" => root = Some(PathBuf::from(value)), "--config" => config_path = Some(PathBuf::from(value)), _ => unreachable!(),
+            "--root" => root = Some(PathBuf::from(value)), "--config" => config_path = Some(PathBuf::from(value)), "--profile" => profile_selector = Some(value), _ => unreachable!(),
         }
     }
     let root = match root { Some(root) => root, None => config::default_root()? };
@@ -85,8 +87,20 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<()> {
         println!("Initialized {}; install the trusted deployment-public.pem in config before running", config.worker_id);
         return Ok(());
     }
-    anyhow::ensure!(worker_id.is_none() && control_url.is_none() && !token_stdin, "Enrollment options are only valid with init");
+    anyhow::ensure!(worker_id.is_none() && control_url.is_none() && (!token_stdin || command == "profile-secret"), "Enrollment options are only valid with init or profile-secret");
     let config = WorkerConfig::load(&config_path.unwrap_or_else(|| root.join("config/worker.json")))?;
+    if matches!(command, "profile-digest" | "profile-secret") {
+        let selector = profile_selector.context("--profile MODEL_ID@VERSION is required")?;
+        let profile = config.openai_compatible.iter().find(|profile| format!("{}@{}", profile.model_id, profile.version) == selector).context("Exact local endpoint profile not found")?;
+        if command == "profile-digest" { println!("{}", profile.digest()?); }
+        else {
+            let credential = read_enrollment_token(token_stdin)?;
+            secrets::store_token(&config.root.join(&profile.credential_file), credential.as_bytes())?;
+            println!("Endpoint credential protected for the worker account");
+        }
+        return Ok(());
+    }
+    anyhow::ensure!(profile_selector.is_none(), "--profile requires profile-digest or profile-secret");
     match command {
         "run" => {
             connection::run(config).await?;

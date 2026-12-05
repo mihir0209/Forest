@@ -20,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "inference.rs"]
 mod inference;
+#[path = "openai.rs"]
+mod openai;
 #[path = "runtime_logs.rs"]
 pub(super) mod logs;
 
@@ -139,6 +141,8 @@ pub struct Runtime {
     inventory: Vec<ApprovedModel>,
     managed: Vec<(crate::cluster::signing::SignedManifest,bool)>,
     workflows: Vec<super::config::ApprovedWorkflow>,
+    endpoints: Vec<openai::EndpointRuntime>,
+    endpoint_loaded: bool,
     comfy: Option<super::comfyui::ComfyRuntime>,
     child: Option<SupervisedChild>,
     loaded: Option<(String, String)>,
@@ -161,11 +165,14 @@ impl Runtime {
             .clone()
             .map(|settings| super::comfyui::ComfyRuntime::new(&config, settings))
             .transpose()?;
+        let endpoints = config.openai_compatible.iter().map(|profile| openai::EndpointRuntime::new(&config.root, profile.clone())).collect::<Result<Vec<_>>>()?;
         Ok(Self {
             config,
             inventory,
             managed,
             workflows,
+            endpoints,
+            endpoint_loaded: false,
             comfy,
             child: None,
             loaded: None,
@@ -192,6 +199,7 @@ impl Runtime {
         let mut records = self.inventory.iter().map(|model| json!({"model_id":model.model_id,"version":model.version,"workload":model.workload,"manifest_sha256":model.manifest_sha256,"runtime_version":runtime_version,"verified":true,"active":super::operations::is_active(&self.config,&model.model_id,&model.version),"is_loaded":self.loaded.as_ref().is_some_and(|loaded| loaded.0 == model.model_id && loaded.1 == model.version)})).collect::<Vec<_>>();
         for (signed, active) in &self.managed {
             let model = &signed.manifest;
+            if model.runtime == "openai-compatible" { continue; }
             if model.runtime == "llama.cpp"
                 && (model.workload == "embedding"
                     || self.config.llama.as_ref().is_some_and(|runtime| {
@@ -216,7 +224,23 @@ impl Runtime {
                 records.push(json!({"model_id":model.model_id,"version":model.version,"manifest_sha256":model.digest().unwrap_or_default(),"runtime_version":model.runtime_version,"verified":true,"active":active,"is_loaded":self.loaded.as_ref().is_some_and(|loaded|loaded.0==model.model_id&&loaded.1==model.version)}));
             }
         }
+        for endpoint in &self.endpoints {
+            let profile = &endpoint.profile;
+            records.push(self.endpoint_record(profile));
+        }
         json!(records)
+    }
+
+    fn endpoint_record(&self, profile: &super::endpoint_config::EndpointProfile) -> Value {
+        json!({"model_id":profile.model_id,"version":profile.version,"workload":"text","runtime":"openai-compatible","runtime_version":super::endpoint_config::RUNTIME_VERSION,"manifest_sha256":profile.manifest_sha256,"endpoint_profile":profile.metadata().expect("validated endpoint metadata"),"resource_class":"endpoint","capabilities":profile.capabilities,"verified":true,"active":super::operations::is_active(&self.config,&profile.model_id,&profile.version),"is_loaded":self.endpoint_loaded && self.loaded.as_ref().is_some_and(|loaded| loaded.0 == profile.model_id && loaded.1 == profile.version)})
+    }
+
+    pub fn requires_gpu(&self) -> bool {
+        !self.endpoint_loaded && (!self.inventory.is_empty() || !self.workflows.is_empty())
+    }
+
+    pub fn requires_gpu_for(&self, model: &str, version: &str) -> bool {
+        !self.endpoints.iter().any(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version)
     }
 
     pub async fn refresh_inventory(&mut self) -> Result<()> {
@@ -234,7 +258,8 @@ impl Runtime {
     }
 
     pub fn supports(&self, model: &str, version: &str) -> bool {
-        self.inventory
+        self.endpoints.iter().any(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version)
+            || self.inventory
             .iter()
             .any(|entry| entry.model_id == model && entry.version == version)
             || self
@@ -245,7 +270,7 @@ impl Runtime {
 
     pub fn supports_workload(&self, workload: &str, model: &str, version: &str) -> bool {
         if matches!(workload, "text" | "embedding") {
-            self.inventory
+            (workload == "text" && self.endpoints.iter().any(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version)) || self.inventory
                 .iter()
                 .any(|entry| entry.model_id == model && entry.version == version && entry.workload == workload)
         } else {
@@ -266,13 +291,13 @@ impl Runtime {
             .comfy
             .as_mut()
             .is_some_and(super::comfyui::ComfyRuntime::healthy);
-        let live = llama_live || comfy_live;
+        let live = llama_live || comfy_live || self.endpoint_loaded;
         let healthy = live
-            && !self
+            && (self.endpoint_loaded || !self
                 .evidence
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
-                .fault
+                .fault)
             && self.healthy.load(Ordering::Acquire);
         self.healthy.store(healthy, Ordering::Release);
         if !healthy {
@@ -285,6 +310,7 @@ impl Runtime {
         self.loaded_models.send_replace(json!([]));
         self.healthy.store(false, Ordering::Release);
         self.loaded = None;
+        self.endpoint_loaded = false;
         self.served_model = None;
         if let Some(mut child) = self.child.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), child.terminate()).await;
@@ -310,6 +336,24 @@ impl Runtime {
             .is_some_and(|model| model.0 == model_id && model.1 == version)
             && self.healthy()
         {
+            return Ok(());
+        }
+        if let Some(endpoint) = self.endpoints.iter().find(|endpoint| endpoint.profile.model_id == model_id && endpoint.profile.version == version).cloned() {
+            self.stop().await;
+            endpoint.probe().await?;
+            scope.check()?;
+            self.endpoint_loaded = true;
+            self.loaded = Some((model_id.into(), version.into()));
+            self.loaded_models.send_replace(json!([self.endpoint_record(&endpoint.profile)]));
+            self.healthy.store(true, Ordering::Release);
+            let healthy = self.healthy.clone();
+            let loaded = self.loaded_models.clone();
+            self.log_tasks.push(tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    if endpoint.probe().await.is_err() { healthy.store(false, Ordering::Release); loaded.send_replace(json!([])); break; }
+                }
+            }));
             return Ok(());
         }
         if let Some(workflow) = self
@@ -572,7 +616,7 @@ impl Runtime {
         Ok(())
     }
 
-    async fn probe_model(&self, model: &Path) -> Result<Option<String>> {
+    async fn probe_model(&mut self, model: &Path) -> Result<Option<String>> {
         probe(
             &self.client,
             self.config.runtime_templates.llama_port,
@@ -591,6 +635,20 @@ impl Runtime {
         deadline: tokio::time::Instant,
         output: mpsc::Sender<Value>,
     ) -> Result<Value> {
+        if let Some(endpoint) = self.endpoints.iter().find(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version).cloned() {
+            let mut lease = lease;
+            let operation = async {
+                let started = std::time::Instant::now();
+                self.prepare(model, version).await?;
+                let load_ms = super::timing::elapsed(started);
+                let mut result = endpoint.execute(input, &output).await?;
+                if let Some(load_ms) = load_ms { result["_forest_timing"]["load_ms"] = json!(load_ms); }
+                Ok(result)
+            };
+            let result = tokio::select! { biased; _ = cancel.cancelled() => Err(anyhow::anyhow!("Attempt cancelled")), _ = lease_expired(&mut lease, deadline) => Err(anyhow::anyhow!("Attempt lease/deadline expired")), result = operation => result };
+            if result.is_err() { self.stop().await; }
+            return result;
+        }
         self.execute_llama("text", model, version, input, cancel, lease, deadline, output).await
     }
 

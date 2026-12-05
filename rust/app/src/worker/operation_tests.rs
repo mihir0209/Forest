@@ -80,6 +80,7 @@ fn package(
         min_vram_mb: 100,
         min_disk_bytes: body.len() as u64,
         execution_vram_mb: Some(json!(20)),
+        endpoint_profile: None,
         files: vec![ModelFile {
             path: "weights.gguf".into(),
             source_id: "source".into(),

@@ -208,7 +208,11 @@ async fn bridge_inner(
             );
         }
     };
-    let (input, format, workload, streaming) = match normalize(endpoint, raw.clone()) {
+    let runtime = match cluster.model_runtime(model_id, version).await {
+        Ok(runtime) => runtime,
+        Err(error) => return api::error(error),
+    };
+    let (input, format, workload, streaming) = match normalize(endpoint, raw.clone(), &runtime) {
         Ok(value) => value,
         Err(error) => return api::failure(StatusCode::BAD_REQUEST, &error),
     };
@@ -332,6 +336,15 @@ async fn bridge_inner(
 }
 
 impl Cluster {
+    async fn model_runtime(&self, model_id: &str, version: &str) -> anyhow::Result<String> {
+        let connection = self.pool()?.acquire().await?;
+        let row = connection.client().query_opt(
+            "SELECT runtime FROM model_versions WHERE model_id=$1 AND version=$2 AND NOT deprecated",
+            &[&model_id, &version],
+        ).await?;
+        Ok(row.map(|row| row.get(0)).unwrap_or_default())
+    }
+
     async fn owns_model(&self, model: &str) -> anyhow::Result<bool> {
         let pool = self
             .pool

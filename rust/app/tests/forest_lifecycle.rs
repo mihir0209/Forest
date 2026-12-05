@@ -33,6 +33,7 @@ fn manifest(key: &Ed25519KeyPair) -> SignedManifest {
         min_vram_mb: 28672,
         min_disk_bytes: 4,
         execution_vram_mb: Some(json!(2048)),
+        endpoint_profile: None,
         files: vec![ModelFile {
             path: "weights.gguf".into(),
             bytes: 4,

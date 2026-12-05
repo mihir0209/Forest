@@ -42,6 +42,9 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Both rustls providers are enabled by dependencies. Select one before
+    // CLI dispatch can start a worker's verified WSS connection.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     report_fallbacks();
 
     let args: Vec<String> = std::env::args().skip(1).collect();

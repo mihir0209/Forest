@@ -28,6 +28,7 @@ WITH available AS MATERIALIZED (
       AND profile.workload = 'text' AND NOT profile.deprecated
       AND available.disk_free_bytes >= profile.min_disk_bytes
       AND available.free_vram >= CASE
+          WHEN profile.runtime = 'openai-compatible' AND inventory.resource_class = 'endpoint' THEN 0
           WHEN NOT profile.manifest_json ? 'execution_vram_mb' THEN GREATEST(profile.min_vram_mb, 1)
           WHEN jsonb_typeof(profile.manifest_json->'execution_vram_mb') = 'number'
                AND profile.manifest_json->>'execution_vram_mb' ~ '^[0-9]{1,7}$' THEN
@@ -80,6 +81,7 @@ CROSS JOIN LATERAL (
                 ELSE GREATEST(1000, LEAST(3600000, COALESCE(measured.load_ms, 60000))) END AS load_ms
 ) predicted
 WHERE m.state = 'active' AND m.verified_at IS NOT NULL
+  AND m.resource_class = $9::text AND ($9::text <> 'endpoint' OR available.capacity = 1)
   AND available.disk_free_bytes >= $4::bigint AND available.free_vram >= reservation.vram
 ORDER BY
     CASE WHEN $7 IN ('image', 'video') AND (SELECT count(*) FROM ready_text) = 1

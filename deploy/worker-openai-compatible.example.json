@@ -1,0 +1,16 @@
+{
+  "openai_compatible": [
+    {
+      "model_id": "custom-text",
+      "version": "v1",
+      "upstream_model": "glm-family",
+      "response_models": ["glm-family", "@cf/zai-org/glm-5.3"],
+      "base_url": "https://api.example.com/v1",
+      "credential_file": "config/upstream-api.key",
+      "capabilities": ["chat", "chat-stream"],
+      "concurrency": 1,
+      "resource_class": "endpoint",
+      "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

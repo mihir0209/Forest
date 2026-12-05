@@ -226,6 +226,7 @@ async fn signed_install_downloads_verifies_atomically_installs_and_refreshes_inv
         min_vram_mb: 256,
         min_disk_bytes: body.len() as u64,
         execution_vram_mb: Some(serde_json::json!(64)),
+        endpoint_profile: None,
         files: vec![ModelFile {
             path: "weights.gguf".into(),
             bytes: body.len() as u64,

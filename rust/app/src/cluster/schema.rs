@@ -1,4 +1,4 @@
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -45,7 +45,7 @@ END $$;
 CREATE TABLE IF NOT EXISTS model_versions (
     id TEXT PRIMARY KEY, model_id TEXT NOT NULL, version TEXT NOT NULL,
     workload TEXT NOT NULL CHECK(workload IN ('text','image','video','embedding')),
-    runtime TEXT NOT NULL CHECK(runtime IN ('llama.cpp','comfyui')), manifest_json JSONB NOT NULL,
+    runtime TEXT NOT NULL CHECK(runtime IN ('llama.cpp','comfyui','openai-compatible')), manifest_json JSONB NOT NULL,
     manifest_sha256 TEXT NOT NULL, signature_b64 TEXT NOT NULL,
     min_vram_mb BIGINT NOT NULL CHECK(min_vram_mb >= 0), min_disk_bytes BIGINT NOT NULL CHECK(min_disk_bytes >= 0),
     runtime_version TEXT NOT NULL, deprecated BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -259,7 +259,20 @@ DO $$ DECLARE legacy RECORD; BEGIN
         ALTER TABLE deployments ADD CONSTRAINT deployments_batch_limit CHECK(batch_size BETWEEN 1 AND 256);
     END IF;
 END $$;
-INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','10') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+DO $$ DECLARE legacy RECORD; BEGIN
+    FOR legacy IN SELECT conname FROM pg_constraint
+        WHERE conrelid='model_versions'::regclass AND contype='c'
+          AND conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='model_versions'::regclass AND attname='runtime')]
+          AND position('openai-compatible' in pg_get_constraintdef(oid)) = 0
+    LOOP EXECUTE format('ALTER TABLE model_versions DROP CONSTRAINT %I', legacy.conname); END LOOP;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='model_versions'::regclass AND conname='model_versions_runtime_check') THEN
+        ALTER TABLE model_versions ADD CONSTRAINT model_versions_runtime_check CHECK(runtime IN ('llama.cpp','comfyui','openai-compatible'));
+    END IF;
+END $$;
+ALTER TABLE worker_models ADD COLUMN IF NOT EXISTS resource_class TEXT NOT NULL DEFAULT 'gpu' CHECK(resource_class IN ('gpu','endpoint'));
+ALTER TABLE worker_models ADD COLUMN IF NOT EXISTS endpoint_profile JSONB;
+ALTER TABLE resource_leases ADD COLUMN IF NOT EXISTS resource_class TEXT NOT NULL DEFAULT 'gpu' CHECK(resource_class IN ('gpu','endpoint'));
+INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','11') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
 "#;
 
 pub async fn migrate(client: &mut tokio_postgres::Client) -> anyhow::Result<()> {

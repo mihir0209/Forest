@@ -151,7 +151,7 @@ pub async fn stream(
 }
 
 #[derive(Default)]
-struct Completion {
+pub(super) struct Completion {
     id: Option<String>,
     model: Option<String>,
     content: String,
@@ -162,7 +162,7 @@ struct Completion {
 }
 
 impl Completion {
-    fn add(&mut self, event: &Value) -> Result<()> {
+    pub(super) fn add(&mut self, event: &Value) -> Result<()> {
         if let Some(id) = event["id"].as_str() {
             self.id = Some(id.into());
         }
@@ -232,7 +232,7 @@ impl Completion {
         json!({"id":self.id,"object":"chat.completion","model":self.model,"choices":[{"index":0,"message":message,"finish_reason":self.finish_reason}],"usage":self.usage})
     }
 
-    fn finish(self) -> Result<Value> {
+    pub(super) fn finish(self) -> Result<Value> {
         ensure!(
             self.finish_reason.is_some(),
             "Runtime completion missing finish_reason"

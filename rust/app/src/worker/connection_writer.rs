@@ -63,8 +63,10 @@ pub(super) async fn run(
             biased;
             _ = heartbeat.tick() => {
                 let metrics = state.metrics.borrow().clone();
-                let runtime_healthy = state.health.load(Ordering::Acquire) && metrics.gpu_memory_available() && metrics.disk_free_bytes.is_some_and(|free| free > 0);
-                let loaded_models = if runtime_healthy { state.loaded_models.borrow().clone() } else { json!([]) };
+                let snapshot = state.loaded_models.borrow().clone();
+                let endpoint = snapshot.as_array().is_some_and(|models| models.len() == 1 && models[0]["runtime"] == "openai-compatible" && models[0]["resource_class"] == "endpoint" && models[0]["verified"] == true && models[0]["is_loaded"] == true);
+                let runtime_healthy = state.health.load(Ordering::Acquire) && (endpoint || metrics.gpu_memory_available()) && metrics.disk_free_bytes.is_some_and(|free| free > 0);
+                let loaded_models = if runtime_healthy { snapshot } else { json!([]) };
                 super::send(&mut sink, protocol::envelope("HEARTBEAT", &state.session, json!({"hostname":super::super::telemetry::hostname(),"os_info":std::env::consts::OS,"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"runtime_healthy":runtime_healthy,"loaded_models":loaded_models,"telemetry":metrics}))).await?;
                 continue;
             }

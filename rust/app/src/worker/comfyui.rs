@@ -232,7 +232,7 @@ impl ComfyRuntime {
         Ok(())
     }
 
-    async fn probe(&self) -> Result<()> {
+    async fn probe(&mut self) -> Result<()> {
         let response = self
             .client
             .get(format!("http://127.0.0.1:{}/system_stats", self.port))
@@ -418,7 +418,7 @@ impl ComfyRuntime {
         progress.await
     }
 
-    async fn history(&self, prompt_id: &str) -> Result<Value> {
+    async fn history(&mut self, prompt_id: &str) -> Result<Value> {
         for _ in 0..30 {
             let response = self
                 .client
@@ -450,7 +450,7 @@ impl ComfyRuntime {
     }
 
     async fn fetch_outputs(
-        &self,
+        &mut self,
         history: &Value,
         workflow: &ApprovedWorkflow,
         job: &str,
@@ -520,7 +520,7 @@ impl ComfyRuntime {
         Ok(artifacts)
     }
 
-    async fn interrupt(&self) {
+    async fn interrupt(&mut self) {
         let _ = self
             .client
             .post(format!("http://127.0.0.1:{}/interrupt", self.port))

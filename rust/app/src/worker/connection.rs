@@ -63,6 +63,7 @@ struct Active {
     task: Option<JoinHandle<(Runtime,Result<Value>)>>,
     fence: Option<writer::Fence>,
     failure_queued: bool,
+    requires_gpu: bool,
 }
 
 impl Drop for Active {
@@ -521,6 +522,7 @@ async fn registered_session(
                             let mut owned = runtime.take().context("Runtime missing")?;
                             let model = frame.field("model_id")?.to_owned();
                             let version = frame.field("model_version")?.to_owned();
+                            let requires_gpu = owned.requires_gpu_for(&model, &version);
                             let input = frame.data["request"]["input"].clone();
                             let workload=workload.to_owned();
                             let job_id=identity.job_id.clone();
@@ -532,7 +534,7 @@ async fn registered_session(
                             journal.finish_attempt(&identity.attempt_id, OperationState::Running, None)?;
                             emit(&outgoing, &identity, "JOB_ACCEPT", json!({}), None)?;
                             let task = tokio::spawn(async move { let result = if workload=="text" {owned.execute(&model,&version,input,task_cancel,lease_rx,deadline,output).await} else if workload=="embedding" {owned.execute_embedding(&model,&version,input,task_cancel,lease_rx,deadline,output).await} else {owned.execute_media(&model,&version,input,&job_id,&attempt_id,&worker_id,&worker_session,worker_token.as_str(),task_cancel,lease_rx,deadline,output).await}; (owned, result) });
-                            active = Some(Active { identity:Some(identity), cancel, cancelled_by_master:false, lease, deadline, task:Some(task), fence:Some(fence), failure_queued:false });
+                            active = Some(Active { identity:Some(identity), cancel, cancelled_by_master:false, lease, deadline, task:Some(task), fence:Some(fence), failure_queued:false, requires_gpu });
                         }
                         "JOB_CANCEL" if reconciled => {
                             if let Some(active) = active.as_mut() {
@@ -617,7 +619,8 @@ async fn registered_session(
                 }
                 _ = monitor.tick() => {
                     let metrics = telemetry.borrow().clone();
-                    if !metrics.gpu_memory_available() || metrics.disk_free_bytes.is_none_or(|free| free == 0) {
+                    let requires_gpu = active.as_ref().map(|active| active.requires_gpu).or_else(|| runtime.as_ref().map(Runtime::requires_gpu)).unwrap_or(false);
+                    if (requires_gpu && !metrics.gpu_memory_available()) || metrics.disk_free_bytes.is_none_or(|free| free == 0) {
                         healthy.store(false, Ordering::Release);
                         if let Some(active) = &active { active.cancel.cancel(); }
                         if let Some(runtime) = runtime.as_mut() { runtime.stop().await; }
@@ -661,7 +664,7 @@ async fn registered_session(
 fn start_warmup(runtime: &mut Option<Runtime>, active: &mut Option<Active>) -> Result<()> {
     let owned = runtime.as_ref().context("Runtime missing")?;
     let inventory = owned.inventory();
-    let Some(model) = inventory.as_array().and_then(|models| models.iter().find(|model|model["active"]!=false)) else {
+    let Some(model) = inventory.as_array().and_then(|models| models.iter().find(|model|model["active"]!=false && model["resource_class"]=="endpoint").or_else(|| models.iter().find(|model|model["active"]!=false))) else {
         return Ok(());
     };
     let model_id = model["model_id"]
@@ -673,6 +676,7 @@ fn start_warmup(runtime: &mut Option<Runtime>, active: &mut Option<Active>) -> R
         .context("Invalid version")?
         .to_owned();
     let mut owned = runtime.take().context("Runtime missing")?;
+    let requires_gpu = owned.requires_gpu_for(&model_id, &version);
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
     let task = tokio::spawn(async move {
@@ -692,6 +696,7 @@ fn start_warmup(runtime: &mut Option<Runtime>, active: &mut Option<Active>) -> R
         task: Some(task),
         fence: None,
         failure_queued: false,
+        requires_gpu,
     });
     Ok(())
 }

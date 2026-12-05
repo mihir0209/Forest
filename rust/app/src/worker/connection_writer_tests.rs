@@ -81,6 +81,33 @@ struct WriterTest {
     receipts: mpsc::Receiver<String>,
 }
 
+#[tokio::test]
+async fn endpoint_heartbeat_reports_readiness_without_inventing_gpu_telemetry() {
+    let root = std::env::temp_dir().join(format!("forest-endpoint-heartbeat-{}", protocol::identifier()));
+    std::fs::create_dir_all(&root).unwrap();
+    let (outgoing, receiver) = mpsc::channel(1);
+    let (started, mut frames) = mpsc::unbounded_channel();
+    let (terminal_sent, _receipts) = mpsc::channel(1);
+    let state = State {
+        session: "endpoint-session".into(),
+        metrics: watch::channel(Telemetry { disk_free_bytes: Some(1000), ..Telemetry::default() }).1,
+        health: Arc::new(AtomicBool::new(true)),
+        loaded_models: watch::channel(json!([{"model_id":"endpoint-text","version":"v1","runtime":"openai-compatible","resource_class":"endpoint","verified":true,"is_loaded":true}])).1,
+        journal: Journal::open(&root.join("journal.sqlite")).unwrap(),
+        terminal_sent,
+    };
+    let task = tokio::spawn(run(DelayedSink { hold: Arc::new(Hold::default()), hold_after: usize::MAX, sent: 0, started }, receiver, state));
+    let heartbeat = tokio::time::timeout(Duration::from_secs(7), frames.recv()).await.unwrap().unwrap();
+    assert_eq!(heartbeat["type"], "HEARTBEAT");
+    assert_eq!(heartbeat["runtime_healthy"], true);
+    assert_eq!(heartbeat["loaded_models"][0]["resource_class"], "endpoint");
+    assert_eq!(heartbeat["vram_free_mb"], 0);
+    assert!(heartbeat["telemetry"]["gpus"].is_null());
+    drop(outgoing);
+    task.await.unwrap().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 impl WriterTest {
     fn new(hold_after: usize) -> Self {
         let root = std::env::temp_dir().join(format!("forest-writer-{}", protocol::identifier()));

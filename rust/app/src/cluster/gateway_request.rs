@@ -106,6 +106,7 @@ pub(crate) fn policy(
 pub(super) fn normalize(
     endpoint: &str,
     mut raw: Value,
+    runtime: &str,
 ) -> Result<(Value, Format, &'static str, bool), String> {
     let streaming = raw["stream"].as_bool().unwrap_or(false);
     let (mut input, format, workload) = match endpoint {
@@ -230,7 +231,9 @@ pub(super) fn normalize(
             .as_object_mut()
             .unwrap()
             .remove("max_completion_tokens");
-        input["stream"] = json!(true);
+        // Native llama always emits token events internally; endpoint profiles
+        // separately declare whether the caller may request upstream SSE.
+        input["stream"] = json!(runtime != "openai-compatible" || streaming);
     }
     Ok((input, format, workload, streaming))
 }
@@ -240,13 +243,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn text_translators_preserve_nonstream_endpoint_capability() {
+        for (endpoint, raw) in [
+            ("/v1/chat/completions", json!({"model":"cluster/api@1","messages":[{"role":"user","content":"hello"}],"stream":false})),
+            ("/v1/messages", json!({"model":"cluster/api@1","max_tokens":8,"messages":[{"role":"user","content":"hello"}],"stream":false})),
+            ("/v1/responses", json!({"model":"cluster/api@1","input":"hello","stream":false})),
+        ] {
+            let (input, _, workload, streaming) = normalize(endpoint, raw.clone(), "openai-compatible").unwrap();
+            assert!(!streaming);
+            assert_eq!(workload, "text");
+            assert_eq!(input["stream"], false, "{endpoint}");
+            assert!(input["messages"].as_array().is_some_and(|messages| !messages.is_empty()));
+            let (native, _, _, streaming) = normalize(endpoint, raw, "llama.cpp").unwrap();
+            assert!(!streaming);
+            assert_eq!(native["stream"], true, "{endpoint}");
+        }
+    }
+
+    #[test]
     fn compact_gateway_reuses_existing_compaction_before_chat_translation() {
         let input: Vec<Value> = (0..24)
             .map(|index| json!({"role":"user","content":format!("message {index}")}))
             .collect();
         let raw = json!({"model":"cluster/exact@1","input":input});
-        let (normal, _, _, _) = normalize("/v1/responses", raw.clone()).unwrap();
-        let (compact, _, _, _) = normalize("/v1/responses/compact", raw).unwrap();
+        let (normal, _, _, _) = normalize("/v1/responses", raw.clone(), "llama.cpp").unwrap();
+        let (compact, _, _, _) = normalize("/v1/responses/compact", raw, "llama.cpp").unwrap();
         assert!(
             compact["messages"].as_array().unwrap().len()
                 < normal["messages"].as_array().unwrap().len()
