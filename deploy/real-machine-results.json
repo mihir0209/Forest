@@ -160,19 +160,32 @@
       },
       {
         "check": "three-native-loops-two-signed-profiles-six-delayed-jobs",
-        "status": "PASS",
+        "status": "PASS_WITH_EVIDENCE_LIMITS",
         "workers": 3,
         "profiles": 2,
         "jobs_succeeded": 6,
         "attempts": 6,
         "extra_attempts": 0,
         "unexpected_reconnects": 0,
-        "expired_leases": 0,
+        "expired_leases": null,
         "worker_max_slots": 1,
         "concurrent_fixture_requests": 3,
         "exact_results": true,
-        "contiguous_attempt_events": true,
-        "initial_full_receipt_ms": 6225
+        "contiguous_attempt_events": null,
+        "initial_full_receipt_ms": 6225,
+        "evidence_qualification": {
+          "expired_leases": "UNVERIFIED: the receipt prints a literal zero; the regression does not query or assert an expiry count.",
+          "contiguous_attempt_events": "NOT_FULLY_ASSERTED: iter().all() checks contiguity but admits an empty event list; nonempty contiguous events are not established.",
+          "retained_assertions": [
+            "six successes",
+            "exactly one attempt per job",
+            "exact model results",
+            "all three workers used",
+            "no healthy-phase reconnects",
+            "three overlapping upstream requests",
+            "one-slot worker capacity"
+          ]
+        }
       },
       {
         "check": "controlled-byte-channel-loss-and-recovery",
@@ -310,7 +323,41 @@
       "Pong-as-historical-cause-UNVERIFIED",
       "GPU-media-production-MSVC-timer-gates-remain-UNVERIFIED",
       "in-process-native-loops-not-OS-service-deployment",
-      "continuous-Windows-startup-log-rotation-deferred"
-    ]
+      "continuous-Windows-startup-log-rotation-deferred",
+      "nonempty-contiguous-fleet-events-not-directly-verified",
+      "zero-expired-fleet-leases-not-directly-verified"
+    ],
+    "scoped_review": {
+      "range": "deb1abc8129dd36efcc7a9f9f7e3c9eec00e71f5..260e4b543be1b3037ec39c47f8d3bf8feb967df3",
+      "findings": {
+        "I1": "ADDRESSED",
+        "I2": "ADDRESSED",
+        "I3": "ADDRESSED",
+        "M1": "ADDRESSED",
+        "M2": "ADDRESSED"
+      },
+      "spec": "PASS_WITH_MINOR_EVIDENCE_GAP",
+      "quality": "PASS_WITH_MINOR_TEST_ASSERTION_ISSUE",
+      "new_production_breakage_identified": false,
+      "residual_minor": {
+        "file": "rust/app/tests/forest_runtime_recovery.rs",
+        "event_lines": "421-432",
+        "expired_lease_receipt_lines": "545-565",
+        "disposition": "PARKED_AT_SINGLE_FINAL_WAVE_CAP",
+        "follow_up": "Require nonempty event lists before contiguity checks and query/assert actual expired-lease counts.",
+        "cost_if_wrong": "Weaker automated evidence until the focused test follow-up; no downstream implementation relies on the two qualified claims."
+      },
+      "historical_production_acceptance": "FAIL_UNCHANGED",
+      "post_review_source_changes": false,
+      "post_review_test_rerun": false
+    },
+    "fixture_cleanup": {
+      "status": "STOPPED_VERIFIED",
+      "data_directory": "/tmp/forest-cluster-pg",
+      "port": 55439,
+      "postgresql_major": 18,
+      "method": "Checked exact PID command line, pg_ctl -m fast stop, then pg_ctl status returned 3 / no server running.",
+      "scope": "Only the exact disposable Forest fixture; no other PostgreSQL instance touched."
+    }
   }
 }

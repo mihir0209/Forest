@@ -413,6 +413,7 @@ chronological order. Each row states the decision and the consequence if wrong.
 | 10, 10:50Z | Permit only owned private `/var/lib/<service>` state roots, fixing the documented systemd path mismatch. | An overly broad exception would admit system/shared roots. Ownership, private mode, traversal, and link checks remain required. |
 | 11, 11:20Z | Regenerate Task 4's stale two-Linux wording to require the final two-Windows/one-Linux topology. | Using stale requirements would report incomplete topology as complete acceptance. No expiry extension accompanied the correction. |
 | 12, final repair | Repair the inherited owning WebSocket/admission paths in one final wave and add actual-master/PostgreSQL/native-worker concurrency and restart regressions. These paths are required for the authorized recovery goal. | A broader local repair could introduce regressions; focused behavior tests and independent scoped review constrain it. No new cloud trial, security relaxation or deadline change is authorized. |
+| 13, scoped rereview | Defer the real minor missing nonempty-event and expired-lease assertions at the single-final-wave cap. Qualify both claims as not directly verified and retain all historical production gates. | Automated proof is weaker until a focused test follow-up. No downstream implementation relies on those two claims, and no second source fix wave or new cloud trial is implied. |
 
 Local decisions after those rulings corrected failed setup/test assumptions as
 described above. None converts a failed live acceptance assertion into a pass.
@@ -437,7 +438,7 @@ heartbeat, lease, retry, fencing, approval or native GPU gate was relaxed.
 | Local check | Result | Observable evidence |
 | --- | --- | --- |
 | Pong, heartbeat and fenced work on actual master | PASS | Regression failed before repair, then passed; heartbeat and 302-frame text completion persist on the same registered session after Pong. A replaced session's job frame remains rejected. |
-| Three workers, two signed endpoint profiles, six concurrent ~3 s jobs | PASS | Six successes, six attempts, three overlapping fixture requests, all three workers used, exact model results, contiguous durable attempt events, no unexpected reconnect/expired lease, one slot per worker. |
+| Three workers, two signed endpoint profiles, six concurrent ~3 s jobs | PASS with evidence limits | Six successes, six attempts, three overlapping fixture requests, all three workers used, exact model results, no unexpected reconnect, one slot per worker. Nonempty contiguous event sequences and zero expired leases are not directly established by this regression; see the scoped-review qualification below. |
 | Controlled channel loss | PASS | All three native loops reconnect; subsequent exact-model work completes in one attempt. |
 | In-flight master replacement | PASS | Interrupted attempt plus successful retry: exactly two attempts within stored maximum three; success in 23.270 s on the initial full-run receipt. Old lease safety remains intact. |
 | Direct jobs and gateway unsupported workloads | PASS | Six image/video/embedding requests return 400; zero jobs/attempts and zero endpoint generation calls before supported text is exercised. |
@@ -509,3 +510,33 @@ These artifacts were built from the repair working tree before commit, so
 embedded Git metadata may retain the base HEAD. The source-set digest above
 identifies the tested source; the original Azure artifact hashes remain in the
 historical record. Neither new artifact was deployed to the deleted trial VMs.
+
+### Scoped final review qualification
+
+Independent scoped review of `deb1abc8..260e4b54` found all five final-wave
+findings addressed and no new production-code breakage. Its verdicts are
+**PASS WITH MINOR EVIDENCE GAP** for spec compliance and **PASS WITH MINOR TEST
+ASSERTION ISSUE** for quality. This is not an unqualified clean review or
+production acceptance.
+
+One real Minor is retained for a focused test follow-up. In
+`rust/app/tests/forest_runtime_recovery.rs:421–432`, event contiguity uses
+`seq.iter().all(...)` without requiring a nonempty list; an empty list can pass.
+At lines 545–565, the receipt prints `expired_leases=0` without querying or
+asserting an expiry count. Therefore this fleet regression does **not** directly
+verify either nonempty contiguous durable events or zero expired leases. The
+adjacent machine-readable record marks both fields as unverified rather than
+retaining unsupported true/zero values. Other assertions establish six successes,
+exactly one attempt per job, exact model results, use of all three workers,
+no healthy-phase reconnects, overlapping upstream requests and one-slot capacity.
+
+Decision 13 parks this evidence gap at the prescribed single-final-wave cap.
+No source change or test rerun followed that review. The historical Azure
+failures and separate hardware/deployment gates remain open. The ignored SDD
+workspace is retained for the parked follow-up; the branch remains local.
+
+After final verification, the controller stopped only the disposable Forest
+PostgreSQL fixture at `/tmp/forest-cluster-pg` (port 55439), using its PostgreSQL
+18 `pg_ctl` after checking the exact process command line. The stop succeeded
+and a subsequent status check reported no server running. No more test service
+is left running for this completed trial.
