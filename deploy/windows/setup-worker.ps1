@@ -108,9 +108,9 @@ try {
     New-Item -ItemType Directory -Path $Root -Force | Out-Null
     $acl = [Security.AccessControl.DirectorySecurity]::new()
     $acl.SetAccessRuleProtection($true, $false)
-    $acl.SetOwner($identity.User)
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity.User, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
-    Set-Acl -LiteralPath $Root -AclObject $acl
+    # Persist the modified DACL without requesting audit-security privileges.
+    [IO.Directory]::SetAccessControl($Root, $acl)
     & $binary worker init --worker-id $WorkerId --control-url $ControlUrl --root $Root
     if ($LASTEXITCODE -ne 0) { throw 'Worker initialization / DPAPI preflight failed' }
     if (Test-Path -LiteralPath (Join-Path $Root 'config\deployment-public.pem')) { throw 'Pinned worker key already exists; refusing to overwrite it' }

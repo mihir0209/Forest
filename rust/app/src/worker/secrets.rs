@@ -29,8 +29,10 @@ pub fn restrict_access(path: &Path) -> anyhow::Result<()> {
         let sid = csv.trim().rsplit(',').next().context("No account SID")?.trim_matches('"');
         anyhow::ensure!(sid.starts_with("S-1-") && sid.chars().all(|value| value.is_ascii_digit() || value == '-' || value == 'S'), "Invalid account SID");
         let target = path.to_str().context("Worker ACL path must be Unicode")?.replace('\'', "''");
-        let (kind, inheritance) = if path.is_dir() { ("DirectorySecurity", "ContainerInherit,ObjectInherit") } else { ("FileSecurity", "None") };
-        let script = format!("$ErrorActionPreference='Stop'; $acl=[Security.AccessControl.{kind}]::new(); $acl.SetAccessRuleProtection($true,$false); $sid=[Security.Principal.SecurityIdentifier]::new('{sid}'); $acl.SetOwner($sid); $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','{inheritance}','None','Allow'); $acl.AddAccessRule($rule); Set-Acl -LiteralPath '{target}' -AclObject $acl");
+        let (kind, target_kind, inheritance) = if path.is_dir() { ("DirectorySecurity", "Directory", "ContainerInherit,ObjectInherit") } else { ("FileSecurity", "File", "None") };
+        // Persist only the modified DACL. PowerShell Set-Acl also requests
+        // audit-security access, which a standard worker account does not hold.
+        let script = format!("$ErrorActionPreference='Stop'; $acl=[Security.AccessControl.{kind}]::new(); $acl.SetAccessRuleProtection($true,$false); $sid=[Security.Principal.SecurityIdentifier]::new('{sid}'); $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','{inheritance}','None','Allow'); $acl.AddAccessRule($rule); [IO.{target_kind}]::SetAccessControl('{target}',$acl)");
         let status = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).status()?;
         anyhow::ensure!(status.success(), "Cannot restrict worker ACLs");
     }

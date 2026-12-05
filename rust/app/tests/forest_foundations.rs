@@ -7,6 +7,28 @@ fn scratch(label: &str) -> PathBuf {
     path
 }
 
+#[cfg(windows)]
+#[test]
+fn standard_worker_acl_protects_directories_files_and_dpapi_roundtrip() {
+    use ninerouter::worker::secrets;
+    let root = scratch("standard-acl");
+    let token = root.join("credential.token");
+    secrets::restrict_access(&root).unwrap();
+    secrets::store_token(&token, b"synthetic-acl-test").unwrap();
+    assert_eq!(secrets::load_token(&token).unwrap().as_slice(), b"synthetic-acl-test");
+    // Repeat on existing objects, and inspect the effective descriptor rather
+    // than the script's construction to catch privileged persistence requests.
+    secrets::restrict_access(&root).unwrap();
+    secrets::restrict_access(&token).unwrap();
+    let paths = [&root, &token].iter().map(|path| format!("'{}'", path.to_str().unwrap().replace('\'', "''"))).collect::<Vec<_>>().join(",");
+    let script = format!("$ErrorActionPreference='Stop'; $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; foreach($path in @({paths})) {{ $acl=Get-Acl -LiteralPath $path; $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])); if(-not $acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl' -or $acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) {{ throw 'Worker ACL is not private to its owner' }} }}");
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn patched_sqlite_and_nested_blob_url_keep_storage_and_origin_boundaries() {
     assert!(rusqlite::version_number() >= 3_054_000);
@@ -93,8 +115,11 @@ async fn serve_preserves_gateway_defaults() {
 #[test]
 fn worker_configuration_rejects_unsafe_inputs() {
     let root = scratch("safe root");
-    for id in ["PC00", "PC15", "pc01", "PC1", "PC01/../PC02"] {
+    for id in ["", "_node", "-node", "has space", "PC01/../PC02"] {
         assert!(WorkerConfig::new(id, "wss://master.example/ws/v1/workers", root.clone()).is_err());
+    }
+    for id in ["PC00", "PC15", "pc01", "PC1", "worker-node_15"] {
+        assert!(WorkerConfig::new(id, "wss://master.example/ws/v1/workers", root.clone()).is_ok());
     }
     for url in ["ws://master.example/ws", "wss://user:secret@master.example/ws", "wss://master.example/ws?token=secret", "wss://master.example/ws#secret"] {
         assert!(WorkerConfig::new("PC01", url, root.clone()).is_err());
