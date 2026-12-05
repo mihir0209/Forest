@@ -1,4 +1,5 @@
 pub mod bench;
+mod healthcheck;
 pub mod common;
 pub mod daemon;
 pub mod media;
@@ -40,6 +41,7 @@ Secondary Commands & Tooling:
   models, ls [options]     Query local gateway catalog and display available models & routing
   tokens [options]         Inspect OAuth provider connections and token refresh status
   test, bench [options]    Benchmark local gateway latency (RTT) & verify zero-overhead routing
+  healthcheck              Check gateway or PostgreSQL-backed cluster readiness
   update, upgrade [opts]   Check for updates, verify checksums, and update 9Router binary
 
 Tool Configuration:
@@ -299,6 +301,10 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<bool> {
         }
         "test" | "bench" => {
             bench::run_bench(&args[1..]).await?;
+            Ok(true)
+        }
+        "healthcheck" => {
+            healthcheck::run().await?;
             Ok(true)
         }
         "update" | "upgrade" => {

@@ -21,7 +21,9 @@ impl Cluster {
         ensure!(locked, "another master owns this cluster");
         let transaction = connection.client_mut().transaction().await?;
         transaction.execute("INSERT INTO cluster_master(singleton,owner_id,renewed_at) VALUES(true,$1,now()) ON CONFLICT(singleton) DO UPDATE SET owner_id=$1,renewed_at=now()", &[&self.owner]).await?;
-        transaction.execute("UPDATE worker_sessions SET status='fenced',disconnected_at=now() WHERE status='active' AND master_id IS DISTINCT FROM $1", &[&self.owner]).await?;
+        // The advisory lock proves there is no live predecessor; fence every prior epoch,
+        // including sessions created by this same Cluster after a connection reset.
+        transaction.execute("UPDATE worker_sessions SET status='fenced',disconnected_at=now() WHERE status='active'", &[]).await?;
         transaction.execute("UPDATE workers SET status='offline',runtime_healthy=false WHERE active_session_id IN (SELECT session_id FROM worker_sessions WHERE status<>'active')", &[]).await?;
         transaction
             .execute("UPDATE worker_models SET is_loaded=false", &[])
@@ -37,80 +39,91 @@ impl Cluster {
     }
 
     pub fn start(self: &Arc<Self>) {
+        if self.scheduler_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
-            let Some(cluster) = weak.upgrade() else {
-                return;
-            };
-            if cluster.recover().await.is_err() {
-                tracing::warn!(
-                    "Forest cluster unavailable: PostgreSQL recovery or master ownership failed"
-                );
-                return;
-            }
-            drop(cluster);
-            // One supervised delivery batch at a time. Dropping this set when
-            // ownership/scheduling stops also cancels outstanding external I/O.
-            let mut delivery = tokio::task::JoinSet::new();
-            'scheduler: loop {
-                let Some(cluster) = weak.upgrade() else { break };
-                if cluster.tick().await.is_err() {
-                    cluster.ready.store(false, Ordering::Release);
-                    cluster.transports.clear();
-                    tracing::error!(
-                        "Forest master stopped: durable scheduler or ownership health check failed"
-                    );
-                    break;
+            let mut failures = 0u32;
+            loop {
+                let Some(cluster) = weak.upgrade() else { return };
+                if cluster.recover().await.is_err() {
+                    cluster.mark_unready().await;
+                    failures = failures.saturating_add(1);
+                    tracing::warn!("Forest cluster unavailable; retrying PostgreSQL ownership and recovery");
+                    drop(cluster);
+                    tokio::time::sleep(recovery_backoff(failures)).await;
+                    continue;
                 }
-                while let Some(result) = delivery.try_join_next() {
-                    if result.is_err() {
-                        tracing::warn!("Forest notification task stopped; retrying independently");
+                failures = 0;
+                drop(cluster);
+                let mut delivery = tokio::task::JoinSet::new();
+                'scheduler: loop {
+                    let Some(cluster) = weak.upgrade() else { return };
+                    if cluster.tick().await.is_err() {
+                        tracing::error!("Forest master scheduler failed; fencing runtime transports before recovery");
+                        drop(cluster);
+                        break;
                     }
-                }
-                if delivery.is_empty() {
-                    let weak = weak.clone();
-                    delivery.spawn(async move {
-                        if let Some(cluster) = weak.upgrade() {
-                            // Keep batches shorter than the durable30s row lease.
-                            let result = tokio::time::timeout(
-                                std::time::Duration::from_secs(25),
-                                cluster.dispatch_alert_outbox(),
-                            ).await;
-                            if !matches!(result, Ok(Ok(_))) {
-                                tracing::warn!("Forest notification batch deferred");
+                    while let Some(result) = delivery.try_join_next() {
+                        if result.is_err() {
+                            tracing::warn!("Forest notification task stopped; retrying independently");
+                        }
+                    }
+                    if delivery.is_empty() {
+                        let weak = weak.clone();
+                        delivery.spawn(async move {
+                            if let Some(cluster) = weak.upgrade() {
+                                let result = tokio::time::timeout(
+                                    std::time::Duration::from_secs(25),
+                                    cluster.dispatch_alert_outbox(),
+                                ).await;
+                                if !matches!(result, Ok(Ok(_))) {
+                                    tracing::warn!("Forest notification batch deferred");
+                                }
+                            }
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        });
+                    }
+                    for _ in 0..32 {
+                        match cluster.reserve().await {
+                            Ok(Some(assignment)) => {
+                                let worker = assignment["worker_id"].as_str().unwrap_or_default();
+                                let session = assignment["session_id"].as_str().unwrap_or_default();
+                                cluster.send(worker, session, protocol::envelope("JOB_ASSIGN", session, assignment.clone())).await;
+                            }
+                            Ok(None) => break,
+                            Err(_) => {
+                                tracing::error!("Forest scheduler reservation failed; retrying after cleanup");
+                                break 'scheduler;
                             }
                         }
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    });
-                }
-                for _ in 0..32 {
-                    match cluster.reserve().await {
-                        Ok(Some(assignment)) => {
-                            let worker = assignment["worker_id"].as_str().unwrap_or_default();
-                            let session = assignment["session_id"].as_str().unwrap_or_default();
-                            cluster
-                                .send(
-                                    worker,
-                                    session,
-                                    protocol::envelope("JOB_ASSIGN", session, assignment.clone()),
-                                )
-                                .await;
-                        }
-                        Ok(None) => break,
-                        Err(_) => {
-                            cluster.ready.store(false, Ordering::Release);
-                            cluster.transports.clear();
-                            tracing::error!(
-                                "Forest scheduler stopped after a failed reservation loop"
-                            );
-                            break 'scheduler;
-                        }
                     }
+                    drop(cluster);
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                 }
-                drop(cluster);
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if let Some(cluster) = weak.upgrade() {
+                    cluster.mark_unready().await;
+                } else {
+                    return;
+                }
+                delivery.abort_all();
+                while delivery.join_next().await.is_some() {}
+                failures = failures.saturating_add(1);
+                tokio::time::sleep(recovery_backoff(failures)).await;
             }
         });
+    }
+
+    async fn mark_unready(&self) {
+        self.ready.store(false, Ordering::Release);
+        self.transports.clear();
+        let mut ownership = self.ownership.lock().await;
+        if let Some(mut connection) = ownership.take() {
+            // A retained connection can still own the session advisory lock even after
+            // another query reports a broken connection. Never return it to the pool.
+            connection.mark_broken();
+        }
     }
 
     pub async fn tick(&self) -> Result<()> {
@@ -211,6 +224,10 @@ impl Cluster {
     }
 }
 
+fn recovery_backoff(failures: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(1u64 << failures.saturating_sub(1).min(5))
+}
+
 fn output_budget(request: &Value) -> i64 {
     let input = &request["input"];
     input["max_completion_tokens"].as_u64()
@@ -258,6 +275,72 @@ mod tests {
                 "{profile}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::{config::Config, db::Database};
+
+    #[tokio::test]
+    async fn scheduler_reacquires_after_owner_connection_loss_and_fences_same_owner_sessions() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("TEST_DATABASE_URL absent; scheduler recovery integration skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("forest-scheduler-recovery-{}", protocol::identifier()));
+        let config = Config { data_dir: root.clone(), ..Default::default() };
+        let db = Database::open_postgres(&config, &url).unwrap();
+        let pool = db.pg_backend().unwrap().cluster_pool();
+        let schema = crate::db_pg::PgConfig::new(&url, root.to_str(), false, Some(4)).unwrap().schema.unwrap();
+        let holder = Cluster::new(Some(pool.clone()));
+        holder.recover().await.unwrap();
+        let cluster = Cluster::new(Some(pool.clone()));
+        cluster.start();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        assert!(!cluster.is_ready(), "scheduler must not steal a live master's advisory lock");
+        drop(holder);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !cluster.is_ready() { tokio::time::sleep(std::time::Duration::from_millis(50)).await; }
+        }).await.unwrap();
+
+        let enrollment = cluster.enroll("worker_15", "test-admin").await.unwrap();
+        let auth = cluster.connect_worker("worker_15", &enrollment).await.unwrap();
+        let (sender, _receiver) = tokio::sync::mpsc::channel(4);
+        cluster.transports.insert("worker_15".into(), (auth.session_id.clone(), sender));
+        let pid: i32 = {
+            let ownership = cluster.ownership.lock().await;
+            ownership.as_ref().unwrap().client().query_one("SELECT pg_backend_pid()", &[]).await.unwrap().get(0)
+        };
+        let killer = pool.acquire().await.unwrap();
+        let terminated: bool = killer.client().query_one("SELECT pg_terminate_backend($1)", &[&pid]).await.unwrap().get(0);
+        assert!(terminated, "test must terminate the retained advisory-lock connection");
+        drop(killer);
+
+        let mut saw_unready = false;
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                if !cluster.is_ready() { saw_unready = true; }
+                if saw_unready && cluster.is_ready() { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }).await.unwrap();
+        assert!(cluster.transports.is_empty(), "reacquisition must discard stale runtime senders");
+        let connection = pool.acquire().await.unwrap();
+        let status: String = connection.client().query_one("SELECT status FROM worker_sessions WHERE session_id=$1", &[&auth.session_id]).await.unwrap().get(0);
+        assert_eq!(status, "fenced", "recovery must fence old sessions even when owner_id is unchanged");
+        let owner: String = connection.client().query_one("SELECT owner_id FROM cluster_master WHERE singleton", &[]).await.unwrap().get(0);
+        assert_eq!(owner, cluster.owner);
+        drop(connection);
+
+        drop(cluster);
+        drop(db);
+        let cleanup = pool.acquire().await.unwrap();
+        cleanup.client().batch_execute(&format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE")).await.unwrap();
+        drop(cleanup);
+        drop(pool);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 

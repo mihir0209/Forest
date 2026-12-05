@@ -72,7 +72,7 @@ mod tests {
             ("/switch", "SWITCH_MODEL"),
             ("/delete", "DELETE_MODEL"),
         ] {
-            for target in ["PC01", "all"] {
+            for target in ["PC01", "worker_15", "all"] {
                 let request = serde_json::to_value(
                     deployment(&format!("{command} {target} exact 1")).unwrap(),
                 )
@@ -86,7 +86,7 @@ mod tests {
                     if target == "all" {
                         json!([])
                     } else {
-                        json!(["PC01"])
+                        json!([target])
                     }
                 );
             }
@@ -102,7 +102,7 @@ mod tests {
         }
         for text in [
             "/deploy PC01",
-            "/drain PC15",
+            "/drain _invalid",
             "/resume PC01 extra",
             "/restart @someone",
             "/unknown PC01",

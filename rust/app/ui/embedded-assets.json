@@ -27,72 +27,20 @@
       "rsc": "cluster/deployments.rsc"
     },
     {
+      "html": "cluster/worker.html",
+      "rsc": "cluster/worker.rsc"
+    },
+    {
       "html": "cluster/users.html",
       "rsc": "cluster/users.rsc"
     },
     {
       "html": "cluster/audit.html",
       "rsc": "cluster/audit.rsc"
-    },
-    {
-      "html": "cluster/workers/PC01.html",
-      "rsc": "cluster/workers/PC01.rsc"
-    },
-    {
-      "html": "cluster/workers/PC02.html",
-      "rsc": "cluster/workers/PC02.rsc"
-    },
-    {
-      "html": "cluster/workers/PC03.html",
-      "rsc": "cluster/workers/PC03.rsc"
-    },
-    {
-      "html": "cluster/workers/PC04.html",
-      "rsc": "cluster/workers/PC04.rsc"
-    },
-    {
-      "html": "cluster/workers/PC05.html",
-      "rsc": "cluster/workers/PC05.rsc"
-    },
-    {
-      "html": "cluster/workers/PC06.html",
-      "rsc": "cluster/workers/PC06.rsc"
-    },
-    {
-      "html": "cluster/workers/PC07.html",
-      "rsc": "cluster/workers/PC07.rsc"
-    },
-    {
-      "html": "cluster/workers/PC08.html",
-      "rsc": "cluster/workers/PC08.rsc"
-    },
-    {
-      "html": "cluster/workers/PC09.html",
-      "rsc": "cluster/workers/PC09.rsc"
-    },
-    {
-      "html": "cluster/workers/PC10.html",
-      "rsc": "cluster/workers/PC10.rsc"
-    },
-    {
-      "html": "cluster/workers/PC11.html",
-      "rsc": "cluster/workers/PC11.rsc"
-    },
-    {
-      "html": "cluster/workers/PC12.html",
-      "rsc": "cluster/workers/PC12.rsc"
-    },
-    {
-      "html": "cluster/workers/PC13.html",
-      "rsc": "cluster/workers/PC13.rsc"
-    },
-    {
-      "html": "cluster/workers/PC14.html",
-      "rsc": "cluster/workers/PC14.rsc"
     }
   ],
   "referenced_scripts_and_styles": [
-    "_next/static/chunks/112-6aa282c14a9e0f0d.js",
+    "_next/static/chunks/112-0b178b0a56f3fd1f.js",
     "_next/static/chunks/1321-4045725dc7e8247d.js",
     "_next/static/chunks/1592-7654b13dc9b38451.js",
     "_next/static/chunks/1610-b9267a4fee721abd.js",
@@ -106,12 +54,12 @@
     "_next/static/chunks/app/cluster/chat/page-906cb8b830b53663.js",
     "_next/static/chunks/app/cluster/deployments/page-f28a3cccb43d5586.js",
     "_next/static/chunks/app/cluster/jobs/page-35dcd5bfca876b98.js",
-    "_next/static/chunks/app/cluster/layout-60eddbeb72844af5.js",
+    "_next/static/chunks/app/cluster/layout-5683b3199921f9d5.js",
     "_next/static/chunks/app/cluster/models/page-b53cce07bfa10498.js",
-    "_next/static/chunks/app/cluster/page-5cd6ab4db48c5246.js",
+    "_next/static/chunks/app/cluster/page-754ceeb240735525.js",
     "_next/static/chunks/app/cluster/security/page-2cd73e84dbc0cbbc.js",
     "_next/static/chunks/app/cluster/users/page-bf8fc37e79f58c36.js",
-    "_next/static/chunks/app/cluster/workers/[id]/page-a988ed89fa71d839.js",
+    "_next/static/chunks/app/cluster/worker/page-9f7857e09736faf2.js",
     "_next/static/chunks/app/layout-dae705965c6a120e.js",
     "_next/static/chunks/main-app-62122158396d003b.js",
     "_next/static/chunks/polyfills-42372ed130431b0a.js",
@@ -136,13 +84,13 @@
       "source": ".next/static/9router-production-build/_buildManifest.js",
       "destination": "_next/static/9router-production-build/_buildManifest.js",
       "bytes": 9536,
-      "sha256": "b3b2c8768d36f64b2259e97f5c692eb019b789e9a6b1eb7dc2b8048bd92e236b"
+      "sha256": "8a23195b2a745a27078c8c8cd82229523c170267705aae44584d10bc503e7d91"
     },
     {
       "source": ".next/static/9router-production-build/_ssgManifest.js",
       "destination": "_next/static/9router-production-build/_ssgManifest.js",
-      "bytes": 380,
-      "sha256": "5a759fb2dceea8f957202ac045f6bc193af39a53b6ad542968a7cc916deb54c1"
+      "bytes": 341,
+      "sha256": "009113c8c8fda77aad4a092482583be018c6dde958160cd44bae30198c1fbf17"
     },
     {
       "source": ".next/static/chunks/10.eb9eb74fb0fdf261.js",
@@ -151,10 +99,10 @@
       "sha256": "def7faaabeaddd78dc8b0bb813a2fbf2ac6d1ec03fd8b79101fb724084e82088"
     },
     {
-      "source": ".next/static/chunks/112-6aa282c14a9e0f0d.js",
-      "destination": "_next/static/chunks/112-6aa282c14a9e0f0d.js",
-      "bytes": 28371,
-      "sha256": "1e877e82bbd04732ed3bdaf0d897f15810d0d7203f06b8b3c0b4b3f49386c4a4"
+      "source": ".next/static/chunks/112-0b178b0a56f3fd1f.js",
+      "destination": "_next/static/chunks/112-0b178b0a56f3fd1f.js",
+      "bytes": 28389,
+      "sha256": "d2af019dfa4e244d3adfc1de279585216e7697232641f7235f8a38cb492474b5"
     },
     {
       "source": ".next/static/chunks/1156.8278d707660bd945.js",
@@ -1915,10 +1863,10 @@
       "sha256": "e20acb06e73c4184f28d1e997dcbca17d6c6df81d7f4488b75786c2ea1b0a259"
     },
     {
-      "source": ".next/static/chunks/app/cluster/layout-60eddbeb72844af5.js",
-      "destination": "_next/static/chunks/app/cluster/layout-60eddbeb72844af5.js",
-      "bytes": 4386,
-      "sha256": "94c6484e8541bab83a9c46062547eb50d4972c4dc0cd526f1dca59e4ccd61660"
+      "source": ".next/static/chunks/app/cluster/layout-5683b3199921f9d5.js",
+      "destination": "_next/static/chunks/app/cluster/layout-5683b3199921f9d5.js",
+      "bytes": 4404,
+      "sha256": "85a4140c53ed7194cfd274f7328df02bb224640f612475e77a5765c18ac36628"
     },
     {
       "source": ".next/static/chunks/app/cluster/models/page-b53cce07bfa10498.js",
@@ -1927,10 +1875,10 @@
       "sha256": "156a703fc153e9c692d968086a39f35bc95423310c927b1cc298e7e6292797d8"
     },
     {
-      "source": ".next/static/chunks/app/cluster/page-5cd6ab4db48c5246.js",
-      "destination": "_next/static/chunks/app/cluster/page-5cd6ab4db48c5246.js",
-      "bytes": 6257,
-      "sha256": "c4895f35f466fb66595b798d262d9829e8c7eaeff5d61200cda439e20446da7d"
+      "source": ".next/static/chunks/app/cluster/page-754ceeb240735525.js",
+      "destination": "_next/static/chunks/app/cluster/page-754ceeb240735525.js",
+      "bytes": 6297,
+      "sha256": "7536b5298230930c48027cf44b33372626943c97d9d48d7f7e79bc3d020b705f"
     },
     {
       "source": ".next/static/chunks/app/cluster/security/page-2cd73e84dbc0cbbc.js",
@@ -1945,16 +1893,10 @@
       "sha256": "c4ca5be0ea7e61f65ed837b55de8c6a52ae35670386b99a1d3ddfbb581c2e48f"
     },
     {
-      "source": ".next/static/chunks/app/cluster/workers/[id]/page-a988ed89fa71d839.js",
-      "destination": "_next/static/chunks/app/cluster/workers/[id]/page-a988ed89fa71d839.js",
-      "bytes": 6751,
-      "sha256": "40847023a106d3eb948f7629888a901a84b0a23cda9b63a127d40949bb12dd12"
-    },
-    {
-      "source": ".next/static/chunks/app/cluster/workers/[id]/page-a988ed89fa71d839.js",
-      "destination": "_next/static/chunks/app/cluster/workers/%5Bid%5D/page-a988ed89fa71d839.js",
-      "bytes": 6751,
-      "sha256": "40847023a106d3eb948f7629888a901a84b0a23cda9b63a127d40949bb12dd12"
+      "source": ".next/static/chunks/app/cluster/worker/page-9f7857e09736faf2.js",
+      "destination": "_next/static/chunks/app/cluster/worker/page-9f7857e09736faf2.js",
+      "bytes": 7158,
+      "sha256": "f34dc80754b28164828a0bcd1b95304ba9fb427557dfc2c0578ee8d3446ef735"
     },
     {
       "source": ".next/static/chunks/app/dashboard/settings/pricing/page-c4e01fb071aaf218.js",
@@ -2140,265 +2082,109 @@
       "source": ".next/server/app/cluster.html",
       "destination": "cluster.html",
       "bytes": 11285,
-      "sha256": "79e90d7ef0eb4dbc1c8d235b2ae5c5f10ca85175beb9c2493853e43eeba49621"
+      "sha256": "6d001932b186c3d288f7cca8d5a21d0c07cc37d693c919024e911224faf0f233"
     },
     {
       "source": ".next/server/app/cluster.rsc",
       "destination": "cluster.rsc",
       "bytes": 6574,
-      "sha256": "331957e40ac072818beed48d16e9ed900251984e67864c321ca19aac2097f04a"
+      "sha256": "2544c504088c5a8e3e1f67016041e69ebd10ee083e568210345bbfbc7f75717f"
     },
     {
       "source": ".next/server/app/cluster/audit.html",
       "destination": "cluster/audit.html",
       "bytes": 11676,
-      "sha256": "74840e2032fa06a3ca04cc87cce56c577b4148ddecfe0ad228b097bf2ca3e99e"
+      "sha256": "0c2969d9e1af150bc1c654fa0a4a859dd39fded94ed73c0b1571e49b99037ba6"
     },
     {
       "source": ".next/server/app/cluster/audit.rsc",
       "destination": "cluster/audit.rsc",
       "bytes": 6860,
-      "sha256": "d2e22f235ef0c7ea8f3bae677c64ab20d425b004c5fbff774cc8592b39baf861"
+      "sha256": "1ec7d9d5e1c35f9788d429cf8b0f362725a8a076bd7978774d8ae90136e6a602"
     },
     {
       "source": ".next/server/app/cluster/chat.html",
       "destination": "cluster/chat.html",
       "bytes": 11671,
-      "sha256": "d05d54247233b2ae970c1efaaf40be58adb194f5d9476eef5301bae42b9e8593"
+      "sha256": "f0a2804bf834373feab6bedad1e15029bc74deae6a9b2c3ce68cc4ad94255c4c"
     },
     {
       "source": ".next/server/app/cluster/chat.rsc",
       "destination": "cluster/chat.rsc",
       "bytes": 6856,
-      "sha256": "c2870523c386caa6781ea097f4e7d4cab17a9dbd1efae7f6a6524df3fcadf4e2"
+      "sha256": "36b831fecbac20366d5bc7dc86f57e425a197805a6c0110371346f43be56c800"
     },
     {
       "source": ".next/server/app/cluster/deployments.html",
       "destination": "cluster/deployments.html",
       "bytes": 11835,
-      "sha256": "d17c7d2790f6438f35a8018028a462f614e7eb51380fd3e8792c57a21f63bcec"
+      "sha256": "083055b5abdc1bc5a07885a6729b9a68832f9ae6a6e0b723bb0075b626aa50dc"
     },
     {
       "source": ".next/server/app/cluster/deployments.rsc",
       "destination": "cluster/deployments.rsc",
       "bytes": 6993,
-      "sha256": "33948ccadfff9b4d0e8d0e06f06ad50b08215918685ffa1679394a43be6d83d7"
+      "sha256": "037c87255b64d0761cfed8ac023d81045d69a602212c20e36320276800f81554"
     },
     {
       "source": ".next/server/app/cluster/jobs.html",
       "destination": "cluster/jobs.html",
       "bytes": 11794,
-      "sha256": "a7f4b8c6cc394bbf7bb893b82544691acb0dabf0935ea876bf040d0cc20a244f"
+      "sha256": "3518130efe015263ed304710d8f5cc0e247549dce51155795feacb226e00a895"
     },
     {
       "source": ".next/server/app/cluster/jobs.rsc",
       "destination": "cluster/jobs.rsc",
       "bytes": 6959,
-      "sha256": "273c5e86682c789c94d61e49c38f70545458b755e1c35a98933c0f3d2f439e77"
+      "sha256": "e3d4e7078fcb86722794a1473b7413fdde3de668d54d7857a6202aff46be7cc9"
     },
     {
       "source": ".next/server/app/cluster/models.html",
       "destination": "cluster/models.html",
       "bytes": 11681,
-      "sha256": "58005ed355abb20bb692b902b690448d173feb4523d130eb45affade1c1b41ee"
+      "sha256": "83b47c5d0a18d1db7195b6b1af9f2639104dac0399d9daf0808aa75aeffb38d1"
     },
     {
       "source": ".next/server/app/cluster/models.rsc",
       "destination": "cluster/models.rsc",
       "bytes": 6864,
-      "sha256": "225d35a0e80e9a739165c6f8cd0fd77ebf52b8a043d4b850510401393c5605fc"
+      "sha256": "92fccaabf48cb483e057396b2e0565b5f87eee2c8bd9e897ced2264e94c9e93c"
     },
     {
       "source": ".next/server/app/cluster/security.html",
       "destination": "cluster/security.html",
       "bytes": 11691,
-      "sha256": "27adf20e8868189503da001116b6eb93c47f8f41deabc81e7dd6f39a4b4dec9d"
+      "sha256": "b7c280232752425f44d6bccd1f7a7a076ba4c1b930d5abde31790f6af5f92b2d"
     },
     {
       "source": ".next/server/app/cluster/security.rsc",
       "destination": "cluster/security.rsc",
       "bytes": 6872,
-      "sha256": "2d3cd9bbdb93a1fc8e075200bf08a0f85eab28ada701ae5ea42e3007b39adc00"
+      "sha256": "2fb03aed30f18740fb5209edf7aaffc4696e7019332bc274f967a05824884a41"
     },
     {
       "source": ".next/server/app/cluster/users.html",
       "destination": "cluster/users.html",
       "bytes": 11676,
-      "sha256": "c222734d96401c75e47e18da84798d592c7c7930b02efd6c9d24366d6628e4ee"
+      "sha256": "a2b2f05e4cca1543e8275c8653f79dd6ca717145589cadbc840b306204b64666"
     },
     {
       "source": ".next/server/app/cluster/users.rsc",
       "destination": "cluster/users.rsc",
       "bytes": 6860,
-      "sha256": "8cba0e839b6ebed94c9b387a65f7e6a88821854eca23a881dfa439125e5b41e1"
+      "sha256": "d0425e2c984f7243769c524205c261f11862207b8b0c9ab5052666fd9b12bd78"
     },
     {
-      "source": ".next/server/app/cluster/workers/PC01.html",
-      "destination": "cluster/workers/PC01.html",
-      "bytes": 12172,
-      "sha256": "a59b67cb0fa5bc7842082fbb2446ca48ec72cc129a9b1f95fb0054e6ec217d80"
+      "source": ".next/server/app/cluster/worker.html",
+      "destination": "cluster/worker.html",
+      "bytes": 11811,
+      "sha256": "9f545e4130d9fa50b915ba57665057deb489feb5ce7b1c035fe768dee1c858c7"
     },
     {
-      "source": ".next/server/app/cluster/workers/PC01.rsc",
-      "destination": "cluster/workers/PC01.rsc",
-      "bytes": 7288,
-      "sha256": "a717dd9641d53125f0e46155a4fea614b832db2f787bc721f75ede1dc15aad8f"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC02.html",
-      "destination": "cluster/workers/PC02.html",
-      "bytes": 12172,
-      "sha256": "da202ea0036af6cb422e30aa925789fea67495b9237abb5fb31c0299f3b7dc47"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC02.rsc",
-      "destination": "cluster/workers/PC02.rsc",
-      "bytes": 7288,
-      "sha256": "4157a791fb3082e3ae995774120fffde408ee3dbabec592b3649fa502b3f3534"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC03.html",
-      "destination": "cluster/workers/PC03.html",
-      "bytes": 12172,
-      "sha256": "c9a4338b2c4aa1c5e6c50e66d9e87b1d326c83e56ec1e21a9afb6c403e6b2c2c"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC03.rsc",
-      "destination": "cluster/workers/PC03.rsc",
-      "bytes": 7288,
-      "sha256": "40c38ac00cf576684b0da223c4ec3e49b56fd2f6697b5610cad21689ab669993"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC04.html",
-      "destination": "cluster/workers/PC04.html",
-      "bytes": 12172,
-      "sha256": "eb9f8b0984dabcd5179bb9e33da8f44fbfece54e153ae1bd17ac9055342fc696"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC04.rsc",
-      "destination": "cluster/workers/PC04.rsc",
-      "bytes": 7288,
-      "sha256": "181f26d5281494d384cddb157beeaf7bc2ab3ffe6b157ecdedbeff7c47581241"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC05.html",
-      "destination": "cluster/workers/PC05.html",
-      "bytes": 12172,
-      "sha256": "9ceef586dd27f3946b622e264071f38c021568d3f71cf7484530eb3ec15faf12"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC05.rsc",
-      "destination": "cluster/workers/PC05.rsc",
-      "bytes": 7288,
-      "sha256": "1d5a9a085f96c4795f9245a310d876518f6187ce0aec4c1e8dddb7331c55a175"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC06.html",
-      "destination": "cluster/workers/PC06.html",
-      "bytes": 12172,
-      "sha256": "3efb3667fa3e25e32f50e57ed571dc8da8c856bfcb4ff4c80e5006bf8ba440ca"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC06.rsc",
-      "destination": "cluster/workers/PC06.rsc",
-      "bytes": 7288,
-      "sha256": "b91866910be543dcd7d4eaee11229f62491713c08d51a3b88cdb091b0370e970"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC07.html",
-      "destination": "cluster/workers/PC07.html",
-      "bytes": 12172,
-      "sha256": "fba082c284b770008d0d9c757f183863d1aafe856f8d3615706e06593e80cf0f"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC07.rsc",
-      "destination": "cluster/workers/PC07.rsc",
-      "bytes": 7288,
-      "sha256": "8b47eddc478ed26c3d090bc4548f2ee4494643a31adcf3573d82937d530023c9"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC08.html",
-      "destination": "cluster/workers/PC08.html",
-      "bytes": 12172,
-      "sha256": "2e0ebf81ea02da01806828f210052065bc73c63bb3f7e22b51a480928d2464a4"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC08.rsc",
-      "destination": "cluster/workers/PC08.rsc",
-      "bytes": 7288,
-      "sha256": "cde1f9ffe44a4fd3050775a19302d782a0ed86453cfee860469ad4ecf3eac80a"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC09.html",
-      "destination": "cluster/workers/PC09.html",
-      "bytes": 12172,
-      "sha256": "a12c0421930e13d6c96fab19e24623a0b41a59e98dba9978de4fa2831a4dcf42"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC09.rsc",
-      "destination": "cluster/workers/PC09.rsc",
-      "bytes": 7288,
-      "sha256": "17b23db3ef1f6bd45aa193e19346caec3ecac21bf34560da1b23d712a347ba8e"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC10.html",
-      "destination": "cluster/workers/PC10.html",
-      "bytes": 12172,
-      "sha256": "2c48cc067d5b300812e1859c2664c2320600c486601a1ebeef68bc901df5fa1f"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC10.rsc",
-      "destination": "cluster/workers/PC10.rsc",
-      "bytes": 7288,
-      "sha256": "a5b8f5a4a9d86ae363834aa0c87914994639fe6f81258c582a6438e96318311d"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC11.html",
-      "destination": "cluster/workers/PC11.html",
-      "bytes": 12172,
-      "sha256": "c4709d63688e8fdff79acd02ab9a0c1205056d01781b96b2da0ae33adcbb9116"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC11.rsc",
-      "destination": "cluster/workers/PC11.rsc",
-      "bytes": 7288,
-      "sha256": "02d76b4bf9fc958e7c46566288b31cb4ef9e3f7ce20150231d7b5aa78b164a73"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC12.html",
-      "destination": "cluster/workers/PC12.html",
-      "bytes": 12172,
-      "sha256": "3d316cc8167c0912beb579a0cd87cce21f209ff7112448cc83241e63b6410319"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC12.rsc",
-      "destination": "cluster/workers/PC12.rsc",
-      "bytes": 7288,
-      "sha256": "a95be8d923eb71f02cdd216a5dc2aa284c6e159a4b5d2d8d4db2a09f1a660e38"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC13.html",
-      "destination": "cluster/workers/PC13.html",
-      "bytes": 12172,
-      "sha256": "47047e57f27a7dfb6cf5c4e894a418a8c5021a4db42548da73ba2f8fdef17280"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC13.rsc",
-      "destination": "cluster/workers/PC13.rsc",
-      "bytes": 7288,
-      "sha256": "267c4c1a8a30d6480ccb9728ffb56c2eeece5c68962299ea0f146ced97a834cb"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC14.html",
-      "destination": "cluster/workers/PC14.html",
-      "bytes": 12172,
-      "sha256": "16b00bc620aa47339399e513efea57836a0327d61747826467d2cbf16b1ba0b2"
-    },
-    {
-      "source": ".next/server/app/cluster/workers/PC14.rsc",
-      "destination": "cluster/workers/PC14.rsc",
-      "bytes": 7288,
-      "sha256": "8012bce3770c5796ae4a810e6a29951ea37aee96233e2868e1fc8a745e3acf47"
+      "source": ".next/server/app/cluster/worker.rsc",
+      "destination": "cluster/worker.rsc",
+      "bytes": 7012,
+      "sha256": "8a85779795481ea37f5791a28ce9385e6acdfc3aa69ec80df2583f5f051c8723"
     },
     {
       "source": ".next/server/app/dashboard.html",

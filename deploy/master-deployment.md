@@ -85,6 +85,13 @@ Put a TLS reverse proxy in front of the loopback port and configure it for
 WebSocket upgrades. Keep `DATABASE_URL` and all signing keys out of the proxy
 and browser. Check `GET /ready` after the container starts.
 
+The Docker health check runs `9r healthcheck`. When `DATABASE_URL` or
+`POSTGRES_URL` is configured it probes `/ready`, so a PostgreSQL-backed
+instance remains unhealthy until cluster ownership and scheduling recover.
+Without either variable it probes `/api/health`, preserving gateway-only
+operation. The master scheduler retries database and ownership failures with
+bounded backoff and never takes the advisory lock from a live master.
+
 ### Replace the Docker container
 
 The PostgreSQL advisory lock allows one live cluster master. Stop the current

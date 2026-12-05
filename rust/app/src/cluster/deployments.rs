@@ -343,8 +343,8 @@ impl Cluster {
 impl DeploymentRequest {
     fn validate(&self) -> Result<()> {
         ensure!(
-            (1..=14).contains(&self.batch_size)
-                && (1..=14).contains(&self.failure_threshold)
+            (1..=256).contains(&self.batch_size)
+                && (1..=10_000).contains(&self.failure_threshold)
                 && (30..=86400).contains(&self.expires_in),
             "Invalid rollout limits"
         );
@@ -356,7 +356,7 @@ impl DeploymentRequest {
             "Select exactly one worker selector"
         );
         ensure!(
-            self.workers.len() <= 14 && self.pre_signed.len() <= 14,
+            self.workers.len() <= 10_000 && self.pre_signed.len() <= 10_000,
             "Too many deployment targets"
         );
         let mut unique = HashSet::new();
@@ -380,7 +380,7 @@ impl DeploymentRequest {
             );
         }
         ensure!(
-            signing::canonical(self)?.len() <= 240_000,
+            signing::canonical(self)?.len() <= 2_000_000,
             "Deployment request too large"
         );
         Ok(())
@@ -514,7 +514,7 @@ impl Cluster {
         }
         let workers: Vec<String> = transaction
             .query(
-                "SELECT id FROM workers WHERE $1 OR id=ANY($2) OR lan_group_id=$3 ORDER BY id",
+                "SELECT id FROM workers WHERE $1 OR id=ANY($2) OR lan_group_id=$3 ORDER BY id LIMIT 10001",
                 &[&request.all, &request.workers, &request.lan_group],
             )
             .await?
@@ -523,7 +523,7 @@ impl Cluster {
             .collect();
         ensure!(
             !workers.is_empty()
-                && workers.len() <= 14
+                && workers.len() <= 10_000
                 && (request.workers.is_empty() || workers.len() == request.workers.len()),
             "Deployment target not found"
         );
@@ -746,7 +746,7 @@ impl Cluster {
         } else {
             ensure!(state == "PAUSED", "Deployment is not paused");
             ensure!(transaction.query_one("SELECT count(*)=0 FROM deployment_targets t JOIN deployments d ON d.id=t.deployment_id WHERE d.id=$1 AND t.worker_id=d.canary_worker_id AND t.status<>'SUCCEEDED'", &[&id]).await?.get::<_,bool>(0), "Failed canary requires a new deployment");
-            transaction.execute("UPDATE deployments SET status='RUNNING',failure_threshold=LEAST(14,failure_threshold+(SELECT count(*)::integer FROM deployment_targets WHERE deployment_id=$1 AND status='FAILED')) WHERE id=$1", &[&id]).await?;
+            transaction.execute("UPDATE deployments SET status='RUNNING',failure_threshold=LEAST(10000,failure_threshold+(SELECT count(*)::integer FROM deployment_targets WHERE deployment_id=$1 AND status='FAILED')) WHERE id=$1", &[&id]).await?;
         }
         lifecycle_audit(
             &transaction,
@@ -961,5 +961,38 @@ mod assurance_tests {
             .unwrap();
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod rollout_limit_tests {
+    use super::DeploymentRequest;
+
+    #[test]
+    fn rollout_batch_limit_is_independent_of_target_count() {
+        let request: DeploymentRequest = serde_json::from_value(serde_json::json!({
+            "action": "RESTART_AGENT",
+            "workers": ["PC01"],
+            "batch_size": 256,
+            "failure_threshold": 1,
+            "expires_in": 3600
+        }))
+        .unwrap();
+        assert!(request.validate().is_ok());
+    }
+
+    #[test]
+    fn rollout_settings_reject_limits_above_independent_safety_bounds() {
+        for (batch_size, failure_threshold) in [(257, 1), (1, 10_001)] {
+            let request: DeploymentRequest = serde_json::from_value(serde_json::json!({
+                "action": "RESTART_AGENT",
+                "workers": ["PC01"],
+                "batch_size": batch_size,
+                "failure_threshold": failure_threshold,
+                "expires_in": 3600
+            }))
+            .unwrap();
+            assert!(request.validate().is_err());
+        }
     }
 }

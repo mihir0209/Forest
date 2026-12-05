@@ -56,7 +56,10 @@ for tests. `-InstallService` prompts with Windows Get-Credential in the task
 registration process. The credential is passed directly to Task Scheduler
 in memory, never in the 9r/PowerShell command line or a file. Registration uses
 an at-startup trigger with a 45-second delay, Limited run level, IgnoreNew,
-restart on failure, and no execution time limit. Policy failures require IT;
+restart on failure (up to 999 attempts, one-minute intervals), and no execution
+time limit. The startup log rolls over at 16 MiB and keeps one previous file. Set
+`FOREST_CONTROL_URL` in the task environment to override the protected JSON
+endpoint; startup/reload validates it as strict WSS. Policy failures require IT;
 the script never substitutes a different logon type.
 
 Windows acceptance still requires a real sign-in-screen reboot test: DPAPI

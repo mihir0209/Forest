@@ -192,10 +192,12 @@ read allowed commands but cannot authorize or perform mutations.
 `POST /telegram/webhook` accepts ordinary Telegram Update JSON and the webhook
 secret header. The numeric sender and private-chat ID must match, the account
 must be an active linked admin/operator, and any environment allowlist further
-restricts access. Supported reads: `/status`, `/nodes`, `/node PC01`, `/models`,
-`/jobs`. Supported mutations: `/deploy PC01|all model version`,
-`/switch PC01|all model version`, `/delete PC01|all model version`,
-`/drain PC01|all`, `/resume PC01|all`, `/restart PC01|all`.
+restricts access. Supported reads: `/status`, `/nodes`, `/node <worker-id>`, `/models`,
+`/jobs`. Supported mutations: `/deploy <worker-id>|all model version`,
+`/switch <worker-id>|all model version`, `/delete <worker-id>|all model version`,
+`/drain <worker-id>|all`, `/resume <worker-id>|all`, `/restart <worker-id>|all`.
+Worker IDs use 1–64 ASCII letters, digits, underscores or hyphens and begin
+with a letter or digit; existing PC01–PC14 IDs remain valid.
 
 Mutations require the linked fresh admin session and issue an inline confirmation
 with a compact opaque `f:` nonce (50 bytes total), not action/signature data.

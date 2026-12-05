@@ -93,9 +93,9 @@ EXPOSE 20127
 
 VOLUME ["/app/data"]
 
-# Native zero-overhead latency probe healthcheck
-HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
-  CMD ["/usr/local/bin/9r", "test", "-p", "20127", "-n", "1"]
+# Probe cluster readiness when PostgreSQL is configured, gateway liveness otherwise.
+HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
+  CMD ["/usr/local/bin/9r", "healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/9r"]
 CMD ["run"]

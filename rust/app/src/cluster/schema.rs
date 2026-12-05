@@ -1,4 +1,4 @@
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS user_roles (
     role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE, PRIMARY KEY(user_id,role_id)
 );
 CREATE TABLE IF NOT EXISTS workers (
-    id TEXT PRIMARY KEY CHECK(id ~ '^PC(0[1-9]|1[0-4])$'), hostname TEXT, os_info TEXT, gpu_model TEXT,
+    id TEXT PRIMARY KEY CONSTRAINT workers_portable_id_check CHECK(id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'), hostname TEXT, os_info TEXT, gpu_model TEXT,
     vram_total_mb BIGINT NOT NULL DEFAULT 0 CHECK(vram_total_mb >= 0),
     vram_free_mb BIGINT NOT NULL DEFAULT 0 CHECK(vram_free_mb >= 0),
     disk_free_bytes BIGINT NOT NULL DEFAULT 0 CHECK(disk_free_bytes >= 0),
@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS job_events (
 CREATE TABLE IF NOT EXISTS deployments (
     id TEXT PRIMARY KEY, parent_op_id TEXT, action TEXT NOT NULL CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','GET_STATUS')),
     model_id TEXT, version TEXT, target_selector_json JSONB NOT NULL, canary_worker_id TEXT REFERENCES workers(id),
-    batch_size INTEGER NOT NULL DEFAULT 2 CHECK(batch_size > 0),
+    batch_size INTEGER NOT NULL DEFAULT 2 CHECK(batch_size BETWEEN 1 AND 256),
     status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','CANARY','RUNNING','PAUSED','SUCCEEDED','FAILED','CANCELLED','EXPIRED')),
     created_by TEXT NOT NULL REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     FOREIGN KEY(model_id,version) REFERENCES model_versions(model_id,version)
@@ -195,7 +195,7 @@ ALTER TABLE workers ADD COLUMN IF NOT EXISTS runtime_healthy BOOLEAN NOT NULL DE
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 3 CHECK(max_attempts BETWEEN 1 AND 5);
 ALTER TABLE deployments ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ NOT NULL DEFAULT now()+interval '1 day';
-ALTER TABLE deployments ADD COLUMN IF NOT EXISTS failure_threshold INTEGER NOT NULL DEFAULT 1 CHECK(failure_threshold BETWEEN 1 AND 14);
+ALTER TABLE deployments ADD COLUMN IF NOT EXISTS failure_threshold INTEGER NOT NULL DEFAULT 1 CHECK(failure_threshold BETWEEN 1 AND 10000);
 ALTER TABLE deployment_targets ADD COLUMN IF NOT EXISTS envelope_json JSONB;
 ALTER TABLE deployment_targets ADD COLUMN IF NOT EXISTS seq_high_water BIGINT NOT NULL DEFAULT 0 CHECK(seq_high_water>=0);
 ALTER TABLE deployment_targets ADD COLUMN IF NOT EXISTS session_id TEXT REFERENCES worker_sessions(session_id);
@@ -238,7 +238,28 @@ ALTER TABLE outbox ADD COLUMN IF NOT EXISTS available_at TIMESTAMPTZ NOT NULL DE
 ALTER TABLE outbox ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
 ALTER TABLE outbox ADD COLUMN IF NOT EXISTS last_error TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_dedup ON outbox(dedup_key) WHERE dedup_key IS NOT NULL;
-INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','9') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+-- Replace only the original fleet CHECK, irrespective of its generated/custom name.
+DO $$ DECLARE legacy RECORD; BEGIN
+    FOR legacy IN SELECT conname FROM pg_constraint
+        WHERE conrelid='workers'::regclass AND contype='c'
+          AND position('^PC(0[1-9]|1[0-4])$' in pg_get_constraintdef(oid)) > 0
+    LOOP EXECUTE format('ALTER TABLE workers DROP CONSTRAINT %I', legacy.conname); END LOOP;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='workers'::regclass AND conname='workers_portable_id_check') THEN
+        ALTER TABLE workers ADD CONSTRAINT workers_portable_id_check CHECK(id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$');
+    END IF;
+    FOR legacy IN SELECT conname FROM pg_constraint
+        WHERE conrelid='deployments'::regclass AND contype='c'
+          AND conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='deployments'::regclass AND attname='failure_threshold')]
+          AND position('14' in pg_get_constraintdef(oid)) > 0
+    LOOP EXECUTE format('ALTER TABLE deployments DROP CONSTRAINT %I', legacy.conname); END LOOP;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='deployments'::regclass AND conname='deployments_failure_limit') THEN
+        ALTER TABLE deployments ADD CONSTRAINT deployments_failure_limit CHECK(failure_threshold BETWEEN 1 AND 10000);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='deployments'::regclass AND conname='deployments_batch_limit') THEN
+        ALTER TABLE deployments ADD CONSTRAINT deployments_batch_limit CHECK(batch_size BETWEEN 1 AND 256);
+    END IF;
+END $$;
+INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','10') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
 "#;
 
 pub async fn migrate(client: &mut tokio_postgres::Client) -> anyhow::Result<()> {
@@ -246,4 +267,39 @@ pub async fn migrate(client: &mut tokio_postgres::Client) -> anyhow::Result<()> 
     transaction.batch_execute(DDL).await?;
     transaction.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::migrate;
+    use crate::db_pg::{PgBackend, PgConfig};
+
+    #[tokio::test]
+    async fn migrates_unnamed_legacy_worker_check_without_resetting_rows() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("TEST_DATABASE_URL absent; schema migration integration skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("forest-schema-{}", crate::cluster::protocol::identifier()));
+        let root_text = root.to_string_lossy().to_string();
+        let config = PgConfig::new(&url, Some(&root_text), false, Some(4)).unwrap();
+        let schema_name = config.schema.clone().unwrap();
+        let backend = PgBackend::connect(config).unwrap();
+        let pool = backend.cluster_pool();
+        {
+            let mut connection = pool.acquire().await.unwrap();
+            connection.client().execute("INSERT INTO workers(id,hostname) VALUES('PC01','preserve-me')", &[]).await.unwrap();
+            connection.client().batch_execute("ALTER TABLE workers DROP CONSTRAINT workers_portable_id_check; ALTER TABLE workers ADD CHECK(id ~ '^PC(0[1-9]|1[0-4])$')").await.unwrap();
+            migrate(connection.client_mut()).await.unwrap();
+            connection.client().execute("INSERT INTO workers(id,hostname) VALUES('worker_15','new-fleet')", &[]).await.unwrap();
+            let hostname: String = connection.client().query_one("SELECT hostname FROM workers WHERE id='PC01'", &[]).await.unwrap().get(0);
+            assert_eq!(hostname, "preserve-me");
+        }
+        drop(backend);
+        let cleanup = pool.acquire().await.unwrap();
+        cleanup.client().batch_execute(&format!("DROP SCHEMA \"{schema_name}\" CASCADE")).await.unwrap();
+        drop(cleanup);
+        drop(pool);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

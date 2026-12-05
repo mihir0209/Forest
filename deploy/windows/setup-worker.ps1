@@ -39,7 +39,7 @@ function Receive-BoundedHttpsFile {
 
 function Assert-WorkerInputs {
     param([string]$Id, [string]$Url, [string]$DataRoot, [string]$ProfileRoot)
-    if ($Id -cnotmatch '^PC(0[1-9]|1[0-4])$') { throw 'WorkerId must be PC01 through PC14' }
+    if ($Id -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z') { throw 'WorkerId must be 1-64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit' }
     $uri = [Uri]$Url
     if (-not $uri.IsAbsoluteUri -or $uri.Scheme -ne 'wss' -or -not $uri.Host -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $Url -match '[\x00-\x1f\x7f]') {
         throw 'ControlUrl must use WSS without userinfo, query, fragment or control characters'

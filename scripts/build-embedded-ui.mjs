@@ -18,9 +18,9 @@ const pageRoutes = [
   "cluster/security.html",
   "cluster/models.html",
   "cluster/deployments.html",
+  "cluster/worker.html",
   "cluster/users.html",
   "cluster/audit.html",
-  ...Array.from({ length: 14 }, (_, index) => `cluster/workers/PC${String(index + 1).padStart(2, "0")}.html`),
 ];
 const copied = new Map();
 let backupDir;

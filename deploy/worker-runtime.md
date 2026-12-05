@@ -6,7 +6,10 @@ the configured verified WSS endpoint. Plain WS is available only through the
 explicit Rust loopback integration-test entry point, never CLI/configuration.
 The enrollment exchange replaces the protected credential atomically before
 REGISTER or a subsequent reconnect. Keep configuration and its root private to
-the worker account. Windows uses DPAPI CurrentUser without UI prompts.
+the worker account. Windows uses DPAPI CurrentUser without UI prompts. The protected
+`control_url` remains the default endpoint. Set `FOREST_CONTROL_URL` in the worker
+service environment to override it on each startup and signed runtime reload; the
+value passes the same strict WSS checks as the JSON field.
 
 The worker can connect with no runtime installed. It advertises an empty model
 list, zero unavailable admission metrics, `runtime_healthy:false`, and nullable
@@ -121,7 +124,9 @@ the dedicated unprivileged worker account. For example, adapt these settings
 to the approved installation rather than installing them automatically:
 
 The checked-in [worker unit](systemd/9router-worker.service) provides a complete
-example. Install and enable it only through the approved host-management process.
+example with a bounded restart rate and journald log rate. Install and enable it
+only through the approved host-management process. Windows startup output rolls
+over at 16 MiB and retains one previous log file.
 
 ```ini
 [Service]

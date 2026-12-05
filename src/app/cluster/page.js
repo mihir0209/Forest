@@ -11,5 +11,5 @@ export function WorkerInfo({ worker }) {
 
 export default function Fleet() {
   const resource = useResource("/v1/admin/workers", 5000);
-  return <><h1 className="text-3xl font-semibold">Fleet</h1><Resource resource={resource}>{({ workers }) => <div className="grid md:grid-cols-2 gap-4">{workers.length ? workers.map((worker) => <Card key={worker.id}><h2 className="text-xl"><Link href={`/cluster/workers/${worker.id}`}>{worker.id}</Link></h2><WorkerInfo worker={worker} /></Card>) : <p>No workers enrolled.</p>}</div>}</Resource></>;
+  return <><h1 className="text-3xl font-semibold">Fleet</h1><Resource resource={resource}>{({ workers }) => <div className="grid md:grid-cols-2 gap-4">{workers.length ? workers.map((worker) => <Card key={worker.id}><h2 className="text-xl"><Link href={`/cluster/worker?id=${encodeURIComponent(worker.id)}`}>{worker.id}</Link></h2><WorkerInfo worker={worker} /></Card>) : <p>No workers enrolled.</p>}</div>}</Resource></>;
 }

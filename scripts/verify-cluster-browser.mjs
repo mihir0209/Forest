@@ -240,7 +240,7 @@ try {
   checkpoint("real WS enrollment/register/heartbeat to hydrated fleet and finite worker detail");
   const user = await pageFor();
   await login(user, "user@fixture.invalid");
-  for (const route of ["/cluster", "/cluster/models", "/cluster/workers/PC01", "/cluster/users", "/cluster/audit"]) {
+  for (const route of ["/cluster", "/cluster/models", "/cluster/worker?id=PC01", "/cluster/users", "/cluster/audit"]) {
     await user.goto(`${base}${route}`);
     await checkText(user, "Permission denied for this page.");
   }

@@ -2,6 +2,8 @@
 Description=Forest 9r worker
 Wants=network-online.target
 After=network-online.target
+StartLimitIntervalSec=5min
+StartLimitBurst=20
 
 [Service]
 Type=simple
@@ -13,6 +15,8 @@ Environment=DATA_DIR=/var/lib/forest-worker
 ExecStart=/usr/local/bin/9r worker run --config /var/lib/forest-worker/config/worker.json
 Restart=on-failure
 RestartSec=5
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=2000
 KillMode=control-group
 SendSIGKILL=yes
 TimeoutStopSec=10

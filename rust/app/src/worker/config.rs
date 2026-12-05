@@ -263,8 +263,15 @@ impl WorkerConfig {
     }
 
     pub fn load(path: &Path) -> anyhow::Result<Self> {
+        Self::load_with_control_url(path, std::env::var_os("FOREST_CONTROL_URL"))
+    }
+
+    fn load_with_control_url(path: &Path, control_url: Option<std::ffi::OsString>) -> anyhow::Result<Self> {
         reject_links(path)?;
-        let config: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        let mut config: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        if let Some(value) = control_url {
+            config.control_url = value.into_string().map_err(|_| anyhow::anyhow!("FOREST_CONTROL_URL must be Unicode"))?;
+        }
         config.validate()?;
         let expected = config.root.join("config/worker.json");
         if std::fs::canonicalize(path)? != std::fs::canonicalize(expected)? {
@@ -286,15 +293,16 @@ impl WorkerConfig {
 
     pub fn startup_wrapper(&self) -> anyhow::Result<String> {
         self.validate()?;
-        Ok("@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"%~dp0bin\\9r.exe\" worker run --config \"%~dp0config\\worker.json\" >> \"%~dp0logs\\startup.log\" 2>&1\r\n".into())
+        Ok("@echo off\r\nsetlocal DisableDelayedExpansion\r\nfor %%A in (\"%~dp0logs\\startup.log\") do if exist \"%%~fA\" if %%~zA GTR 16777216 move /y \"%%~fA\" \"%%~fA.1\" >nul\r\n\"%~dp0bin\\9r.exe\" worker run --config \"%~dp0config\\worker.json\" >> \"%~dp0logs\\startup.log\" 2>&1\r\n".into())
     }
 }
 
 pub fn validate_worker_id(id: &str) -> anyhow::Result<()> {
-    if id.len() != 4 || !id.starts_with("PC") || !id[2..].bytes().all(|value| value.is_ascii_digit())
-        || !(1..=14).contains(&id[2..].parse::<u8>().unwrap_or(0))
+    if !(1..=64).contains(&id.len())
+        || !id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        || !id.bytes().all(|value| value.is_ascii_alphanumeric() || matches!(value, b'_' | b'-'))
     {
-        bail!("Worker ID must be PC01 through PC14");
+        bail!("Worker ID must contain 1-64 ASCII letters, digits, underscores or hyphens and start with a letter or digit");
     }
     Ok(())
 }
@@ -373,4 +381,40 @@ pub fn reject_links(path: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WorkerConfig, validate_worker_id};
+
+    #[test]
+    fn worker_ids_are_portable_and_not_limited_to_the_original_fleet() {
+        for id in ["PC01", "PC14", "worker_15", "node-02", "a", &format!("x{}", "y".repeat(63))] {
+            assert!(validate_worker_id(id).is_ok(), "{id}");
+        }
+        for id in ["", "_node", "-node", ".node", "has space", "node.name", "naïve", &"a".repeat(65)] {
+            assert!(validate_worker_id(id).is_err(), "{id}");
+        }
+    }
+
+    #[test]
+    fn runtime_control_url_override_is_validated_and_keeps_json_default() {
+        let root = std::env::temp_dir().join(format!("forest-url-{}", crate::cluster::protocol::identifier()));
+        let config = WorkerConfig::new("worker_15", "wss://original.example/ws/v1/workers", root.clone()).unwrap();
+        config.create_layout().unwrap();
+        let path = root.join("config/worker.json");
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+
+        let default = WorkerConfig::load_with_control_url(&path, None).unwrap();
+        assert_eq!(default.control_url, "wss://original.example/ws/v1/workers");
+        let overridden = WorkerConfig::load_with_control_url(
+            &path,
+            Some("wss://stable.example/ws/v1/workers".into()),
+        ).unwrap();
+        assert_eq!(overridden.control_url, "wss://stable.example/ws/v1/workers");
+        for invalid in ["ws://stable.example/workers", "wss://user@stable.example/workers", "wss://stable.example/workers?token=secret"] {
+            assert!(WorkerConfig::load_with_control_url(&path, Some(invalid.into())).is_err(), "{invalid}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

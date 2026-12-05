@@ -32,7 +32,7 @@ pub fn router(state: AppState, cluster: Arc<Cluster>) -> Router {
         .route("/v1/jobs/{id}/events", get(events))
         .route("/v1/jobs/{id}/cancel", post(cancel))
         .route("/ws/v1/workers", get(super::ws::upgrade))
-        .layer(DefaultBodyLimit::max(262_144))
+        .layer(DefaultBodyLimit::max(2_500_000))
         .layer(middleware::from_fn_with_state(state.clone(), boundary))
         .layer(Extension(cluster))
         .with_state(state)

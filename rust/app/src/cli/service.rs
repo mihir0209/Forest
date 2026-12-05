@@ -19,7 +19,7 @@ if ($accountSid.Value -ne $identity.User.Value) {{ throw 'Task account must matc
 $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument ('/d /s /c ""' + $root + '\start-worker.cmd""') -WorkingDirectory $root
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $trigger.Delay = 'PT45S'
-$settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 try {{
     Register-ScheduledTask -TaskName 'AI-Cluster-{id}' -Action $action -Trigger $trigger -Settings $settings -User $credential.UserName -Password $credential.GetNetworkCredential().Password -RunLevel Limited -Force | Out-Null
 }} catch {{ throw 'At-startup task registration failed. Local policy may require IT to create the credential-backed task under this exact standard account; no alternate logon mode was attempted.' }}
@@ -52,6 +52,27 @@ pub fn uninstall_worker(config: &crate::worker::config::WorkerConfig) -> anyhow:
     anyhow::bail!("Worker startup task removal requires Windows")
 }
 
+#[cfg(test)]
+mod tests {
+    use super::worker_install_script;
+    use crate::worker::config::WorkerConfig;
+
+    #[test]
+    fn windows_worker_task_has_sustained_bounded_restart_policy() {
+        let config = WorkerConfig::new(
+            "worker_15",
+            "wss://master.example/ws/v1/workers",
+            std::env::temp_dir().join("forest-worker-task"),
+        )
+        .unwrap();
+        let script = worker_install_script(&config).unwrap();
+        assert!(script.contains("-RestartCount 999"));
+        assert!(script.contains("-RestartInterval (New-TimeSpan -Minutes 1)"));
+        assert!(script.contains("-AtStartup"));
+        assert!(script.contains("-Password $credential.GetNetworkCredential().Password"));
+    }
+}
+
 impl ServiceManager {
     pub fn install() -> anyhow::Result<()> {
         let current_exe = std::env::current_exe()?;
@@ -68,6 +89,8 @@ impl ServiceManager {
                 r#"[Unit]
 Description=9Router Native AI Gateway and Dashboard
 After=network.target
+StartLimitIntervalSec=5min
+StartLimitBurst=20
 
 [Service]
 Type=simple
@@ -75,6 +98,8 @@ WorkingDirectory={home}
 ExecStart={exe_str} run
 Restart=always
 RestartSec=3
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=2000
 Environment="PORT=20127"
 Environment="RUST_LOG=info"
 LimitNOFILE=65536
