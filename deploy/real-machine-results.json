@@ -1,0 +1,119 @@
+{
+  "format": "forest-real-machine-acceptance-v1",
+  "date": "2026-12-05",
+  "overall_status": "FAIL",
+  "evidence_owner": "controller",
+  "branch": "codex/forest-cluster",
+  "source_snapshot": "75c3c4b8",
+  "runtime_implementation": "f75da19a",
+  "artifacts": {
+    "linux": {
+      "profile": "native-debug",
+      "sha256": "f7ba22e3ae8639ef9e1d023a9f77f9c7d7a97b3bacf45b61f32e76c3ff039f86"
+    },
+    "windows": {
+      "target": "x86_64-pc-windows-gnu",
+      "profile": "native-debug",
+      "sha256": "6633e5f0d40b2eac17cdeb2261003c54ebbbef85fc1f05156c97d62fae90ee0b"
+    }
+  },
+  "topology": {
+    "azure_workers": 3,
+    "windows_workers": 2,
+    "linux_workers": 1,
+    "cpu_only": true,
+    "gpu_acceptance": "UNVERIFIED",
+    "master": "local-native-rust",
+    "postgresql": "local-disposable",
+    "transport": "temporary-verified-https-wss-tunnel"
+  },
+  "rust_suite": {
+    "status": "PASS",
+    "command": "cargo test --locked --manifest-path rust/app/Cargo.toml",
+    "required_environment": ["TEST_DATABASE_URL"],
+    "disposable_postgresql_supplied": true,
+    "passed": 610,
+    "failed": 0,
+    "ignored": 0,
+    "target_count": 16,
+    "targets": {
+      "library": 502,
+      "binary": 0,
+      "forest_dashboard": 4,
+      "forest_foundations": 12,
+      "forest_gateway": 15,
+      "forest_lifecycle": 6,
+      "forest_lifecycle_transport": 2,
+      "forest_master": 6,
+      "forest_openai": 10,
+      "forest_openai_scheduler": 4,
+      "forest_scheduler": 8,
+      "forest_security": 14,
+      "forest_worker": 22,
+      "pg_live_bench": 4,
+      "rate_limit_bench": 1,
+      "doctests": 0
+    },
+    "original_failures": "Obsolete schema-version and fixed-fleet test assertions; corrected by tests-only 75c3c4b8"
+  },
+  "checks": [
+    {"check": "three_native_workers_online", "status": "PASS", "evidence_kind": "native-service"},
+    {"check": "selected_external_api_nonstream_and_sse", "status": "PASS", "evidence_kind": "external-api", "scope": "Earlier Linux through-worker requests"},
+    {"check": "later_external_api_jobs", "status": "PASS", "evidence_kind": "external-api", "succeeded": 3},
+    {"check": "all_three_workers_execute_external_api_jobs", "status": "FAIL", "evidence_kind": "external-api", "expected_workers": 3, "successful_workers": 1},
+    {"check": "fixture_chat_sse_messages_responses", "status": "PASS", "evidence_kind": "fixture"},
+    {"check": "fixture_cancel_and_slot_reuse", "status": "PASS", "evidence_kind": "fixture"},
+    {"check": "durable_event_replay_and_bad_cursor", "status": "PASS", "evidence_kind": "fixture", "malformed_cursor_http": 400},
+    {"check": "six_job_queue", "status": "FAIL", "evidence_kind": "fixture", "wait_seconds": 75, "timed_out": true, "eventual_succeeded": 4, "eventual_failed": 2, "repeated_interrupted_attempts": true},
+    {"check": "linux_sigkill_recovery", "status": "PASS", "evidence_kind": "native-service", "new_pid": true, "new_session": true},
+    {"check": "linux_network_reconnect", "status": "PASS", "evidence_kind": "native-service", "seconds": 111.5},
+    {"check": "linux_no_login_reboot", "status": "PASS", "evidence_kind": "native-service", "seconds": 18.5},
+    {"check": "windows_standard_identity_dpapi_dacl_bootstrap", "status": "PASS", "evidence_kind": "native-service", "workers": 2},
+    {"check": "windows_scheduler_only_restart", "status": "FAIL", "evidence_kind": "native-service", "observation_seconds": 180, "superseded_by_tested_wrapper": true},
+    {"check": "windows_wrapper_forced_kill_recovery", "status": "PASS", "evidence_kind": "native-service", "seconds": 65.376},
+    {"check": "windows_initial_reboot", "status": "FAIL", "evidence_kind": "native-service", "logon_error": "0x8007052e", "task_credentials_repaired": true},
+    {"check": "windows_no_login_reboot_after_repair", "status": "PASS", "evidence_kind": "native-service", "seconds": 86.857},
+    {"check": "windows_network_reconnect", "status": "PASS", "evidence_kind": "native-service", "seconds": 85.881},
+    {"check": "master_restart_session_fencing", "status": "PASS", "evidence_kind": "native-service", "workers": 3, "seconds": 23.941},
+    {"check": "master_restart_inflight_job", "status": "FAIL", "evidence_kind": "fixture", "final_job_status": "FAILED", "attempts": 3},
+    {"check": "postgresql_outage_fail_closed", "status": "PASS", "evidence_kind": "native-service", "ready_http": 503, "native_healthcheck_exit": 1},
+    {"check": "postgresql_recovery_without_master_restart", "status": "PASS", "evidence_kind": "native-service", "seconds": 42.461, "refenced_workers": 3, "post_recovery_fixture_request": "PASS"},
+    {"check": "live_command_fanout", "status": "PASS", "evidence_kind": "native-command", "succeeded_targets": 3, "exit_codes": [0, 0, 0], "command_durations_ms": [1, 14, 13], "canary": true, "batch_size": 2},
+    {"check": "command_authorization_negatives", "status": "PASS", "evidence_kind": "live-api", "confirmation_reuse_http": 400, "raw_executable_http": 422, "unknown_profile_http": 400, "gateway_key_http": 401},
+    {"check": "command_dedup_uncertain_outcomes_timeout_descendants", "status": "PASS", "evidence_kind": "local-real-subprocess-and-postgresql", "live_fleet_frame_replay": "UNVERIFIED"},
+    {"check": "public_wss_authentication_negatives", "status": "PASS", "evidence_kind": "earlier-public-transport", "invalid_bearer_http": 401, "query_token_http": 400, "unapproved_origin_http": 403, "invalid_first_auth_received_auth_ok": false},
+    {"check": "access_and_destination_negatives", "status": "PASS", "evidence_kind": "live-api", "unauthenticated_admin_http": 401, "gateway_unknown_base_url_ignored": true, "raw_job_override_refused": true},
+    {"check": "text_only_image_capability_status", "status": "FAIL", "evidence_kind": "live-api", "actual_http": 503, "expected_http_class": "4xx", "image_executed": false}
+  ],
+  "protocol_investigation": {
+    "finding": "Master rejects valid Pong; worker ignores Ping and Pong at this source snapshot",
+    "repair_acceptance": "UNVERIFIED",
+    "cause_of_live_failures": "UNVERIFIED"
+  },
+  "unverified": [
+    "physical-gpu-gguf-offload-and-throughput",
+    "real-comfyui-image-and-video",
+    "production-cloudinary-s3-r2-media",
+    "production-render-managed-postgresql-dns-office-egress",
+    "msvc-release-and-published-signatures",
+    "live-fleet-command-replay-uncertain-outcomes-and-timeout-descendants",
+    "optional-endpoint-startup-profile-attachment",
+    "live-execution-of-new-redacted-replay-script"
+  ],
+  "teardown": {
+    "status": "PASS",
+    "resource_group": "forest-accept-20261205-074513",
+    "final_resource_count_before_delete": 17,
+    "original_expiry_utc": "2026-12-05T12:45:14Z",
+    "deletion_request_utc": "2026-12-05T12:43:25Z",
+    "deletion_request_exit": 0,
+    "exists": false,
+    "exists_checked_at_utc": "2026-12-05T12:53:31.590737Z",
+    "expiry_extended": false,
+    "provider_deletion_completed_after_expiry": true,
+    "local_trial_master": "STOPPED",
+    "temporary_tls_transport": "STOPPED",
+    "cleanup_timers": "STOPPED",
+    "disposable_postgresql": "Temporarily retained for final regression"
+  }
+}
