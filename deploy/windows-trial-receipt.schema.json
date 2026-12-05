@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "forest-windows-trial-v1",
+  "type": "object",
+  "required": ["format", "source_builds", "model_discovery", "checks", "probe_runs", "activation", "cleanup", "limitations", "times"],
+  "properties": {
+    "format": {"const": "forest-windows-trial-v1"},
+    "source_builds": {
+      "type": "object",
+      "required": ["source_commit", "rust_tree", "linux", "windows", "gates"],
+      "properties": {
+        "source_commit": {"type": "string", "pattern": "^[0-9a-f]{7,64}$"},
+        "rust_tree": {"type": "string", "minLength": 1},
+        "linux": {"$ref": "#/$defs/artifact"},
+        "windows": {"$ref": "#/$defs/artifact"},
+        "gates": {"type": "array"}
+      }
+    },
+    "model_discovery": {
+      "type": "object",
+      "required": ["count", "capability_true_counts", "direct_probes"],
+      "properties": {
+        "count": {"type": "integer", "minimum": 0},
+        "capability_true_counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "direct_probes": {"type": "array"}
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["check", "status", "evidence_kind"],
+        "properties": {
+          "check": {"type": "string", "minLength": 1},
+          "status": {"enum": ["PASS", "FAIL", "UNSUPPORTED", "UNVERIFIED"]},
+          "evidence_kind": {"enum": ["fixture", "external-api", "rust", "windows-service", "native-service", "native-worker", "native-command", "live-api", "local-real-subprocess-and-postgresql"]},
+          "measured": {"type": "object"}
+        }
+      }
+    },
+    "probe_runs": {
+      "type": "object",
+      "required": ["endpoints", "recovery"],
+      "properties": {"endpoints": {"type": "array"}, "recovery": {"type": "array"}}
+    },
+    "activation": {
+      "type": "object",
+      "required": ["native_workers", "standalone_fixture_disabled", "native_startup_owns_fixture"],
+      "properties": {
+        "native_workers": {"type": "integer", "minimum": 0},
+        "standalone_fixture_disabled": {"type": "boolean"},
+        "native_startup_owns_fixture": {"type": "boolean"}
+      }
+    },
+    "cleanup": {
+      "type": "object",
+      "required": ["resource_group_exists"],
+      "properties": {"resource_group_exists": {"const": false}}
+    },
+    "limitations": {"type": "array"},
+    "times": {"type": "object"}
+  },
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "required": ["sha256", "bytes"],
+      "properties": {
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "bytes": {"type": "integer", "minimum": 1}
+      }
+    }
+  }
+}

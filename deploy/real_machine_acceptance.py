@@ -5,10 +5,13 @@ import argparse
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import ssl
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -17,8 +20,21 @@ from datetime import datetime, timezone
 
 
 MAX_BYTES = 2 * 1024 * 1024
+MAX_MEDIA_BYTES = 64 * 1024 * 1024
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
 STATUSES = TERMINAL | {"QUEUED", "RESERVED", "RUNNING", "INTERRUPTED"}
+TRIAL_RECEIPT_FORMAT = "forest-windows-trial-v1"
+TRIAL_STATUSES = {"PASS", "FAIL", "UNSUPPORTED", "UNVERIFIED"}
+TRIAL_EVIDENCE_KINDS = {
+    "fixture", "external-api", "rust", "windows-service", "native-service",
+    "native-worker", "native-command", "live-api", "local-real-subprocess-and-postgresql",
+}
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+SOURCE_RE = re.compile(r"[0-9a-f]{7,64}")
+PRIVATE_STRING_RE = re.compile(
+    r"(?:https?://|wss?://|(?:^|[\s=])(bearer|token|api[_-]?key|secret|credential)\s*[:=]|\b(?:\d{1,3}\.){3}\d{1,3}\b)",
+    re.IGNORECASE,
+)
 
 
 class ProbeFailure(Exception):
@@ -32,6 +48,203 @@ def require(condition, reason):
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()[:16]
+
+
+def _receipt_value_is_redacted(value):
+    """Reject values that could disclose controller credentials or private endpoints."""
+    if isinstance(value, str):
+        return PRIVATE_STRING_RE.search(value) is None
+    if isinstance(value, dict):
+        return all(_receipt_value_is_redacted(key) and _receipt_value_is_redacted(item)
+                   for key, item in value.items())
+    if isinstance(value, list):
+        return all(_receipt_value_is_redacted(item) for item in value)
+    return True
+
+
+def _require_string(value, reason):
+    require(isinstance(value, str) and bool(value), reason)
+    return value
+
+
+def _validate_hash(value, reason):
+    require(isinstance(value, str) and bool(SHA256_RE.fullmatch(value)), reason)
+
+
+def validate_windows_trial_receipt(receipt):
+    """Validate the controller's redacted Windows trial receipt.
+
+    This deliberately validates facts and provenance only. It never upgrades a
+    failed/unsupported upstream modality to a passing generation result.
+    """
+    require(isinstance(receipt, dict), "receipt_must_be_object")
+    require(receipt.get("format") == TRIAL_RECEIPT_FORMAT, "invalid_trial_receipt_format")
+    require(_receipt_value_is_redacted(receipt), "receipt_contains_private_value")
+
+    builds = receipt.get("source_builds")
+    require(isinstance(builds, dict), "source_builds_required")
+    require(SOURCE_RE.fullmatch(_require_string(builds.get("source_commit"), "source_commit_required")),
+            "invalid_source_commit")
+    require(SOURCE_RE.fullmatch(_require_string(builds.get("rust_tree"), "rust_tree_required")),
+            "invalid_rust_tree")
+    for platform in ("linux", "windows"):
+        artifact = builds.get(platform)
+        require(isinstance(artifact, dict), platform + "_build_required")
+        _validate_hash(artifact.get("sha256"), "invalid_" + platform + "_build_hash")
+        require(type(artifact.get("bytes")) is int and artifact["bytes"] > 0,
+                "invalid_" + platform + "_build_size")
+    require(isinstance(builds.get("gates"), list), "build_gates_required")
+
+    discovery = receipt.get("model_discovery")
+    require(isinstance(discovery, dict), "model_discovery_required")
+    require(type(discovery.get("count")) is int and discovery["count"] >= 0,
+            "invalid_model_count")
+    capabilities = discovery.get("capability_true_counts")
+    require(isinstance(capabilities, dict), "capability_counts_required")
+    for name, count in capabilities.items():
+        _require_string(name, "invalid_capability_name")
+        require(type(count) is int and count >= 0, "invalid_capability_count")
+    require(isinstance(discovery.get("direct_probes"), list), "direct_probes_required")
+
+    checks = receipt.get("checks")
+    require(isinstance(checks, list) and checks, "checks_required")
+    evidence_kinds = set()
+    measured_counts = False
+    for check in checks:
+        require(isinstance(check, dict), "check_must_be_object")
+        _require_string(check.get("check"), "check_name_required")
+        status = check.get("status")
+        require(status in TRIAL_STATUSES, "invalid_check_status")
+        kind = check.get("evidence_kind")
+        require(kind in TRIAL_EVIDENCE_KINDS, "invalid_evidence_kind")
+        evidence_kinds.add(kind)
+        generation = check.get("real_generation")
+        if generation in {"FAIL", "UNSUPPORTED"}:
+            require(status != "PASS", "failed_generation_cannot_pass")
+        if "measured" in check:
+            require(isinstance(check["measured"], dict), "measured_facts_must_be_object")
+            counts = check["measured"]
+            names = {"jobs", "attempts", "events", "active_leases", "expired_leases", "fenced_sessions"}
+            if names.issubset(counts):
+                require(all(type(counts[name]) is int and counts[name] >= 0 for name in names),
+                        "invalid_measured_database_counts")
+                measured_counts = True
+    require({"fixture", "external-api", "rust"}.issubset(evidence_kinds),
+            "missing_separate_fixture_external_rust_evidence")
+    require(bool(evidence_kinds & {"windows-service", "native-service", "native-worker"}),
+            "missing_windows_service_evidence")
+    require(measured_counts, "measured_database_counts_required")
+
+    probe_runs = receipt.get("probe_runs")
+    require(isinstance(probe_runs, dict), "probe_runs_required")
+    require(isinstance(probe_runs.get("endpoints"), list), "endpoint_probe_runs_required")
+    require(isinstance(probe_runs.get("recovery"), list), "recovery_probe_runs_required")
+
+    activation = receipt.get("activation")
+    require(isinstance(activation, dict), "activation_required")
+    require(type(activation.get("native_workers")) is int and activation["native_workers"] >= 0,
+            "invalid_native_worker_count")
+    for name in ("standalone_fixture_disabled", "native_startup_owns_fixture"):
+        require(type(activation.get(name)) is bool, "invalid_activation_" + name)
+    cleanup = receipt.get("cleanup")
+    require(isinstance(cleanup, dict), "cleanup_required")
+    require(cleanup.get("resource_group_exists") is False, "resource_group_not_deleted")
+    require(isinstance(receipt.get("limitations"), list), "limitations_required")
+    require(isinstance(receipt.get("times"), dict), "times_required")
+    return receipt
+
+
+def validate_media_artifact(payload, media_type, ffmpeg, ffmpeg_sha256):
+    """Decode bounded generated media using an explicitly pinned local decoder."""
+    require(isinstance(payload, (bytes, bytearray)) and bool(payload), "empty_media_artifact")
+    require(len(payload) <= MAX_MEDIA_BYTES, "media_exceeds_byte_limit")
+    require(isinstance(media_type, str), "media_type_required")
+    normalized = media_type.split(";", 1)[0].lower().strip()
+    signatures = {
+        "image/png": lambda value: value.startswith(b"\x89PNG\r\n\x1a\n"),
+        "audio/wav": lambda value: len(value) >= 12 and value[:4] == b"RIFF" and value[8:12] == b"WAVE",
+        "video/mp4": lambda value: len(value) >= 12 and value[4:8] == b"ftyp",
+    }
+    require(normalized in signatures, "unsupported_media_type")
+    require(signatures[normalized](bytes(payload)), "invalid_media_encoding")
+    _validate_hash(ffmpeg_sha256, "invalid_decoder_hash")
+    require(isinstance(ffmpeg, str) and os.path.isabs(ffmpeg), "absolute_decoder_path_required")
+    try:
+        with open(ffmpeg, "rb") as decoder:
+            actual_hash = hashlib.file_digest(decoder, "sha256").hexdigest()
+        require(actual_hash == ffmpeg_sha256, "decoder_hash_mismatch")
+        with tempfile.TemporaryDirectory(prefix="forest-media-probe-") as temporary:
+            filename = os.path.join(temporary, "artifact")
+            with open(filename, "wb") as artifact:
+                artifact.write(payload)
+            result = subprocess.run(
+                [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file,pipe",
+                 "-i", filename, "-map", "0:v:0" if normalized != "audio/wav" else "0:a:0",
+                 "-progress", "pipe:1", "-f", "null", "-"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=30, check=False, text=True,
+            )
+        require(result.returncode == 0, "media_decode_failed")
+        progress = [line.split("=", 1) for line in result.stdout.splitlines() if "=" in line]
+        require(any(name in {"frame", "out_time_us"} and value.strip().isdigit() and int(value) > 0
+                    for name, value in progress), "media_has_no_decoded_content")
+    except (OSError, subprocess.TimeoutExpired):
+        raise ProbeFailure("media_decoder_unavailable_or_timeout") from None
+    return {"media_type": normalized, "bytes": len(payload), "decoded": True,
+            "sha256": hashlib.sha256(payload).hexdigest(), "decoder_sha256": actual_hash}
+
+
+def windows_trial_markdown(receipt):
+    validate_windows_trial_receipt(receipt)
+    failed = any(check["status"] == "FAIL" for check in receipt["checks"])
+    incomplete = any(check["status"] in {"UNSUPPORTED", "UNVERIFIED"} for check in receipt["checks"])
+    status = "FAIL" if failed else "INCOMPLETE" if incomplete else "PASS"
+    builds = receipt["source_builds"]
+    rows = ["# Forest Windows CPU trial", "", "Overall recorded acceptance: **" + status + "**.", "",
+            "Controller-executed trial: two Windows CPU VMs and a local Rust/PostgreSQL master. "
+            "Fixture, external API, local Rust and Windows service evidence are separate. "
+            "No physical GPU, CUDA, GGUF or ComfyUI production inference is established.", "",
+            "Source commit: `" + builds["source_commit"] + "`; Rust tree: `" + builds["rust_tree"] + "`.", "",
+            "| Artifact | SHA-256 | Bytes |", "| --- | --- | --- |"]
+    for platform in ("linux", "windows"):
+        artifact = builds[platform]
+        rows.append("| " + platform + " | `" + artifact["sha256"] + "` | " + str(artifact["bytes"]) + " |")
+    rows.extend(["", "## Recorded checks", "", "| Check | Evidence layer | Status | Measured facts |",
+                 "| --- | --- | --- | --- |"])
+    for check in receipt["checks"]:
+        facts = {name: value for name, value in check.items() if name not in {"check", "status", "evidence_kind"}}
+        cells = [check["check"], check["evidence_kind"], check["status"], json.dumps(facts, sort_keys=True)]
+        rows.append("| " + " | ".join(cell.replace("|", "\\|").replace("\n", " ") for cell in cells) + " |")
+    for title, key in (("Source/build gates", "source_builds"), ("Model discovery", "model_discovery"),
+                       ("Probe runs", "probe_runs"), ("Activation", "activation"),
+                       ("Scoped cleanup", "cleanup"), ("Controller timestamps", "times")):
+        rows.extend(["", "## " + title, "", "```json", json.dumps(receipt[key], indent=2, sort_keys=True), "```"])
+    rows.extend(["", "## Limits", ""])
+    rows.extend("- " + str(item).replace("\n", " ") for item in receipt["limitations"])
+    rows.extend(["", "Historical failed trial reports remain unchanged. Unsupported upstream endpoints "
+                 "and native failures are never counted as generation success.", ""])
+    return "\n".join(rows)
+
+
+def write_windows_trial_report(receipt_path, report_prefix):
+    try:
+        with open(receipt_path, "rb") as source:
+            payload = source.read(MAX_BYTES + 1)
+        require(len(payload) <= MAX_BYTES, "receipt_exceeds_byte_limit")
+        receipt = json.loads(payload)
+    except (ValueError, OSError):
+        raise ProbeFailure("receipt_read_or_json_failure") from None
+    markdown = windows_trial_markdown(receipt)
+    json_path, markdown_path = report_prefix + ".json", report_prefix + ".md"
+    require(not os.path.exists(json_path) and not os.path.exists(markdown_path), "report_already_exists")
+    try:
+        with open(json_path, "x", encoding="utf-8") as output:
+            output.write(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+        with open(markdown_path, "x", encoding="utf-8") as output:
+            output.write(markdown)
+    except OSError:
+        raise ProbeFailure("report_write_failure") from None
+    return receipt
 
 
 def master_url(value):
@@ -108,6 +321,37 @@ class Client:
             raise ProbeFailure("invalid_json_response") from None
         require(isinstance(value, dict), "expected_json_object")
         return value
+
+    def artifact(self, path, approved_origins):
+        require(isinstance(path, str) and bool(re.fullmatch(r"/v1/media/[A-Za-z0-9_-]+", path)),
+                "owner_scoped_artifact_required")
+        status, headers, payload = self.request("GET", path)
+        require(status == 307, "expected_owner_delivery_redirect")
+        location = next((value for name, value in headers.items() if name.lower() == "location"), None)
+        try:
+            delivery = json.loads(payload)
+            target = urllib.parse.urlsplit(location)
+            require(delivery.get("url") == location, "delivery_redirect_mismatch")
+            origin = urllib.parse.urlunsplit((target.scheme, target.netloc, "", "", ""))
+            require(master_url(origin) in approved_origins, "artifact_origin_not_approved")
+            require(not target.fragment and not target.username,
+                    "invalid_artifact_url")
+        except (ValueError, TypeError, AttributeError):
+            raise ProbeFailure("invalid_artifact_delivery") from None
+        request = urllib.request.Request(location, headers={"Accept": "image/*,audio/*,video/*"})
+        try:
+            with self.opener.open(request, timeout=self.timeout) as response:
+                require(response.status == 200, "artifact_http_failure")
+                media = response.read(MAX_MEDIA_BYTES + 1)
+                require(len(media) <= MAX_MEDIA_BYTES, "media_exceeds_byte_limit")
+                require(type(delivery.get("bytes")) is int and len(media) == delivery["bytes"],
+                        "artifact_byte_count_mismatch")
+                return media, response.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise ProbeFailure("artifact_transport_or_redirect_failure") from None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            raise ProbeFailure("artifact_transport_or_redirect_failure") from None
 
 
 def sse_events(payload):
@@ -272,7 +516,12 @@ class Acceptance:
     def nonstream(self):
         result = self.client.json("POST", "/v1/chat/completions", self.chat())
         require(result.get("model") == self.model, "completion_model_mismatch")
-        require(bool(result.get("choices")), "missing_completion_choices")
+        choices = result.get("choices")
+        require(isinstance(choices, list) and bool(choices), "missing_completion_choices")
+        require(any(isinstance(choice, dict) and isinstance(choice.get("message"), dict)
+                    and isinstance(choice["message"].get("content"), str)
+                    and bool(choice["message"]["content"].strip()) for choice in choices),
+                "missing_completion_text")
 
     def stream(self):
         status, headers, payload = self.client.request("POST", "/v1/chat/completions", self.chat(True))
@@ -329,6 +578,73 @@ class Acceptance:
         })
         require(result.get("object") == "response" and bool(result.get("output")), "invalid_responses_result")
         require(result.get("model") == self.model, "responses_model_mismatch")
+
+    def embedding(self):
+        result = self.client.json("POST", "/v1/embeddings", {
+            "model": self.model, "input": self.prompt, "encoding_format": "float",
+        })
+        require(result.get("model") == self.model, "embedding_model_mismatch")
+        data = result.get("data")
+        require(isinstance(data, list) and bool(data), "missing_embedding_data")
+        values = []
+        for index, item in enumerate(data):
+            require(isinstance(item, dict) and type(item.get("index")) is int
+                    and item["index"] == index, "invalid_embedding_index")
+            vector = item.get("embedding")
+            require(isinstance(vector, list) and bool(vector), "empty_embedding")
+            require(all(type(value) in (int, float) and math.isfinite(value) for value in vector),
+                    "invalid_embedding_value")
+            values.extend(vector)
+        require(len(values) <= 8192, "embedding_exceeds_value_limit")
+        return {"vector_count": len(data), "value_count": len(values), "finite": True}
+
+    def media(self, modality, approved_origins, ffmpeg, ffmpeg_sha256):
+        require(modality in {"image", "video", "audio"}, "invalid_media_modality")
+        if modality == "audio":
+            status, headers, payload = self.client.request("POST", "/v1/audio/speech", {
+                "model": self.model, "input": self.prompt, "voice": "alloy", "response_format": "wav",
+            })
+            require(status == 200, "unexpected_http_status_" + str(status))
+            content_type = next((value for name, value in headers.items() if name.lower() == "content-type"), "")
+            return validate_media_artifact(payload, content_type, ffmpeg, ffmpeg_sha256)
+        endpoint = "/v1/images/generations" if modality == "image" else "/v1/videos/generations"
+        body = {"model": self.model, "prompt": self.prompt}
+        if modality == "image":
+            body.update({"n": 1, "response_format": "url"})
+        result = self.client.json("POST", endpoint, body, expected=200 if modality == "image" else 202)
+        if modality == "video":
+            handle = result.get("id")
+            require(isinstance(handle, str) and bool(re.fullmatch(r"forest-[A-Za-z0-9_-]+", handle)),
+                    "invalid_video_handle")
+            require(result.get("model") == self.model, "video_model_mismatch")
+            deadline = time.monotonic() + self.timeout
+            while time.monotonic() < deadline:
+                polled = self.client.json("GET", "/v1/videos/" + handle)
+                require(polled.get("id") == handle and polled.get("model") == self.model,
+                        "video_poll_identity_mismatch")
+                status = polled.get("status")
+                require(status in {"queued", "processing", "completed", "failed", "cancelled"},
+                        "invalid_video_status")
+                require(status not in {"failed", "cancelled"}, "video_did_not_complete")
+                if status == "completed":
+                    result = polled.get("result")
+                    break
+                time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+            else:
+                raise ProbeFailure("video_poll_timeout")
+        require(isinstance(result, dict), "invalid_media_result")
+        if "model" in result:
+            require(result["model"] == self.model, "media_model_mismatch")
+        data = result.get("data")
+        require(isinstance(data, list) and 1 <= len(data) <= 4, "invalid_media_items")
+        outputs = []
+        for item in data:
+            require(isinstance(item, dict) and "b64_json" not in item, "invalid_media_reference")
+            payload, content_type = self.client.artifact(item.get("url"), approved_origins)
+            require(content_type.startswith("image/") if modality == "image" else content_type.startswith("video/"),
+                    "artifact_modality_mismatch")
+            outputs.append(validate_media_artifact(payload, content_type, ffmpeg, ffmpeg_sha256))
+        return {"artifacts": outputs, "owner_scoped": True}
 
     def replay(self):
         identifier = self.submit()
@@ -408,13 +724,25 @@ class Acceptance:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=["smoke", "queue", "cancel"], default="smoke")
-    parser.add_argument("--evidence-kind", choices=["external-api", "fixture"], required=True)
+    parser.add_argument("--mode", choices=["smoke", "queue", "cancel", "modality", "receipt"], default="smoke")
+    parser.add_argument("--evidence-kind", choices=["external-api", "fixture"])
+    parser.add_argument("--modality", choices=["embedding", "image", "video", "audio"])
+    parser.add_argument("--receipt")
+    parser.add_argument("--report-prefix")
     parser.add_argument("--timeout", type=float, default=75)
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--require-distribution", action="store_true")
     args = parser.parse_args()
     try:
+        if args.mode == "receipt":
+            require(bool(args.receipt) and bool(args.report_prefix), "receipt_and_report_prefix_required")
+            receipt = write_windows_trial_report(args.receipt, args.report_prefix)
+            print(json.dumps({"status": "VALID", "check_count": len(receipt["checks"])}))
+            return 0
+        require(args.evidence_kind is not None, "evidence_kind_required")
+        if args.mode == "modality":
+            require(args.modality is not None, "modality_required")
+        origins = {master_url(value) for value in os.environ.get("FOREST_ARTIFACT_ORIGINS", "").split(",") if value}
         require(1 <= args.timeout <= 3600 and 1 <= args.jobs <= 32, "invalid_probe_limits")
         names = ["FOREST_MASTER_URL", "FOREST_API_KEY", "FOREST_ADMIN_TOKEN", "FOREST_MODEL",
                  "FOREST_EXPECTED_WORKERS"]
@@ -434,8 +762,14 @@ def main():
             acceptance.smoke()
         elif args.mode == "queue":
             acceptance.check("queue_probe", lambda: acceptance.queue(args.jobs, args.require_distribution))
-        else:
+        elif args.mode == "cancel":
             acceptance.check("cancel_running_job", acceptance.cancel)
+        elif args.modality == "embedding":
+            acceptance.check("embedding", acceptance.embedding)
+        else:
+            acceptance.check(args.modality + "_generation", lambda: acceptance.media(
+                args.modality, origins, os.environ.get("FOREST_FFMPEG", ""),
+                os.environ.get("FOREST_FFMPEG_SHA256", "")))
     finally:
         acceptance.cleanup()
     acceptance.report["mode"] = args.mode

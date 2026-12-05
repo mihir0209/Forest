@@ -1,9 +1,13 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
+import shutil
+import tempfile
 import threading
 import unittest
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -28,9 +32,12 @@ class Handler(BaseHTTPRequestHandler):
             payload = b"x" * (probe.MAX_BYTES + 1)
         elif self.path == "/failure":
             payload = b'{"error":"DO-NOT-RETAIN-TOKEN https://private.invalid"}'
+        elif self.path.split("?", 1)[0] == "/artifact":
+            payload = b"x"
         else:
             payload = b'{"ready":true}'
         self.send_response(503 if self.path == "/failure" else 200)
+        self.send_header("Content-Type", "image/png" if self.path.split("?", 1)[0] == "/artifact" else "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -276,6 +283,179 @@ class ProbeTests(unittest.TestCase):
         completion, distribution = acceptance.report["checks"]
         self.assertEqual(completion["status"], "PASS")
         self.assertEqual(distribution["status"], "FAIL")
+
+    def receipt(self):
+        return {
+            "format": "forest-windows-trial-v1",
+            "source_builds": {"source_commit": "a" * 40, "rust_tree": "b" * 40,
+                              "linux": {"sha256": "c" * 64, "bytes": 10},
+                              "windows": {"sha256": "d" * 64, "bytes": 20}, "gates": []},
+            "model_discovery": {"count": 3861, "capability_true_counts": {"imageOutput": 0},
+                                "direct_probes": []},
+            "checks": [
+                {"check": "fixture-generation", "status": "PASS", "evidence_kind": "fixture"},
+                {"check": "external-image", "status": "UNSUPPORTED", "evidence_kind": "external-api",
+                 "real_generation": "FAIL", "http": 400},
+                {"check": "rust-suite", "status": "PASS", "evidence_kind": "rust", "passed": 624},
+                {"check": "service-reboot", "status": "PASS", "evidence_kind": "windows-service",
+                 "measured": {"jobs": 6, "attempts": 6, "events": 20, "active_leases": 0,
+                              "expired_leases": 0, "fenced_sessions": 2}},
+            ],
+            "probe_runs": {"endpoints": [], "recovery": []},
+            "activation": {"native_workers": 2, "standalone_fixture_disabled": True,
+                           "native_startup_owns_fixture": True,
+                           "live_wrapper_sha256": "e" * 64},
+            "cleanup": {"resource_group_exists": False},
+            "limitations": ["CPU only; fixture generation is separate from real upstream"],
+            "times": {"completed_at": "2026-12-06T00:00:00Z"},
+        }
+
+    def test_trial_receipt_accepts_optional_wrapper_facts_and_keeps_external_failure(self):
+        receipt = self.receipt()
+        self.assertIs(probe.validate_windows_trial_receipt(receipt), receipt)
+        report = probe.windows_trial_markdown(receipt)
+        self.assertIn("**INCOMPLETE**", report)
+        self.assertIn("external-image | external-api | UNSUPPORTED", report)
+        self.assertIn('"live_wrapper_sha256"', report)
+
+    def test_trial_receipt_rejects_false_generation_pass_and_missing_layer(self):
+        receipt = self.receipt()
+        receipt["checks"][1]["status"] = "PASS"
+        with self.assertRaisesRegex(probe.ProbeFailure, "failed_generation_cannot_pass"):
+            probe.validate_windows_trial_receipt(receipt)
+        receipt = self.receipt()
+        receipt["checks"] = receipt["checks"][:-1]
+        with self.assertRaisesRegex(probe.ProbeFailure, "missing_windows_service_evidence"):
+            probe.validate_windows_trial_receipt(receipt)
+
+    def test_trial_receipt_rejects_unmeasured_binary_or_cleanup_claims(self):
+        for mutate in [lambda receipt: receipt["source_builds"]["windows"].pop("sha256"),
+                       lambda receipt: receipt["source_builds"]["windows"].update(bytes=0),
+                       lambda receipt: receipt["cleanup"].update(resource_group_exists=True),
+                       lambda receipt: receipt["activation"].update(native_workers=True),
+                       lambda receipt: receipt["model_discovery"].update(count=True)]:
+            receipt = self.receipt()
+            mutate(receipt)
+            with self.assertRaises(probe.ProbeFailure):
+                probe.validate_windows_trial_receipt(receipt)
+
+    def test_trial_receipt_requires_actual_database_counts(self):
+        receipt = self.receipt()
+        receipt["checks"][-1].pop("measured")
+        with self.assertRaisesRegex(probe.ProbeFailure, "measured_database_counts_required"):
+            probe.validate_windows_trial_receipt(receipt)
+        receipt = self.receipt()
+        receipt["checks"][-1]["measured"]["expired_leases"] = False
+        with self.assertRaisesRegex(probe.ProbeFailure, "invalid_measured_database_counts"):
+            probe.validate_windows_trial_receipt(receipt)
+
+    def test_trial_receipt_rejects_private_values_without_echoing_them(self):
+        for private in ["https://private.invalid/signed?key=secret", "10.2.3.4", "token=DO-NOT-RETAIN"]:
+            receipt = self.receipt()
+            receipt["limitations"].append(private)
+            with self.assertRaisesRegex(probe.ProbeFailure, "receipt_contains_private_value") as error:
+                probe.validate_windows_trial_receipt(receipt)
+            self.assertNotIn(private, str(error.exception))
+
+    def test_trial_report_creation_is_exclusive_and_preserves_original_receipt(self):
+        receipt = self.receipt()
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "receipt.json")
+            source.write_text(json.dumps(receipt))
+            prefix = str(Path(directory, "trial-2026-12-06"))
+            probe.write_windows_trial_report(str(source), prefix)
+            self.assertEqual(json.loads(Path(prefix + ".json").read_text()), receipt)
+            with self.assertRaisesRegex(probe.ProbeFailure, "report_already_exists"):
+                probe.write_windows_trial_report(str(source), prefix)
+
+    def test_embedding_requires_exact_identity_nonempty_finite_values(self):
+        acceptance = self.acceptance()
+        valid = {"model": acceptance.model, "data": [{"index": 0, "embedding": [0.1, -0.2]}]}
+        with patch.object(acceptance.client, "json", return_value=valid):
+            self.assertEqual(acceptance.embedding()["value_count"], 2)
+        for invalid in [dict(valid, model="cluster/other@1"), dict(valid, data=[]),
+                        dict(valid, data=[{"index": 0, "embedding": []}]),
+                        dict(valid, data=[{"index": 0, "embedding": [float("nan")]}]),
+                        dict(valid, data=[{"index": 0, "embedding": [True]}]),
+                        dict(valid, data=[{"index": 0, "embedding": [0.0] * 8193}])]:
+            with self.subTest(invalid=str(invalid)[:100]), patch.object(
+                acceptance.client, "json", return_value=invalid
+            ), self.assertRaises(probe.ProbeFailure):
+                acceptance.embedding()
+
+    def test_nonstream_rejects_empty_completion_choices(self):
+        acceptance = self.acceptance()
+        for content in [None, "", " ", 7]:
+            with patch.object(acceptance.client, "json", return_value={
+                "model": acceptance.model, "choices": [{"message": {"content": content}}]
+            }), self.assertRaises(probe.ProbeFailure):
+                acceptance.nonstream()
+
+    def test_media_probe_uses_actual_gateway_paths_and_video_poll_contract(self):
+        acceptance = self.acceptance()
+        reference = {"data": [{"url": "/v1/media/asset-1"}]}
+        handle = {"id": "forest-job-1", "model": acceptance.model, "status": "queued"}
+        completed = {**handle, "status": "completed", "result": reference}
+        with patch.object(acceptance.client, "json", side_effect=[handle, completed]) as request, patch.object(
+            acceptance.client, "artifact", return_value=(b"video", "video/mp4")
+        ), patch.object(probe, "validate_media_artifact", return_value={"decoded": True}):
+            self.assertTrue(acceptance.media("video", set(), "/decoder", "a" * 64)["owner_scoped"])
+        self.assertEqual(request.call_args_list[0].args[:2], ("POST", "/v1/videos/generations"))
+        self.assertEqual(request.call_args_list[1].args, ("GET", "/v1/videos/forest-job-1"))
+
+    def test_media_probe_rejects_changed_video_identity_or_failed_poll(self):
+        acceptance = self.acceptance()
+        handle = {"id": "forest-job-1", "model": acceptance.model, "status": "queued"}
+        for poll in [{**handle, "id": "forest-job-2"}, {**handle, "status": "failed"},
+                     {**handle, "status": "provider-custom"}]:
+            with patch.object(acceptance.client, "json", side_effect=[handle, poll]), self.assertRaises(probe.ProbeFailure):
+                acceptance.media("video", set(), "/decoder", "a" * 64)
+
+    def test_artifact_requires_scoped_reference_and_matching_allowlisted_redirect(self):
+        client = self.client()
+        for path in ["https://private.invalid/artifact", "/v1/media/../admin", "//storage.invalid/file"]:
+            with self.assertRaisesRegex(probe.ProbeFailure, "owner_scoped_artifact_required"):
+                client.artifact(path, set())
+        with patch.object(client, "request", return_value=(307, {"Location": "https://storage.invalid/file"},
+                                                           b'{"url":"https://storage.invalid/file","bytes":1}')):
+            with self.assertRaisesRegex(probe.ProbeFailure, "artifact_origin_not_approved"):
+                client.artifact("/v1/media/asset-1", set())
+
+    def test_signed_artifact_redirect_never_forwards_gateway_or_admin_auth(self):
+        client = self.client()
+        location = self.url + "/artifact?signature=private"
+        Handler.requests.clear()
+        with patch.object(client, "request", return_value=(307, {"Location": location},
+                          json.dumps({"url": location, "bytes": 1}).encode())):
+            payload, content_type = client.artifact("/v1/media/asset-1", {self.url})
+        self.assertEqual(content_type, "image/png")
+        self.assertEqual(len(payload), 1)
+        self.assertEqual(Handler.requests, [("/artifact?signature=private", None)])
+        location = self.url + "/redirect"
+        Handler.requests.clear()
+        with patch.object(client, "request", return_value=(307, {"Location": location},
+                          json.dumps({"url": location, "bytes": 1}).encode())):
+            with self.assertRaisesRegex(probe.ProbeFailure, "artifact_transport_or_redirect_failure"):
+                client.artifact("/v1/media/asset-1", {self.url})
+        self.assertEqual(Handler.requests, [("/redirect", None)])
+
+    def test_actual_pinned_decoder_rejects_signature_only_and_decodes_real_wave(self):
+        decoder = shutil.which("ffmpeg")
+        if decoder is None:
+            self.skipTest("ffmpeg is not installed; controller must supply a pinned decoder for native evidence")
+        decoder_hash = hashlib.sha256(Path(decoder).read_bytes()).hexdigest()
+        stream = io.BytesIO()
+        with wave.open(stream, "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(8000)
+            output.writeframes(b"\0\0" * 800)
+        result = probe.validate_media_artifact(stream.getvalue(), "audio/wav", decoder, decoder_hash)
+        self.assertTrue(result["decoded"])
+        with self.assertRaisesRegex(probe.ProbeFailure, "media_decode_failed"):
+            probe.validate_media_artifact(b"RIFF\x04\0\0\0WAVE", "audio/wav", decoder, decoder_hash)
+        with self.assertRaisesRegex(probe.ProbeFailure, "decoder_hash_mismatch"):
+            probe.validate_media_artifact(stream.getvalue(), "audio/wav", decoder, "0" * 64)
 
 
 if __name__ == "__main__":
