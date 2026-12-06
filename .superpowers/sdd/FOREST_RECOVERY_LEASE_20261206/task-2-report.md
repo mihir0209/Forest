@@ -1,6 +1,6 @@
 # Task 2 — recover idle worker runtime in the connected session
 
-Status: implementation and review follow-up complete; independent re-review remains open.
+Status: implementation and scoped review follow-up complete; review clean.
 
 ## Source and scope
 
