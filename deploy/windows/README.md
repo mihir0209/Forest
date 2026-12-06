@@ -61,8 +61,65 @@ time limit. At startup and restart the wrapper checks the startup log against
 16 MiB and rotates it, keeping one previous file. It does not continuously cap
 the log during a single run; continuous rotation remains deferred. Set
 `FOREST_CONTROL_URL` in the task environment to override the protected JSON
-endpoint; startup/reload validates it as strict WSS. Policy failures require IT;
-the script never substitutes a different logon type.
+endpoint; startup/reload validates it as strict WSS. The script never substitutes
+a different logon type. A registration failure reports only a fixed stage label
+and numeric exception `HResult`, not the raw exception or account details. This
+registration exception value is distinct from the later Task Scheduler
+`LastTaskResult` for an attempted task launch; do not interpret them interchangeably.
+
+Successful `install-service` / `-InstallService` means **registered only**.
+The installer does not start the task. Task launch, master readiness, and
+logged-out reboot remain unverified.
+
+## Explicit launch observation
+
+An authorized operator can separately request a launch under the same standard
+account. Use the exact `$WorkerId` and `$Root` already supplied to setup, so the
+task name is `AI-Cluster-<WorkerId>`; do not guess or enumerate account names.
+First confirm the known task is not already running and that no worker from
+`$Root\bin\9r.exe` is present. An existing instance prevents this procedure from
+establishing a fresh launch; do not stop it as part of this check.
+
+Run the following deliberately, not as part of installation. It requests one
+start and uses a 120-second observation window, five seconds apart, stopping early
+when the exact worker executable is observed. Retain only task state, numeric
+`LastTaskResult`, and worker presence; do not collect account details, command
+lines, credential objects, or raw event messages.
+
+```powershell
+$TaskName = "AI-Cluster-$WorkerId"
+$WorkerExe = Join-Path $Root 'bin\9r.exe'
+Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+$deadline = [DateTime]::UtcNow.AddSeconds(120)
+do {
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    $info = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction Stop
+    $worker = @(Get-Process -Name '9r' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $WorkerExe })
+    [pscustomobject]@{
+        TaskState = $task.State
+        LastTaskResult = [uint32]$info.LastTaskResult
+        WorkerPresent = ($worker.Count -gt 0)
+    }
+    if ($worker.Count -gt 0) { break }
+    $remaining = ($deadline - [DateTime]::UtcNow).TotalMilliseconds
+    if ($remaining -le 0) { break }
+    Start-Sleep -Milliseconds ([int][Math]::Min(5000, $remaining))
+} while ([DateTime]::UtcNow -lt $deadline)
+```
+
+A successful start-request exit, a task state/result snapshot, a process sample,
+or the worker instance lock is not master/runtime readiness. If a command fails
+or the worker is not observed within this window, stop the check; an inability
+to inspect process paths is inconclusive. Inspect only this known task's history
+locally and retain the numeric failure code, not the raw event message. Error
+1326 / 2147943726 before worker startup is an account-logon stage failure of
+unknown cause, not DPAPI evidence. Refer that stage to the authorized account
+owner/IT for diagnosis under the existing identity; do not infer a credential,
+account-policy, or DPAPI cause from this code alone. A wrapper/native startup
+failure, a DPAPI error from an actually started worker, and a WSS/readiness
+failure are separate later stages. This procedure has not been executed locally;
+PowerShell/Windows execution is unavailable in the local repair environment.
 
 Windows acceptance still requires a real sign-in-screen reboot test: DPAPI
 decryption, CUDA readiness, outbound WSS, and recovery after worker/master

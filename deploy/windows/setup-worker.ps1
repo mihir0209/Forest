@@ -117,7 +117,7 @@ try {
     Copy-Item -LiteralPath $PinnedPublicKey -Destination (Join-Path $Root 'config\deployment-public.pem')
     if ($InstallService) {
         & (Join-Path $Root 'bin\9r.exe') worker install-service --config (Join-Path $Root 'config\worker.json')
-        if ($LASTEXITCODE -ne 0) { throw 'At-startup registration denied; ask IT to create the task for the same standard account. No alternate logon mode was attempted.' }
+        if ($LASTEXITCODE -ne 0) { throw 'Worker startup task registration stage failed; review the numeric registration exception HResult above if present. No alternate logon mode was attempted.' }
     }
 } finally {
     Remove-Item -LiteralPath $temporary -Recurse -Force

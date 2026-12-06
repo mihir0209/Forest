@@ -22,8 +22,12 @@ $trigger.Delay = 'PT45S'
 $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 try {{
     Register-ScheduledTask -TaskName 'AI-Cluster-{id}' -Action $action -Trigger $trigger -Settings $settings -User $credential.UserName -Password $credential.GetNetworkCredential().Password -RunLevel Limited -Force | Out-Null
-}} catch {{ throw 'At-startup task registration failed. Local policy may require IT to create the credential-backed task under this exact standard account; no alternate logon mode was attempted.' }}
+}} catch {{
+    $registrationHResult = [int]$_.Exception.HResult
+    throw ('Worker startup task registration stage failed; exception HResult={{0}} (not Task Scheduler LastTaskResult). No alternate logon mode was attempted.' -f $registrationHResult)
+}}
 finally {{ $credential = $null }}
+Write-Output 'Worker startup task registered only. Task launch, master readiness, and logged-out reboot remain unverified.'
 "#))
 }
 
@@ -31,7 +35,7 @@ pub fn install_worker(config: &crate::worker::config::WorkerConfig) -> anyhow::R
     let script = worker_install_script(config)?;
     #[cfg(windows)] {
         let status = Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).status()?;
-        anyhow::ensure!(status.success(), "Worker startup task registration failed; review the policy preflight error");
+        anyhow::ensure!(status.success(), "Worker startup task registration stage failed; review the registration-stage diagnostic above if present");
         Ok(())
     }
     #[cfg(not(windows))] {
@@ -57,19 +61,63 @@ mod tests {
     use super::worker_install_script;
     use crate::worker::config::WorkerConfig;
 
-    #[test]
-    fn windows_worker_task_has_sustained_bounded_restart_policy() {
+    fn worker_task_script() -> String {
         let config = WorkerConfig::new(
             "worker_15",
             "wss://master.example/ws/v1/workers",
             std::env::temp_dir().join("forest-worker-task"),
         )
         .unwrap();
-        let script = worker_install_script(&config).unwrap();
+        worker_install_script(&config).unwrap()
+    }
+
+    #[test]
+    fn windows_worker_task_has_sustained_bounded_restart_policy() {
+        let script = worker_task_script();
         assert!(script.contains("-RestartCount 999"));
         assert!(script.contains("-RestartInterval (New-TimeSpan -Minutes 1)"));
         assert!(script.contains("-AtStartup"));
         assert!(script.contains("-Password $credential.GetNetworkCredential().Password"));
+    }
+
+    #[test]
+    fn windows_worker_registration_reports_registration_only() {
+        let script = worker_task_script();
+        let success = "Write-Output 'Worker startup task registered only. Task launch, master readiness, and logged-out reboot remain unverified.'";
+        let output = script.find(success).expect("Registration-only success must be explicit");
+        let cleanup = script.find("finally { $credential = $null }").unwrap();
+        assert!(output > cleanup);
+    }
+
+    #[test]
+    fn windows_worker_registration_failure_exposes_only_numeric_hresult() {
+        let script = worker_task_script();
+        let failure = script.split_once("} catch {").unwrap().1.split_once("\nfinally {").unwrap().0;
+        assert_eq!(failure.trim(), concat!(
+            "$registrationHResult = [int]$_.Exception.HResult\n",
+            "    throw ('Worker startup task registration stage failed; exception HResult={0} (not Task Scheduler LastTaskResult). No alternate logon mode was attempted.' -f $registrationHResult)\n",
+            "}",
+        ));
+    }
+
+    #[test]
+    fn windows_worker_registration_preserves_identity_and_does_not_launch() {
+        let script = worker_task_script();
+        assert!(script.contains("Get-Credential -UserName $identity.Name -Message 'Worker startup task: credentials stay in memory and Windows Task Scheduler only'"));
+        assert!(script.contains("if ($accountSid.Value -ne $identity.User.Value) { throw 'Task account must match the DPAPI enrollment account' }"));
+        assert!(script.contains("-Password $credential.GetNetworkCredential().Password -RunLevel Limited"));
+        assert!(script.contains("$trigger.Delay = 'PT45S'"));
+        assert!(script.contains("-ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew"));
+        for forbidden in ["Start-ScheduledTask", "schtasks", "S4U", "LogonUser"] {
+            assert!(!script.contains(forbidden), "Unexpected launch or logon mechanism: {forbidden}");
+        }
+    }
+
+    #[test]
+    fn windows_worker_registration_bootstrap_does_not_assume_policy_denial() {
+        let bootstrap = include_str!("../../../../deploy/windows/setup-worker.ps1");
+        assert!(bootstrap.contains("Worker startup task registration stage failed; review the numeric registration exception HResult above if present. No alternate logon mode was attempted."));
+        assert!(!bootstrap.contains("registration denied"));
     }
 }
 
