@@ -1,0 +1,144 @@
+{
+  "report_date": "2026-12-06",
+  "report_state": "FINAL_LOCAL_FOLLOWUP",
+  "local_source_status": "PASS",
+  "overall_status": "NOT_PRODUCTION_ACCEPTED",
+  "overall_acceptance_goal": "ACTIVE_WINDOWS_ACCEPTANCE_INCOMPLETE",
+  "validated_source_commit": "63ff5ef598fc497df9deb7d784bd45dc42a7b842",
+  "source_frozen_during_final_gates": true,
+  "source_repairs": [
+    {"commit": "ace30fb589f32d46258cb5422f983aa6a26a49a8", "change": "Reject explicit PNG/JPEG/WebP output-format mismatches across binary, inline and approved-URL paths; preserve omission/null behavior and existing validation", "focused_green_passed": 6, "focused_red_failed": 3, "focused_red_passed": 3},
+    {"commit": "63ff5ef598fc497df9deb7d784bd45dc42a7b842", "change": "Clarify registration-only success, numeric registration exceptions versus LastTaskResult, and separate launch/readiness/reboot diagnosis without changing authentication", "focused_green_passed": 5, "focused_red_failed": 3, "focused_red_passed": 2}
+  ],
+  "independent_task_reviews": {"task_1": "SPEC_AND_QUALITY_APPROVED_NO_ACTIONABLE_FINDINGS", "task_2": "SPEC_AND_QUALITY_APPROVED_NO_ACTIONABLE_FINDINGS", "runtime_acceptance": false},
+  "tests": {
+    "command": "cargo test --locked --manifest-path rust/app/Cargo.toml",
+    "exit_code": 0,
+    "passed": 650,
+    "failed": 0,
+    "ignored": 0,
+    "library_passed": 538,
+    "integration_passed": 112,
+    "binary_tests": 0,
+    "doc_tests": 0,
+    "compiler_warnings": 0,
+    "database_test_activation": "TEST_DATABASE_URL supplied to complete suite against disposable local PostgreSQL 18; database-backed bodies exercised",
+    "test_database_url": "postgresql://forest_test@127.0.0.1:44103/postgres?sslmode=disable",
+    "expected_negative_test_runtime_diagnostics": "WARN/ERROR for queue failure, cancellation, timeout, database loss and recovery are deliberate fault diagnostics, not compiler warnings or failed final tests",
+    "local_synthetic_video_protocol_fixtures": true,
+    "python_acceptance_files_changed": false,
+    "python_acceptance_rerun_claimed": false,
+    "earlier_task_1_suite": {"passed": 646, "failed": 0, "ignored": 0, "database_url_supplied": false, "limit": "Environment-gated PostgreSQL bodies did not establish database acceptance"}
+  },
+  "local_postgresql_fixture": {
+    "started_at": "2026-12-06T10:16:18.251316+00:00",
+    "finished_at": "2026-12-06T10:19:19.495609+00:00",
+    "version": "18",
+    "binding": "127.0.0.1:44103",
+    "authentication": "trust, isolated loopback fixture only",
+    "reused_trial_storage_or_services": false,
+    "controller_owned_setup_and_cleanup": true,
+    "steps": [
+      {"name": "init", "command": ["/usr/lib/postgresql/18/bin/initdb", "-D", "/tmp/forest-local-final-pg-l8rahkgl/data", "-A", "trust", "-U", "forest_test", "--no-locale", "-E", "UTF8"], "exit_code": 0},
+      {"name": "start", "command": ["/usr/lib/postgresql/18/bin/pg_ctl", "-D", "/tmp/forest-local-final-pg-l8rahkgl/data", "-l", "/devspace/Projects/Forest/.superpowers/sdd/FOREST_LOCAL_ACCEPTANCE_REPAIRS_20261206/final-postgres.log", "-w", "-t", "30", "-o", "-h 127.0.0.1 -p 44103 -k /tmp/forest-local-final-pg-l8rahkgl/socket -c shared_buffers=64MB -c max_connections=120", "start"], "exit_code": 0},
+      {"name": "complete_suite", "command": ["cargo", "test", "--locked", "--manifest-path", "rust/app/Cargo.toml"], "exit_code": 0},
+      {"name": "stop", "command": ["/usr/lib/postgresql/18/bin/pg_ctl", "-D", "/tmp/forest-local-final-pg-l8rahkgl/data", "-m", "immediate", "-w", "-t", "30", "stop"], "exit_code": 0}
+    ],
+    "live_postgres_test_url_supplied": true,
+    "postgres_stopped": true,
+    "temporary_database_removed": true,
+    "exit_code": 0
+  },
+  "builds": {
+    "linux": {"command": "cargo build --locked --manifest-path rust/app/Cargo.toml --bin 9r", "exit_code": 0, "compiler_warnings": 0},
+    "windows": {
+      "command": "cargo build --locked --manifest-path rust/app/Cargo.toml --target x86_64-pc-windows-gnu --bin 9r",
+      "target": "x86_64-pc-windows-gnu",
+      "exit_code": 0,
+      "artifact_type": "PE32+ x86-64",
+      "individual_compiler_warnings": 6,
+      "warning_details": ["unused std::fs import in cli/service.rs", "unused PathBuf import in cli/service.rs", "unused mut in cli/daemon.rs", "unused home in cli/service.rs, first occurrence", "unused home in cli/service.rs, second occurrence", "unused path in worker/lifecycle_fs.rs"],
+      "toolchain": "GCC13-posix and GNU Binutils2.45.90.20260125 extracted from distro packages locally; process-local PATH override only; no system installation",
+      "windows_runtime_acceptance": false
+    }
+  },
+  "retained_local_environment_failures": [
+    {"stage": "initial PostgreSQL fixture", "cause": "URL omitted explicit sslmode=disable; TLS negotiation failed before database assertions", "library_passed": 526, "library_failed": 12, "ignored": 0, "correction": "Fixture URL only", "corrected_rerun": "650 passed, 0 failed, 0 ignored"},
+    {"stage": "initial Windows GNU cross-build", "cause": "x86_64-w64-mingw32-dlltool missing on host", "correction": "Locally extracted cross-toolchain and process-local PATH", "corrected_rerun": "Exit 0, six existing compiler warnings", "source_defect_established": false}
+  ],
+  "historical_windows": {
+    "reports": ["deploy/windows-trial-2026-12-06-final.md", "deploy/windows-trial-2026-12-06-final.json"],
+    "receipt_run": "20261206-085006",
+    "accepted_live_source_commit": "1a5b75916efac17fb4487574fa64d0363f88fb61",
+    "accepted_components": {"master": "1a5b7591", "worker_1": "1a5b7591", "worker_2": "1a5b7591"},
+    "workers": 2,
+    "environment": "CPU-only Windows Server 2025 VMs",
+    "new_repairs_deployed_or_runtime_accepted": false,
+    "prior_corrected_source_commit": "80e3b973c4ef10ea95f623a4ce6adcc05b06eda3",
+    "prior_correction_upload": {"status": "FAIL", "timeout_seconds": 180, "remote_task_stop_or_binary_copy_started": false},
+    "boot": {"status": "FAIL_OPEN", "win32_error": 1326, "task_scheduler_error": 2147943726, "native_worker_processes": 0, "cause": "Task-account logon rejected before native startup; account/provisioning cause unknown", "task_manually_provisioned": true, "generated_installer_defect_established": false, "dpapi_defect_established": false},
+    "automatic_endpoint_child_recovery": {"status": "FAIL_OPEN", "watchdog_correction_deployed": false, "manual_recovery_closes_failure": false},
+    "requested_image_contract": {"status": "FAIL_RETAINED", "requested": "png", "actual": "jpeg", "decoded_width": 1024, "decoded_height": 1024, "strict_rejection_real_provider_tested": false, "strict_rejection_windows_workers_tested": false},
+    "cumulative_records": {"checks": 78, "pass": 67, "fail": 11, "unique_feature_coverage": false},
+    "other_failures_preserved_in_closed_report": ["Initial actor-authentication failures", "Unknown-model expectation of 4xx received 503", "Initial worker-kill action", "Initial wrapper test race"],
+    "cleanup": {"cloud_exists": false, "cloud_verified_at_utc": "2026-12-06T09:44:17.784848+00:00", "trial_owned_local_units_inactive": 5, "trial_postgres_stopped": true, "currently_running_workers_claimed": false}
+  },
+  "architecture": {
+    "master_address": "Stable public DNS WSS URL ending /ws/v1/workers; reconnect after IP changes depends on DNS, TLS and reachability",
+    "configuration": "config/worker.json control_url, overridden by validated FOREST_CONTROL_URL at startup; URL changes require restart, no process environment hot reload",
+    "connectivity": "Worker-initiated outbound WSS over TLS; no inbound PC ports required by design, including behind CGNAT",
+    "office_cgnat_tested": false,
+    "fleet": "Configurable, not limited to fourteen; two Windows workers tested live, beyond two unbenchmarked; fourteen-worker acceptance user-excluded",
+    "custom_endpoints": "Locally approved profiles, digest-bound signed catalogue and exact model identity; caller-controlled destinations and credentials prohibited; API capacity is not proof of weights/GPU",
+    "custom_commands": "Target approval, confirmation, fencing and durable deduplication; explicit remote execution uses worker-account authority, not a sandbox or exactly-once external side-effect guarantee",
+    "references": ["deploy/worker-openai-compatible.md", "deploy/worker-commands.md", "docs/worker-endpoint-startup.md", "rust/app/src/worker/config.rs"]
+  },
+  "gguf_recommendation": {
+    "default": "llama.cpp",
+    "basis": "Controller official-source research on 2026-12-06, not a benchmark or new runtime test",
+    "llama_server_scope": "GPU/CPU quantized inference; OpenAI-compatible chat, Responses and embeddings; audio speech for supported models",
+    "vllm_caveat": "GGUF documentation describes support as experimental and under-optimized with possible feature incompatibilities",
+    "limits": "No universally fastest engine or universal generation-endpoint support claimed; benchmark exact hardware/model/quantization/context; other generation requires approved runtime/endpoint capability",
+    "official_sources": ["https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md", "https://docs.vllm.ai/en/latest/features/quantization/gguf/"]
+  },
+  "open_acceptance": [
+    "Authorized correction activation and per-component Windows provenance",
+    "Logged-out boot under authorized DPAPI identity and task-account diagnosis",
+    "Automatic endpoint-child replacement and exact readiness restoration",
+    "Strict image-format rejection against real provider and Windows workers; actual matching requested output",
+    "Windows 11 RTX 5090 GGUF/CUDA, telemetry, CPU-fallback rejection, ComfyUI and pre-login GPU readiness",
+    "Production log rotation, broader failure drills, signed model lifecycle/canary, retention, full RBAC/MFA/dashboard/Telegram acceptance as detailed in closed report"
+  ],
+  "excluded_or_disabled": ["Video generation user-excluded", "LAN distributed inference disabled and unverified"],
+  "followup_activity": {"paid_provider_requests": 0, "external_video_generation_requests": 0, "azure_operations": 0, "cloud_resources_provisioned": 0, "private_credentials_inspected": false, "reporting_agent_ran_cargo_or_new_tests": false},
+  "validated_source_file_sha256": {
+    "rust/app/src/cli/service.rs": "f62dde5f5043dbc845caba77a39669856f34c4e57cc6e1e4fb4a42b2b05e45bb",
+    "deploy/windows/setup-worker.ps1": "1caac966ad9abaa382b3e120de03adf2cade1101aa3399bee1db1db3a5ddba16",
+    "deploy/windows/README.md": "4fccd4d365ad01902d3e3086313d9f5d9e1374fac7cecdeb1b54e374c2b37993",
+    "rust/app/src/worker/openai_multimodal.rs": "a9879e4ef01733266f39e63cd19a406b879141688967743c1045ace0a63c794c",
+    "deploy/worker-openai-compatible.md": "c3300032adca92905e72f1dfb695cf370b9620b9f043050ebb69c7593d8e4a91"
+  },
+  "evidence_retention": "Receipt basenames identify supplied temporary local evidence, not durable file links. Summaries and hashes are retained here; raw working receipts are not bundled. A hash does not preserve contents. Historical Windows reports remain unchanged.",
+  "supplied_evidence_sha256": {
+    "controller-final-gates.json": "90e436aeb2a9a86d62c5ca4eba5bf7ad89edca93c6d8775f1369bfe6084fadba",
+    "final-local-gates.json": "70afff27d235962d1dd0b278df5ad48710e2989289be8014a3468dbc0a15a650",
+    "final-full-live-pg.log": "d31d171b7e78165fab8aff97d6078b0808c9a576ca6b9bf4c1abac372660eba7",
+    "final-full-live-pg-tls-fixture-failed.log": "9fc07ab2a0131cc9411b4959e07ce30fd3210860b8cad516b556f7dce07a419d",
+    "final-local-gates-tls-fixture-failed.json": "128bbcda6c350bbf6908c31c1ea1f6f247bb94269bbc5080029d3fa28e022af9",
+    "final-linux-build.log": "4cf86278c1e6d659943a46a3d7e3da429ac15be90f0f17742e24ef85228e7d3e",
+    "final-windows-build-missing-toolchain.log": "9eff7e693965dc2bfbe3320712dce0deb5ba96ea2d4296cf2de0509e686cdfab",
+    "final-windows-build.log": "fac240447abd9e39038b91504ae1ba63647cda071de394f18f67822ea396e1e2",
+    "task-1-red.log": "8c7bfb6cf22bcdc1709816d3c3f89ddad77711ece6bb9f89ea62d3cc82945213",
+    "task-1-green.log": "67ea3520e7b90ecc02073f237f8f6f2928d8e097fb1c62b6a2d387b2b7ed18f2",
+    "task-1-full.log": "7572d05b5602c652520318148fc24f104d9e0135a2a6b7c027848c96d8ed5c91",
+    "task-2-red.log": "77da1fe127e853df3c0945b93ef0f26ae45da3b2db105e921d2e8cad8b1790d7",
+    "task-2-green.log": "1b9a95fdda74d2fe4e4e012784313335180c99168cf54bde0dfaaddd1cd21f88",
+    "task-1-report.md": "7f3af918aee6cf8edac4e7fdc3f8a8ddeebf70c4d68a2145c0863c111b7e9580",
+    "task-1-review.md": "64ccc6e2b573a7465902fbb8fd13389c97d355b8298f819f61221570376ae73f",
+    "task-2-report.md": "25b9a05900c7a95babaf7e57fd8095ab9e82603c6f772503c08c2fdea08aea27",
+    "task-2-review.md": "0fe54aff96752165058243f4389ef4af8d7ecaa07f38bea0ee8a3f05754ad23d",
+    "controller-architecture-research.md": "229bcbeadc4c2d3237962bd7052d74192df10bdd0a9526858f2cd35d3f626bfa",
+    "deploy/windows-trial-2026-12-06-final.md": "99482dabd8324a6d6fc863086ecaf6528ca806fac49b66fd31c15962b21a7ee9",
+    "deploy/windows-trial-2026-12-06-final.json": "c25c3c81f6359955ceba41e460e10d28de19992e19b29924475717f3d9987cec"
+  }
+}
