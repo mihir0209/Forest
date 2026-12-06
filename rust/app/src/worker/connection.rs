@@ -32,6 +32,10 @@ mod writer;
 #[path = "connection_tls_tests.rs"]
 mod tls_tests;
 
+#[cfg(test)]
+#[path = "connection_clock_tests.rs"]
+mod clock_tests;
+
 #[derive(Default)]
 struct ControlTransport {
     #[cfg(test)]
@@ -351,6 +355,7 @@ async fn session(
             "",
             json!({"worker_id":config.worker_id,"token":validate_token(&token)?}),
         );
+        let auth_sent_at = Instant::now();
         send(&mut socket, auth).await?;
         let welcome = tokio::time::timeout(Duration::from_secs(5), socket.next())
             .await
@@ -367,6 +372,7 @@ async fn session(
                 && welcome.data["stale_seconds"] == 20,
             "Invalid AUTH_OK"
         );
+        let clock = SessionClock::new(&welcome.ts, auth_sent_at)?;
         if let Some(token) = welcome.data["reconnect_token"].as_str() {
             secrets::replace_token(&config.root.join("config/worker.token"), token.as_bytes())
                 .map_err(|_| CredentialPersistenceFailure)?;
@@ -388,6 +394,7 @@ async fn session(
         registered_session(
             config,
             session,
+            clock,
             worker_token,
             sink,
             source,
@@ -413,6 +420,7 @@ async fn session(
 async fn registered_session(
     config: &WorkerConfig,
     session: String,
+    clock: SessionClock,
     worker_token: Arc<zeroize::Zeroizing<String>>,
     sink: impl futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
     + Unpin
@@ -521,9 +529,11 @@ async fn registered_session(
                             if let Some(active) = active.as_mut() {
                                 if let Some(identity) = &active.identity {
                                     for lease in leases {
-                                        if lease["attempt_id"] == identity.attempt_id && lease["lease_id"] == identity.lease_id && Instant::now() < *active.lease.borrow() {
-                                            let expiry = timestamp_deadline(lease["expires_at"].as_str().context("Invalid lease expiry")?, 20)?;
-                                            active.lease.send_replace(expiry.min(active.deadline));
+                                        if lease["attempt_id"] == identity.attempt_id && lease["lease_id"] == identity.lease_id {
+                                            let current = *active.lease.borrow();
+                                            if let Some(expiry) = clock.renewal_deadline_at(lease["expires_at"].as_str().context("Invalid lease expiry")?, current, active.deadline, Instant::now())? {
+                                                active.lease.send_replace(expiry);
+                                            }
                                         }
                                     }
                                 }
@@ -540,9 +550,10 @@ async fn registered_session(
                                 journal.finish_attempt(&identity.attempt_id, OperationState::Failed, None)?;
                                 continue;
                             }
-                            let deadline = timestamp_deadline(frame.data["deadline_at"].as_str().context("Missing deadline")?, 3600)?;
+                            let now = Instant::now();
+                            let deadline = clock.deadline_at(frame.data["deadline_at"].as_str().context("Missing deadline")?, 3600, now)?;
                             let seconds = frame.data["lease_seconds"].as_u64().filter(|seconds| (1..=20).contains(seconds)).context("Invalid lease duration")?;
-                            let (lease, lease_rx) = watch::channel((Instant::now() + Duration::from_secs(seconds)).min(deadline));
+                            let (lease, lease_rx) = watch::channel(clock.assignment_lease_at(&frame.ts, seconds, deadline, now)?);
                             let cancel = CancellationToken::new();
                             let fence = writer::Fence { cancel: cancel.clone(), lease: lease.subscribe(), deadline, terminal_started: Arc::new(AtomicBool::new(false)) };
                             let task_cancel = cancel.clone();
@@ -812,6 +823,77 @@ fn matches_attempt(data: &Value, identity: &AttemptIdentity) -> bool {
     data["job_id"] == identity.job_id
         && data["attempt_id"] == identity.attempt_id
         && data["lease_id"] == identity.lease_id
+}
+
+/// One authenticated master time origin for this session. AUTH_OK is stamped
+/// after the master receives AUTH; mapping that stamp to the instant BEFORE
+/// AUTH is sent makes network/auth delay shorten local allowances. Anchoring at
+/// receipt (or resetting on renewal) could instead extend a master lease.
+struct SessionClock {
+    master: chrono::DateTime<chrono::FixedOffset>,
+    local: Instant,
+}
+
+impl SessionClock {
+    fn new(master: &str, auth_sent_at: Instant) -> Result<Self> {
+        Ok(Self {
+            master: chrono::DateTime::parse_from_rfc3339(master)?,
+            local: auth_sent_at,
+        })
+    }
+
+    fn deadline_at(&self, timestamp: &str, max_seconds: u64, now: Instant) -> Result<Instant> {
+        self.map_deadline(
+            chrono::DateTime::parse_from_rfc3339(timestamp)?,
+            max_seconds,
+            now,
+        )
+    }
+
+    fn map_deadline(
+        &self,
+        timestamp: chrono::DateTime<chrono::FixedOffset>,
+        max_seconds: u64,
+        now: Instant,
+    ) -> Result<Instant> {
+        let elapsed = timestamp.signed_duration_since(self.master).to_std()?;
+        let expiry = self.local
+            .checked_add(elapsed)
+            .context("Excessive master deadline")?;
+        ensure!(
+            expiry > now && expiry.duration_since(now) <= Duration::from_secs(max_seconds),
+            "Expired or excessive master deadline"
+        );
+        Ok(expiry)
+    }
+
+    fn assignment_lease_at(
+        &self,
+        issued: &str,
+        seconds: u64,
+        deadline: Instant,
+        now: Instant,
+    ) -> Result<Instant> {
+        ensure!((1..=20).contains(&seconds), "Invalid lease duration");
+        let expiry = chrono::DateTime::parse_from_rfc3339(issued)?
+            .checked_add_signed(chrono::Duration::seconds(seconds as i64))
+            .context("Excessive master lease")?;
+        ensure!(deadline > now, "Expired job deadline");
+        Ok(self.map_deadline(expiry, seconds, now)?.min(deadline))
+    }
+
+    fn renewal_deadline_at(
+        &self,
+        timestamp: &str,
+        current: Instant,
+        deadline: Instant,
+        now: Instant,
+    ) -> Result<Option<Instant>> {
+        if now >= current || now >= deadline {
+            return Ok(None);
+        }
+        Ok(Some(self.deadline_at(timestamp, 20, now)?.min(deadline)))
+    }
 }
 
 pub fn timestamp_deadline(timestamp: &str, max_seconds: i64) -> Result<Instant> {
