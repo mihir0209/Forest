@@ -105,6 +105,15 @@ def _validate_hash(value, reason):
     require(isinstance(value, str) and bool(SHA256_RE.fullmatch(value)), reason)
 
 
+def _validate_real_generation(record):
+    if "real_generation" in record:
+        generation = record["real_generation"]
+        require(isinstance(generation, str) and generation in TRIAL_STATUSES,
+                "invalid_real_generation_status")
+        if generation != "PASS":
+            require(record["status"] != "PASS", "failed_generation_cannot_pass")
+
+
 def validate_windows_trial_receipt(receipt):
     """Validate the controller's redacted Windows trial receipt.
 
@@ -114,6 +123,8 @@ def validate_windows_trial_receipt(receipt):
     require(isinstance(receipt, dict), "receipt_must_be_object")
     require(receipt.get("format") == TRIAL_RECEIPT_FORMAT, "invalid_trial_receipt_format")
     require(_receipt_value_is_redacted(receipt), "receipt_contains_private_value")
+    if "scope" in receipt:
+        require(receipt["scope"] == {"video_generation": "excluded_by_user"}, "invalid_trial_scope")
 
     builds = receipt.get("source_builds")
     require(isinstance(builds, dict), "source_builds_required")
@@ -157,11 +168,7 @@ def validate_windows_trial_receipt(receipt):
         kind = check.get("evidence_kind")
         require(isinstance(kind, str) and kind in TRIAL_EVIDENCE_KINDS, "invalid_evidence_kind")
         evidence_kinds.add(kind)
-        generation = check.get("real_generation")
-        require(generation is None or isinstance(generation, str) and generation in TRIAL_STATUSES,
-                "invalid_real_generation_status")
-        if generation in {"FAIL", "UNSUPPORTED"}:
-            require(status != "PASS", "failed_generation_cannot_pass")
+        _validate_real_generation(check)
         if "measured" in check:
             require(isinstance(check["measured"], dict), "measured_facts_must_be_object")
             counts = check["measured"]
@@ -180,6 +187,22 @@ def validate_windows_trial_receipt(receipt):
     require(isinstance(probe_runs, dict), "probe_runs_required")
     require(isinstance(probe_runs.get("endpoints"), list), "endpoint_probe_runs_required")
     require(isinstance(probe_runs.get("recovery"), list), "recovery_probe_runs_required")
+    for endpoint in probe_runs["endpoints"]:
+        require(isinstance(endpoint, dict), "endpoint_probe_must_be_object")
+        modality = endpoint.get("modality")
+        require(isinstance(modality, str) and modality in {"text", "embedding", "image", "video", "audio"},
+                "invalid_endpoint_modality")
+        kind = endpoint.get("evidence_kind")
+        require(isinstance(kind, str) and kind in {"fixture", "external-api"}, "invalid_endpoint_evidence_kind")
+        status = endpoint.get("status")
+        require(isinstance(status, str) and status in TRIAL_STATUSES, "invalid_endpoint_status")
+        _validate_real_generation(endpoint)
+    for recovery in probe_runs["recovery"]:
+        require(isinstance(recovery, dict), "recovery_probe_must_be_object")
+        _require_string(recovery.get("check"), "recovery_check_name_required")
+        status = recovery.get("status")
+        require(isinstance(status, str) and status in TRIAL_STATUSES, "invalid_recovery_status")
+        _validate_real_generation(recovery)
 
     activation = receipt.get("activation")
     require(isinstance(activation, dict), "activation_required")
@@ -212,8 +235,14 @@ def windows_trial_missing_requirements(receipt):
     missing.extend("gate_" + name for name in sorted({"rust_full_suite", "linux_build", "windows_build"} - passed_gates))
     passed_checks = {item["check"] for item in receipt["checks"] if item["status"] == "PASS"}
     missing.extend("check_" + name for name in sorted(MANDATORY_TRIAL_CHECKS - passed_checks))
+    video_excluded = receipt.get("scope") == {"video_generation": "excluded_by_user"}
+    if video_excluded and any(item.get("modality") == "video" and item.get("status") != "UNVERIFIED"
+                              for item in receipt["probe_runs"]["endpoints"]):
+        missing.append("scope_video_generation_conflict")
     for kind in ("fixture", "external-api"):
         for modality in ("text", "embedding", "image", "video", "audio"):
+            if video_excluded and modality == "video":
+                continue
             if not any(isinstance(item, dict) and item.get("modality") == modality
                        and item.get("evidence_kind") == kind and item.get("status") == "PASS"
                        for item in receipt["probe_runs"]["endpoints"]):
@@ -314,9 +343,11 @@ def validate_media_artifact(payload, media_type, ffmpeg, ffmpeg_sha256):
 
 def windows_trial_markdown(receipt):
     validate_windows_trial_receipt(receipt)
-    failed = any(check["status"] == "FAIL" for check in receipt["checks"])
+    statuses = {item["status"] for records in (receipt["checks"], receipt["source_builds"]["gates"],
+                receipt["probe_runs"]["endpoints"], receipt["probe_runs"]["recovery"]) for item in records}
+    failed = "FAIL" in statuses
     missing = windows_trial_missing_requirements(receipt)
-    incomplete = bool(missing) or any(check["status"] in {"UNSUPPORTED", "UNVERIFIED"} for check in receipt["checks"])
+    incomplete = bool(missing) or bool(statuses & {"UNSUPPORTED", "UNVERIFIED"})
     status = "FAIL" if failed else "INCOMPLETE" if incomplete else "PASS"
     builds = receipt["source_builds"]
     rows = ["# Forest Windows CPU trial", "", "Overall recorded acceptance: **" + status + "**.", "",
@@ -329,6 +360,9 @@ def windows_trial_markdown(receipt):
     for platform in ("linux", "windows"):
         artifact = builds[platform]
         rows.append("| " + platform + " | `" + artifact["sha256"] + "` | " + str(artifact["bytes"]) + " |")
+    if "scope" in receipt:
+        rows.extend(["", "Video generation was excluded by the user and is not accepted or tested by this scoped result. "
+                     "This reporting scope does not establish authorization or measured job/request counts."])
     rows.extend(["", "## Recorded checks", "", "| Check | Evidence layer | Status | Measured facts |",
                  "| --- | --- | --- | --- |"])
     for check in receipt["checks"]:

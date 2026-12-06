@@ -1,11 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "forest-windows-trial-v1",
-  "description": "Structural receipt schema. Absent or unsuccessful mandatory acceptance facts remain representable but the Python semantic gate renders them INCOMPLETE, never PASS. Raw response bodies, headers, credentials and IP addresses are forbidden recursively.",
+  "description": "Structural receipt schema. The Python semantic gate aggregates every status in checks, source_builds.gates, probe_runs.endpoints and probe_runs.recovery: any FAIL produces FAIL; otherwise any UNSUPPORTED/UNVERIFIED or missing mandatory fact produces INCOMPLETE. Retained failed attempts cannot be erased by a successful retry or video exclusion. Raw response bodies, headers, credentials and IP addresses are forbidden recursively by the Python validator.",
   "type": "object",
   "required": ["format", "source_builds", "model_discovery", "checks", "probe_runs", "activation", "cleanup", "limitations", "times"],
   "properties": {
     "format": {"const": "forest-windows-trial-v1"},
+    "scope": {
+      "type": "object",
+      "required": ["video_generation"],
+      "additionalProperties": false,
+      "properties": {"video_generation": {"const": "excluded_by_user"}},
+      "description": "Reporting scope only; excludes video endpoint presence from both evidence layers. Does not establish authorization, video support, whole production acceptance or measured job/request counts. Video PASS/FAIL/UNSUPPORTED records conflict with this scope and prevent overall PASS; UNVERIFIED records remain INCOMPLETE. Absent scope requires all five modalities."
+    },
     "source_builds": {
       "type": "object",
       "required": ["source_commit", "rust_tree", "linux", "windows", "gates"],
@@ -14,7 +21,15 @@
         "rust_tree": {"type": "string", "minLength": 1},
         "linux": {"$ref": "#/$defs/artifact"},
         "windows": {"$ref": "#/$defs/artifact"},
-        "gates": {"type": "array", "description": "Overall PASS requires passing gate identities rust_full_suite, linux_build and windows_build; missing entries render INCOMPLETE."}
+        "gates": {
+          "type": "array",
+          "description": "Overall PASS requires passing gate identities rust_full_suite, linux_build and windows_build; missing entries render INCOMPLETE. All retained statuses contribute to aggregation.",
+          "items": {
+            "type": "object",
+            "required": ["gate", "status"],
+            "properties": {"gate": {"type": "string", "minLength": 1}, "status": {"$ref": "#/$defs/status"}}
+          }
+        }
       }
     },
     "model_discovery": {
@@ -31,10 +46,11 @@
       "minItems": 1,
       "items": {
         "type": "object",
+        "allOf": [{"$ref": "#/$defs/generationRecord"}],
         "required": ["check", "status", "evidence_kind"],
         "properties": {
           "check": {"type": "string", "minLength": 1},
-          "status": {"enum": ["PASS", "FAIL", "UNSUPPORTED", "UNVERIFIED"]},
+          "status": {"$ref": "#/$defs/status"},
           "evidence_kind": {"enum": ["fixture", "external-api", "rust", "windows-service", "native-service", "native-worker", "native-command", "live-api", "local-real-subprocess-and-postgresql"]},
           "measured": {"type": "object"}
         }
@@ -44,8 +60,30 @@
       "type": "object",
       "required": ["endpoints", "recovery"],
       "properties": {
-        "endpoints": {"type": "array", "description": "PASS requires modality/evidence_kind/status receipts for text, embedding, image, video and audio in fixture and external-api layers."},
-        "recovery": {"type": "array", "description": "Empty recovery receipts render INCOMPLETE."}
+        "endpoints": {
+          "type": "array",
+          "description": "PASS requires text, embedding, image, video and audio in fixture and external-api layers; only explicit user-excluded video scope removes both video presence requirements. Every retained status contributes to aggregation, including scoped video.",
+          "items": {
+            "type": "object",
+            "allOf": [{"$ref": "#/$defs/generationRecord"}],
+            "required": ["modality", "evidence_kind", "status"],
+            "properties": {
+              "modality": {"enum": ["text", "embedding", "image", "video", "audio"]},
+              "evidence_kind": {"enum": ["fixture", "external-api"]},
+              "status": {"$ref": "#/$defs/status"}
+            }
+          }
+        },
+        "recovery": {
+          "type": "array",
+          "description": "Empty recovery receipts render INCOMPLETE. Every retained status contributes to aggregation.",
+          "items": {
+            "type": "object",
+            "allOf": [{"$ref": "#/$defs/generationRecord"}],
+            "required": ["check", "status"],
+            "properties": {"check": {"type": "string", "minLength": 1}, "status": {"$ref": "#/$defs/status"}}
+          }
+        }
       }
     },
     "activation": {
@@ -81,6 +119,15 @@
     "times": {"type": "object", "properties": {"started_at": {"type": "string"}, "completed_at": {"type": "string"}}}
   },
   "$defs": {
+    "status": {"enum": ["PASS", "FAIL", "UNSUPPORTED", "UNVERIFIED"]},
+    "generationRecord": {
+      "properties": {"real_generation": {"$ref": "#/$defs/status"}},
+      "if": {
+        "required": ["real_generation"],
+        "properties": {"real_generation": {"enum": ["FAIL", "UNSUPPORTED", "UNVERIFIED"]}}
+      },
+      "then": {"properties": {"status": {"not": {"const": "PASS"}}}}
+    },
     "artifact": {
       "type": "object",
       "required": ["sha256", "bytes"],

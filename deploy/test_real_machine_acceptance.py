@@ -449,6 +449,206 @@ class ProbeTests(unittest.TestCase):
         receipt["checks"][1]["status"] = "FAIL"
         self.assertIn("**FAIL**", probe.windows_trial_markdown(receipt))
 
+    def status_records(self, receipt):
+        return {"checks": receipt["checks"], "gates": receipt["source_builds"]["gates"],
+                "endpoints": receipt["probe_runs"]["endpoints"],
+                "recovery": receipt["probe_runs"]["recovery"]}
+
+    def video_excluded_receipt(self):
+        receipt = self.complete_receipt()
+        receipt["scope"] = {"video_generation": "excluded_by_user"}
+        receipt["probe_runs"]["endpoints"] = [
+            item for item in receipt["probe_runs"]["endpoints"] if item["modality"] != "video"]
+        return receipt
+
+    def test_trial_aggregate_preserves_failed_attempts_in_every_status_group_and_order(self):
+        for group in ("checks", "gates", "endpoints", "recovery"):
+            for failed_first in (False, True):
+                with self.subTest(group=group, failed_first=failed_first):
+                    receipt = self.complete_receipt()
+                    records = self.status_records(receipt)[group]
+                    failed = dict(records[0], status="FAIL")
+                    records.insert(0 if failed_first else len(records), failed)
+                    report = probe.windows_trial_markdown(receipt)
+                    self.assertIn("Overall recorded acceptance: **FAIL**.", report)
+                    self.assertIn("FAIL", json.dumps(receipt))
+
+    def test_trial_aggregate_preserves_incomplete_statuses_in_every_status_group(self):
+        for group in ("checks", "gates", "endpoints", "recovery"):
+            for status in ("UNSUPPORTED", "UNVERIFIED"):
+                with self.subTest(group=group, status=status):
+                    receipt = self.complete_receipt()
+                    records = self.status_records(receipt)[group]
+                    records.append(dict(records[0], status=status))
+                    self.assertIn("Overall recorded acceptance: **INCOMPLETE**.",
+                                  probe.windows_trial_markdown(receipt))
+
+    def test_trial_aggregate_failure_precedes_missing_and_incomplete_facts(self):
+        for group in ("checks", "gates", "endpoints", "recovery"):
+            with self.subTest(group=group):
+                receipt = self.complete_receipt()
+                records = self.status_records(receipt)[group]
+                records.extend([dict(records[0], status="UNVERIFIED"),
+                                dict(records[0], status="FAIL")])
+                receipt["times"] = {}
+                self.assertIn("Overall recorded acceptance: **FAIL**.",
+                              probe.windows_trial_markdown(receipt))
+
+    def test_trial_receipt_rejects_malformed_endpoint_and_recovery_records_without_reflection(self):
+        canary = "malformed-value-canary"
+        for group, field, code in [
+            ("endpoints", None, "endpoint_probe_must_be_object"),
+            ("endpoints", "modality", "invalid_endpoint_modality"),
+            ("endpoints", "evidence_kind", "invalid_endpoint_evidence_kind"),
+            ("endpoints", "status", "invalid_endpoint_status"),
+            ("recovery", None, "recovery_probe_must_be_object"),
+            ("recovery", "check", "recovery_check_name_required"),
+            ("recovery", "status", "invalid_recovery_status"),
+        ]:
+            for value in (None, "", canary, [canary], {"value": canary}, True, 7):
+                if group == "recovery" and field == "check" and value == canary:
+                    continue
+                with self.subTest(group=group, field=field, value=value):
+                    receipt = self.complete_receipt()
+                    if field is None:
+                        receipt["probe_runs"][group].append(value)
+                    else:
+                        receipt["probe_runs"][group][0][field] = value
+                    with self.assertRaises(probe.ProbeFailure) as error:
+                        probe.windows_trial_markdown(receipt)
+                    expected = code
+                    if field is None and isinstance(value, dict):
+                        expected = "invalid_endpoint_modality" if group == "endpoints" else "recovery_check_name_required"
+                    self.assertEqual(str(error.exception), expected)
+                    self.assertNotIn(canary, str(error.exception))
+        for field, value in (("modality", "vision"), ("evidence_kind", "rust")):
+            receipt = self.complete_receipt()
+            receipt["probe_runs"]["endpoints"][0][field] = value
+            with self.assertRaises(probe.ProbeFailure):
+                probe.validate_windows_trial_receipt(receipt)
+
+    def test_trial_receipt_validates_generation_markers_without_false_pass(self):
+        for group in ("checks", "endpoints", "recovery"):
+            for value in (None, "", "malformed-value-canary", ["FAIL"], {"status": "FAIL"}, True):
+                with self.subTest(group=group, value=value):
+                    receipt = self.complete_receipt()
+                    self.status_records(receipt)[group][0]["real_generation"] = value
+                    with self.assertRaises(probe.ProbeFailure) as error:
+                        probe.windows_trial_markdown(receipt)
+                    self.assertEqual(str(error.exception), "invalid_real_generation_status")
+            for status in ("FAIL", "UNSUPPORTED", "UNVERIFIED"):
+                with self.subTest(group=group, generation=status):
+                    receipt = self.complete_receipt()
+                    self.status_records(receipt)[group][0]["real_generation"] = status
+                    with self.assertRaisesRegex(probe.ProbeFailure, "failed_generation_cannot_pass"):
+                        probe.windows_trial_markdown(receipt)
+
+    def test_video_excluded_trial_can_pass_with_four_modalities_and_explicit_report_scope(self):
+        receipt = self.video_excluded_receipt()
+        self.assertIs(probe.validate_windows_trial_receipt(receipt), receipt)
+        self.assertEqual(probe.windows_trial_missing_requirements(receipt), [])
+        report = probe.windows_trial_markdown(receipt)
+        self.assertIn("Overall recorded acceptance: **PASS**.", report)
+        self.assertIn("Video generation was excluded by the user", report)
+        self.assertIn("not accepted or tested by this scoped result", report)
+        self.assertNotIn("0 requests", report)
+        self.assertNotIn("0 jobs", report)
+
+    def test_absent_scope_still_requires_both_video_layers(self):
+        receipt = self.video_excluded_receipt()
+        del receipt["scope"]
+        self.assertEqual(probe.windows_trial_missing_requirements(receipt),
+                         ["endpoint_fixture_video", "endpoint_external-api_video"])
+        self.assertIn("Overall recorded acceptance: **INCOMPLETE**.", probe.windows_trial_markdown(receipt))
+
+    def test_video_exclusion_preserves_every_other_required_fact(self):
+        for kind in ("fixture", "external-api"):
+            for modality in ("text", "embedding", "image", "audio"):
+                with self.subTest(kind=kind, modality=modality):
+                    receipt = self.video_excluded_receipt()
+                    receipt["probe_runs"]["endpoints"] = [
+                        item for item in receipt["probe_runs"]["endpoints"]
+                        if (item["evidence_kind"], item["modality"]) != (kind, modality)]
+                    self.assertEqual(probe.windows_trial_missing_requirements(receipt),
+                                     ["endpoint_" + kind + "_" + modality])
+                    self.assertIn("**INCOMPLETE**", probe.windows_trial_markdown(receipt))
+        for mutate, missing in [
+            (lambda item: item["checks"].pop(), "check_windows_prelogin_reboot"),
+            (lambda item: item["activation"].update(native_workers=1), "activation_exactly_two_native_workers"),
+            (lambda item: item["activation"].pop("windows_sha256"), "activated_windows_binary_identity"),
+            (lambda item: item["source_builds"].update(gates=[]), "gate_windows_build"),
+            (lambda item: item["probe_runs"].update(recovery=[]), "recovery_probe_receipts"),
+            (lambda item: item["cleanup"].update(ttl={}), "ttl_18000_seconds"),
+            (lambda item: item["cleanup"].pop("deletion_checked_at"), "timestamp_deletion_checked_at"),
+            (lambda item: item.update(times={}), "timestamp_started_at"),
+        ]:
+            with self.subTest(missing=missing):
+                receipt = self.video_excluded_receipt()
+                mutate(receipt)
+                self.assertIn(missing, probe.windows_trial_missing_requirements(receipt))
+                self.assertIn("**INCOMPLETE**", probe.windows_trial_markdown(receipt))
+
+    def test_trial_receipt_rejects_unknown_or_malformed_scope_without_reflection(self):
+        for scope in (None, [], "malformed-value-canary", {},
+                      {"video_generation": "malformed-value-canary"},
+                      {"video_generation": ["excluded_by_user"]},
+                      {"image_generation": "excluded_by_user"},
+                      {"video_generation": "excluded_by_user", "audio_generation": "excluded_by_user"}):
+            with self.subTest(scope=scope):
+                receipt = self.complete_receipt()
+                receipt["scope"] = scope
+                with self.assertRaises(probe.ProbeFailure) as error:
+                    probe.windows_trial_markdown(receipt)
+                self.assertEqual(str(error.exception), "invalid_trial_scope")
+
+    def test_excluded_video_preserves_conflicting_execution_and_failure_precedence(self):
+        for kind in ("fixture", "external-api"):
+            for status, overall in (("PASS", "INCOMPLETE"), ("FAIL", "FAIL"),
+                                    ("UNSUPPORTED", "INCOMPLETE"), ("UNVERIFIED", "INCOMPLETE")):
+                with self.subTest(kind=kind, status=status):
+                    receipt = self.video_excluded_receipt()
+                    receipt["probe_runs"]["endpoints"].append(
+                        {"modality": "video", "evidence_kind": kind, "status": status})
+                    missing = probe.windows_trial_missing_requirements(receipt)
+                    self.assertEqual("scope_video_generation_conflict" in missing, status != "UNVERIFIED")
+                    self.assertIn("Overall recorded acceptance: **" + overall + "**.",
+                                  probe.windows_trial_markdown(receipt))
+                    receipt["probe_runs"]["recovery"].append({"check": "retained_attempt", "status": "FAIL"})
+                    self.assertIn("Overall recorded acceptance: **FAIL**.", probe.windows_trial_markdown(receipt))
+
+    def test_failed_probe_report_retains_redacted_evidence_and_never_overwrites_history(self):
+        receipt = self.video_excluded_receipt()
+        receipt["probe_runs"]["endpoints"].append(
+            {"modality": "image", "evidence_kind": "external-api", "status": "FAIL",
+             "http": 503, "reason": "upstream_unavailable", "attempt_count": 1})
+        receipt["probe_runs"]["recovery"][0]["duration_seconds"] = 30
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "receipt.json")
+            source.write_text(json.dumps(receipt))
+            source_bytes = source.read_bytes()
+            prefix = str(Path(directory, "scoped-trial"))
+            probe.write_windows_trial_report(str(source), prefix)
+            self.assertEqual(json.loads(Path(prefix + ".json").read_text()), receipt)
+            self.assertEqual(source.read_bytes(), source_bytes)
+            report = Path(prefix + ".md").read_text()
+            self.assertIn("Overall recorded acceptance: **FAIL**.", report)
+            self.assertIn("upstream_unavailable", report)
+            self.assertIn('"duration_seconds": 30', report)
+            for extension in (".json", ".md"):
+                historical_prefix = str(Path(directory, "historical" + extension))
+                historical = Path(historical_prefix + extension)
+                historical.write_text("historical-failed-receipt")
+                with self.assertRaisesRegex(probe.ProbeFailure, "report_already_exists"):
+                    probe.write_windows_trial_report(str(source), historical_prefix)
+                self.assertEqual(historical.read_text(), "historical-failed-receipt")
+                other_extension = ".md" if extension == ".json" else ".json"
+                self.assertFalse(Path(historical_prefix + other_extension).exists())
+        for group in ("endpoints", "recovery"):
+            receipt = self.complete_receipt()
+            receipt["probe_runs"][group][0]["detail"] = "https://private.invalid/REDACT-ME"
+            with self.assertRaisesRegex(probe.ProbeFailure, "receipt_contains_private_value"):
+                probe.windows_trial_markdown(receipt)
+
     def test_trial_report_creation_is_exclusive_and_preserves_original_receipt(self):
         receipt = self.receipt()
         with tempfile.TemporaryDirectory() as directory:

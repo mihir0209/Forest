@@ -17,6 +17,9 @@ The controller exports `FOREST_MASTER_URL`, `FOREST_API_KEY`,
 `FOREST_EXPECTED_WORKERS`. `FOREST_MODEL` must be the exact
 `cluster/<profile-id>@<version>` identity. Run fixture and external profiles
 separately. The evidence label never changes the result of a failed probe.
+For this user's explicit scope, external video generation is excluded. Do not
+run an external video probe for that scope. Record the exact reporting scope
+below; it neither authorizes provider requests nor measures non-execution.
 
 ```sh
 python3 deploy/real_machine_acceptance.py --evidence-kind fixture --mode smoke
@@ -24,9 +27,11 @@ python3 deploy/real_machine_acceptance.py --evidence-kind fixture --mode queue -
 python3 deploy/real_machine_acceptance.py --evidence-kind fixture --mode cancel
 python3 deploy/real_machine_acceptance.py --evidence-kind external-api --mode modality --modality embedding
 python3 deploy/real_machine_acceptance.py --evidence-kind fixture --mode modality --modality image
-python3 deploy/real_machine_acceptance.py --evidence-kind fixture --mode modality --modality video
 python3 deploy/real_machine_acceptance.py --evidence-kind fixture --mode modality --modality audio
 ```
+
+Legacy trials without the video exclusion still require video evidence in both
+layers. The video probe remains available for separately authorized trials.
 
 Before each media probe, set `FOREST_FFMPEG` to an absolute path of an approved
 local ffmpeg binary and `FOREST_FFMPEG_SHA256` to its independently recorded full
@@ -81,7 +86,7 @@ not establish another actor's denial.
 `validate_windows_trial_receipt` adds mandatory semantic checks: full binary
 hashes/nonzero byte counts, source identity, separate fixture/external API/Rust/
 native-service layers, measured database counts, final scoped-group deletion,
-and refusal to label failed/unsupported real generation as PASS. Optional live
+and refusal to label any non-PASS real generation result as PASS. Optional live
 wrapper hash, startup approval and single-child ownership facts are retained.
 
 Each `checks` item needs `check`, `status`, `evidence_kind`. Status is PASS, FAIL,
@@ -107,7 +112,34 @@ true, matching `activation.linux_sha256` / `windows_sha256` and build hashes,
 and passing named `source_builds.gates` entries (`gate`, `status`) for
 `rust_full_suite`, `linux_build`, and `windows_build`. Endpoint receipts need
 `modality`, `evidence_kind`, `status` for all five modalities separately in fixture
-and external-api layers; `probe_runs.recovery` must be nonempty.
+and external-api layers by default; `probe_runs.recovery` must be nonempty.
+Endpoint entries must be objects with one of `text`, `embedding`, `image`,
+`video`, `audio`, an evidence kind of `fixture` or `external-api`, and a valid
+status. Recovery entries must be objects with a nonempty `check` and valid
+status. Optional `real_generation` markers in checks, endpoints or recovery
+must use the same status enum; a non-PASS marker cannot accompany status PASS.
+Extra redacted evidence fields are preserved.
+
+The only optional scope form is:
+
+```json
+{"scope":{"video_generation":"excluded_by_user"}}
+```
+
+It removes only the video endpoint-presence requirements in both fixture and
+external-api layers. Text, embedding, image and audio, every mandatory check,
+activation identity/counts, builds, recovery, TTL, cleanup and timestamps remain
+required. The report visibly identifies video as user-excluded and not accepted
+or tested by the scoped result. Scoped success does not establish video support
+or whole production acceptance. Scope is a reporting declaration, never proof of
+authorization or measured zero jobs/requests. No other exclusion is accepted.
+
+Retain historical video evidence. A video endpoint status PASS, FAIL or
+UNSUPPORTED conflicts with the exclusion and adds
+`scope_video_generation_conflict`; it cannot produce overall PASS. UNVERIFIED
+video entries may record non-execution, but keep the aggregate INCOMPLETE.
+An excluded trial can pass only with all required facts and no retained
+unsuccessful statuses. Never add scope to launder a historical failed trial.
 
 Required passing `checks[].check` identities are `queue_completion`,
 `all_expected_workers_execute`, `native_events_replay`, `cancel_running_job`,
@@ -123,8 +155,12 @@ UNSUPPORTED/FAIL; the report lists each missing successful requirement explicitl
 timezone-aware ISO timestamps. `cleanup.ttl` needs `ttl_seconds: 18000`, true
 `preprovision_deletion_timer_verified` and `vm_shutdown_fallback_verified`,
 plus timezone-aware `timer_activated_at` and `provision_started_at` with the timer
-active first. Missing or invalid acceptance facts produce INCOMPLETE; recorded
-check failures still produce FAIL. The report prints the recorded worker count,
+active first. Overall aggregation includes every status in `checks`,
+`source_builds.gates`, `probe_runs.endpoints` and `probe_runs.recovery`. Any FAIL
+produces FAIL, even when another record for the same identity passes. Otherwise
+any UNSUPPORTED/UNVERIFIED or missing acceptance fact produces INCOMPLETE.
+Malformed records are rejected with fixed redacted reason codes. A successful
+retry never erases retained failed evidence. The report prints the recorded worker count,
 and describes two Windows workers as the required scope.
 
 Receipt redaction rejects Authorization/Cookie headers, Bearer forms, IPv4/IPv6,
