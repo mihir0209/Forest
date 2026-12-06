@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running unittests src/lib.rs (rust/app/target/debug/deps/ninerouter-3fca7ef15527303c)
+
+running 1 test
+test worker::connection::idle_tests::native_wss_idle_runtime_health_loss_recovers_without_reconnect ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 564 filtered out; finished in 15.04s
+

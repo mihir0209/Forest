@@ -184,6 +184,35 @@ async fn native_wss_idle_probe_failure_recovers_with_paced_retries_without_recon
 }
 
 #[tokio::test]
+async fn native_wss_idle_runtime_health_loss_recovers_without_reconnect() {
+    let mut fixture = IdleWorker::new(false).await;
+    fixture.probe.ready.store(true, Ordering::Release);
+    fixture.reconcile().await;
+    fixture.ready().await;
+
+    let healthy_probes = fixture.probe.responses.load(Ordering::Acquire);
+    fixture.probe.ready.store(false, Ordering::Release);
+    let unhealthy = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            fixture.send("LEASE_RENEW", json!({"leases":[]})).await;
+            let heartbeat = fixture.receive().await;
+            assert_eq!(heartbeat.kind, "HEARTBEAT");
+            if heartbeat.data["runtime_healthy"] == false {
+                break heartbeat;
+            }
+        }
+    }).await.expect("degraded endpoint must become visible in a heartbeat on the original WSS session");
+    assert_eq!(unhealthy.data["loaded_models"], json!([]));
+    assert!(fixture.probe.responses.load(Ordering::Acquire) > healthy_probes, "the runtime health monitor must probe the degraded local endpoint");
+
+    let failed_probe_count = fixture.probe.responses.load(Ordering::Acquire);
+    fixture.probe.ready.store(true, Ordering::Release);
+    fixture.ready().await;
+    assert!(fixture.probe.responses.load(Ordering::Acquire) > failed_probe_count, "readiness must return only after the endpoint is probed again");
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn native_wss_idle_preparation_waits_for_reconciliation_and_valid_resources() {
     let mut fixture = IdleWorker::new(false).await;
     fixture.probe.ready.store(true, Ordering::Release);
