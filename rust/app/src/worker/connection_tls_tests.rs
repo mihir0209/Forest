@@ -2,7 +2,7 @@ use super::*;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, date_time_ymd};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 
-fn tls_configs(case: &str) -> (tokio_rustls::TlsAcceptor, ControlTransport) {
+pub(super) fn tls_configs(case: &str) -> (tokio_rustls::TlsAcceptor, ControlTransport) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut ca_params = CertificateParams::new(vec!["Forest fixture CA".into()]).unwrap();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);

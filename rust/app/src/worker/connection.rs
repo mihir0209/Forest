@@ -36,6 +36,10 @@ mod tls_tests;
 #[path = "connection_clock_tests.rs"]
 mod clock_tests;
 
+#[cfg(test)]
+#[path = "connection_idle_tests.rs"]
+mod idle_tests;
+
 #[derive(Default)]
 struct ControlTransport {
     #[cfg(test)]
@@ -95,6 +99,42 @@ struct OperationTask {
 
 impl Drop for OperationTask {
     fn drop(&mut self) {self.cancel.cancel(); if let Some(task)=&self.task {task.abort();}}
+}
+
+const IDLE_RETRY_BASE: Duration = Duration::from_secs(1);
+const IDLE_RETRY_MAX: Duration = Duration::from_secs(30);
+
+struct IdlePreparationRetry {
+    next_attempt: Instant,
+    delay: Duration,
+    ready: bool,
+}
+
+impl IdlePreparationRetry {
+    fn new(now: Instant) -> Self {
+        Self { next_attempt: now, delay: IDLE_RETRY_BASE, ready: false }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        !self.ready && now >= self.next_attempt
+    }
+
+    fn failed(&mut self, now: Instant) {
+        self.next_attempt = now + self.delay;
+        self.delay = self.delay.saturating_mul(2).min(IDLE_RETRY_MAX);
+        self.ready = false;
+    }
+
+    fn observe_health(&mut self, healthy: bool, now: Instant) {
+        if self.ready && !healthy {
+            self.failed(now);
+        }
+    }
+
+    fn succeeded(&mut self) {
+        self.delay = IDLE_RETRY_BASE;
+        self.ready = true;
+    }
 }
 
 #[derive(Debug)]
@@ -455,6 +495,7 @@ async fn registered_session(
     let mut operation: Option<OperationTask> = None;
     let (operation_tx,mut operation_events)=mpsc::channel::<Value>(32);
     let mut reconciled = false;
+    let mut idle_retry = IdlePreparationRetry::new(Instant::now());
     let mut master_by = Instant::now() + Duration::from_secs(20);
     let mut monitor = tokio::time::interval(Duration::from_secs(1));
     let result = async {
@@ -494,13 +535,11 @@ async fn registered_session(
                     if let Some(id)=attempt.strip_prefix("operation:") {
                         if operation.as_ref().is_some_and(|operation|operation.signed.operation.operation_id==id && operation.task.is_none()) {
                             operation.take();
-                            if active.is_none() && runtime.as_mut().is_some_and(|runtime|!runtime.healthy()) {start_warmup(runtime,&mut active)?;}
                         }
                         continue;
                     }
                     ensure!(active.as_ref().and_then(|active| active.identity.as_ref()).is_some_and(|identity| identity.attempt_id == attempt), "Unexpected terminal write receipt");
                     active.take();
-                    if operation.is_none() && runtime.as_mut().is_some_and(|runtime| !runtime.healthy()) { start_warmup(runtime, &mut active)?; }
                 }
                 frame = source.next() => {
                     let frame = match frame {
@@ -521,7 +560,12 @@ async fn registered_session(
                             }
                             reconciled = true;
                             master_by = Instant::now() + Duration::from_secs(20);
-                            if active.is_none() && operation.is_none() { start_warmup(runtime, &mut active)?; }
+                            if active.is_none() && operation.is_none() {
+                                let metrics = telemetry.borrow().clone();
+                                if idle_retry.due(Instant::now()) && runtime.as_ref().is_some_and(|owned| can_prepare_idle(config, owned, &metrics)) {
+                                    start_warmup(config, runtime, &metrics, &mut active)?;
+                                }
+                            }
                         }
                         "LEASE_RENEW" if reconciled => {
                             master_by = Instant::now() + Duration::from_secs(20);
@@ -629,6 +673,7 @@ async fn registered_session(
                     let (mut returned, outcome) = result?;
                     let completed = active.as_mut().context("Missing completed attempt")?;
                     completed.task.take();
+                    let preparation_succeeded = outcome.is_ok();
                     if let Some(identity) = &completed.identity {
                         let publish = !completed.cancel.is_cancelled() && Instant::now() < *completed.lease.borrow() && Instant::now() < completed.deadline;
                         if !publish || outcome.is_err() { returned.stop().await; }
@@ -652,7 +697,11 @@ async fn registered_session(
                     }
                     let warmup = completed.identity.is_none();
                     *runtime = Some(returned);
-                    if warmup { active.take(); }
+                    if warmup {
+                        if preparation_succeeded && runtime.as_mut().is_some_and(Runtime::healthy) { idle_retry.succeeded(); }
+                        else { idle_retry.failed(Instant::now()); }
+                        active.take();
+                    }
                 }
                 batch = batches.recv(), if active.as_ref().is_some_and(|active| active.identity.is_some()) => {
                     let batch = batch.context("Runtime output closed")?;
@@ -669,6 +718,13 @@ async fn registered_session(
                         if let Some(active) = &active { active.cancel.cancel(); }
                         if let Some(runtime) = runtime.as_mut() { runtime.stop().await; }
                     } else if let Some(runtime) = runtime.as_mut() { runtime.monitor_health().await; }
+                    idle_retry.observe_health(healthy.load(Ordering::Acquire), Instant::now());
+                    if reconciled && active.is_none() && operation.is_none()
+                        && idle_retry.due(Instant::now())
+                        && runtime.as_ref().is_some_and(|owned| can_prepare_idle(config, owned, &metrics))
+                    {
+                        start_warmup(config, runtime, &metrics, &mut active)?;
+                    }
                 }
             }
         }
@@ -713,20 +769,37 @@ fn execution_failure(active: &Active) -> &'static str {
     else { "runtime_failed" }
 }
 
-fn start_warmup(runtime: &mut Option<Runtime>, active: &mut Option<Active>) -> Result<()> {
+fn idle_model(config: &WorkerConfig, runtime: &Runtime) -> Option<(String, String)> {
+    let inventory = runtime.inventory();
+    let models = inventory.as_array()?;
+    models
+        .iter()
+        .find(|model| model["active"] == true && model["resource_class"] == "endpoint")
+        .or_else(|| models.iter().find(|model| model["active"] == true))
+        .and_then(|model| {
+            let model_id = model["model_id"].as_str()?;
+            let version = model["version"].as_str()?;
+            super::operations::is_active(config, model_id, version)
+                .then(|| (model_id.to_owned(), version.to_owned()))
+        })
+}
+
+fn can_prepare_idle(config: &WorkerConfig, runtime: &Runtime, metrics: &Telemetry) -> bool {
+    let Some((model_id, version)) = idle_model(config, runtime) else {
+        return false;
+    };
+    metrics.disk_free_bytes.is_some_and(|free| free > 0)
+        && (!runtime.requires_gpu_for(&model_id, &version) || metrics.gpu_memory_available())
+}
+
+fn start_warmup(config: &WorkerConfig, runtime: &mut Option<Runtime>, metrics: &Telemetry, active: &mut Option<Active>) -> Result<()> {
+    if active.is_some() || !runtime.as_ref().is_some_and(|runtime| can_prepare_idle(config, runtime, metrics)) {
+        return Ok(());
+    }
     let owned = runtime.as_ref().context("Runtime missing")?;
-    let inventory = owned.inventory();
-    let Some(model) = inventory.as_array().and_then(|models| models.iter().find(|model|model["active"]!=false && model["resource_class"]=="endpoint").or_else(|| models.iter().find(|model|model["active"]!=false))) else {
+    let Some((model_id, version)) = idle_model(config, owned) else {
         return Ok(());
     };
-    let model_id = model["model_id"]
-        .as_str()
-        .context("Invalid model")?
-        .to_owned();
-    let version = model["version"]
-        .as_str()
-        .context("Invalid version")?
-        .to_owned();
     let mut owned = runtime.take().context("Runtime missing")?;
     let requires_gpu = owned.requires_gpu_for(&model_id, &version);
     let cancel = CancellationToken::new();
