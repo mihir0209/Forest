@@ -165,6 +165,12 @@ with bounded nonempty input, optional voice, speed 0.25–4, and output `mp3`
 (default), `wav`, `flac`, `aac`, `opus` or `ogg`. Raw PCM has no independently
 verifiable container signature and is rejected. Endpoint images return JSON
 media references to clients even when the upstream returns inline `b64_json`.
+An explicit image `output_format` (`png`, `jpeg`, or `webp`) must match the
+detected artifact format for binary, inline base64, and approved URL outputs.
+Unsupported provider formats fail the attempt rather than count as successful
+requested output; the worker never relabels, transcodes, or resubmits generation
+to satisfy the format. Omitting `output_format` or setting it to `null` preserves
+format detection from the returned bytes and validated media type.
 
 Video upstream status responses must have the same finite alphanumeric/`_`/`-`
 ID and a known status: `queued`, `pending`, `processing`, `in_progress`,
