@@ -4086,12 +4086,21 @@ pub async fn create_key_handler(
         }
     }
 
-    let hex_part = format!("{:x}", chrono::Utc::now().timestamp_micros());
-    let id = payload
-        .get("id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("key-{}", &hex_part[..hex_part.len().min(8)]));
+    let id = match payload.get("id").and_then(|v| v.as_str()) {
+        Some(id) => id.to_string(),
+        None => {
+            use ring::rand::SecureRandom;
+            let mut random_bytes = [0u8; 16];
+            if ring::rand::SystemRandom::new().fill(&mut random_bytes).is_err() {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": "Unable to generate API key ID"})),
+                ).into_response();
+            }
+            let suffix: String = random_bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("key-{suffix}")
+        }
+    };
 
     let mut custom_key_val = None;
     if let Some(custom_key) = payload.get("key").and_then(|v| v.as_str()).map(|s| s.trim()) {
@@ -7452,6 +7461,51 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn test_create_key_automatic_ids_preserve_both_keys() {
+        let db = Database::open_in_memory().unwrap();
+        let config = Arc::new(Config::default());
+        let combo_tracker = crate::combo_router::ComboTracker::new();
+        let state = AppState {
+            config: config.clone(),
+            db: db.clone(),
+            proxy: Arc::new(ProxyService::new()),
+            original: crate::original::Original::empty(),
+            circuit_breaker: Arc::clone(&combo_tracker.circuit_breakers),
+            combo_tracker,
+            token_cache: crate::cache::TokenCache::default(),
+            console_buffer: ConsoleLogBuffer::new(),
+            rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)),
+        };
+        let mut created = Vec::new();
+        for name in ["First key", "Second key"] {
+            let response = create_key_handler(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(json!({"name": name})),
+            ).await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            created.push(serde_json::from_slice::<serde_json::Value>(&body).unwrap());
+        }
+        assert_ne!(created[0]["id"], created[1]["id"]);
+        for key in &created {
+            let id = key["id"].as_str().unwrap();
+            let raw_key = key["key"].as_str().unwrap();
+            assert_eq!(db.get_api_key_by_id(id).unwrap().unwrap().key, raw_key);
+            let mut headers = HeaderMap::new();
+            headers.insert(header::AUTHORIZATION, format!("Bearer {raw_key}").parse().unwrap());
+            assert_eq!(authenticate(&headers, &db).unwrap().id, id);
+        }
+        let response = create_key_handler(
+            State(state),
+            HeaderMap::new(),
+            Json(json!({"name": "Explicit key", "id": "key-user-supplied"})),
+        ).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert!(db.get_api_key_by_id("key-user-supplied").unwrap().is_some());
+    }
 
     #[tokio::test]
     async fn test_health_check() {
