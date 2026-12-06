@@ -98,6 +98,89 @@ pub struct ImageGenerationError {
     pub error_type: String,
 }
 
+fn normalize_image_output_format(
+    output_format: Option<&str>,
+) -> Result<Option<&'static str>, ImageGenerationError> {
+    let Some(format) = output_format else {
+        return Ok(None);
+    };
+
+    match format.trim().to_ascii_lowercase().as_str() {
+        "png" => Ok(Some("png")),
+        "jpeg" | "jpg" => Ok(Some("jpeg")),
+        "webp" => Ok(Some("webp")),
+        _ => Err(ImageGenerationError {
+            status: StatusCode::BAD_REQUEST,
+            message: format!("Unsupported image output_format: {format}"),
+            error_type: "invalid_request_error".to_string(),
+        }),
+    }
+}
+
+fn validate_image_output_format(
+    requested_format: Option<&str>,
+    response: &ImageGenerationResponse,
+) -> Result<(), ImageGenerationError> {
+    let Some(format) = normalize_image_output_format(requested_format)? else {
+        return Ok(());
+    };
+
+    for image in &response.data {
+        if let Some(encoded) = image.b64_json.as_deref() {
+            let encoded = encoded
+                .find(";base64,")
+                .map(|index| &encoded[index + 8..])
+                .unwrap_or(encoded)
+                .trim();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| ImageGenerationError {
+                    status: StatusCode::BAD_GATEWAY,
+                    message: "Upstream image data was not valid base64".to_string(),
+                    error_type: "upstream_format_error".to_string(),
+                })?;
+            if !crate::media::validation::valid_magic(format, &bytes) {
+                return Err(ImageGenerationError {
+                    status: StatusCode::BAD_GATEWAY,
+                    message: format!(
+                        "Upstream image bytes do not match requested output_format {format}"
+                    ),
+                    error_type: "upstream_format_error".to_string(),
+                });
+            }
+        } else if image.url.is_some() {
+            return Err(ImageGenerationError {
+                status: StatusCode::BAD_GATEWAY,
+                message: format!(
+                    "Cannot verify requested output_format {format} from an upstream image URL"
+                ),
+                error_type: "upstream_format_error".to_string(),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_binary_output_format(
+    requested_format: Option<&str>,
+    bytes: &[u8],
+) -> Result<(), ImageGenerationError> {
+    let Some(format) = normalize_image_output_format(requested_format)? else {
+        return Ok(());
+    };
+    if !crate::media::validation::valid_magic(format, bytes) {
+        return Err(ImageGenerationError {
+            status: StatusCode::BAD_GATEWAY,
+            message: format!(
+                "Upstream image bytes do not match requested output_format {format}"
+            ),
+            error_type: "upstream_format_error".to_string(),
+        });
+    }
+    Ok(())
+}
+
 // ============================================================================
 // Helper Functions
 // ============================================================================
@@ -688,6 +771,11 @@ pub async fn execute_image_generation(
     req: &ImageGenerationRequest,
     binary_output: bool,
 ) -> Result<ImageGenerationExecutionResult, ImageGenerationError> {
+    let mut normalized_request = req.clone();
+    normalized_request.output_format =
+        normalize_image_output_format(req.output_format.as_deref())?.map(ToString::to_string);
+    let req = &normalized_request;
+
     match provider {
         ResolvedImageProvider::Cloudflare {
             url,
@@ -733,6 +821,7 @@ pub async fn execute_image_generation(
             })?;
 
             if content_type.starts_with("image/") {
+                validate_binary_output_format(req.output_format.as_deref(), &bytes)?;
                 if binary_output {
                     let mime = detect_image_mime_type(&bytes);
                     return Ok(ImageGenerationExecutionResult::Binary {
@@ -770,6 +859,8 @@ pub async fn execute_image_generation(
                     message: e,
                     error_type: "upstream_error".to_string(),
                 })?;
+
+            validate_image_output_format(req.output_format.as_deref(), &norm_resp)?;
 
             if req.response_format.as_deref() == Some("url") {
                 for item in &mut norm_resp.data {
@@ -849,6 +940,7 @@ pub async fn execute_image_generation(
             })?;
 
             if content_type.starts_with("image/") {
+                validate_binary_output_format(req.output_format.as_deref(), &bytes)?;
                 if binary_output {
                     let mime = detect_image_mime_type(&bytes);
                     return Ok(ImageGenerationExecutionResult::Binary {
@@ -878,6 +970,8 @@ pub async fn execute_image_generation(
                     ),
                     error_type: "upstream_error".to_string(),
                 })?;
+
+            validate_image_output_format(req.output_format.as_deref(), &norm_resp)?;
 
             if binary_output {
                 if let Some((raw_bytes, mime)) = extract_binary_bytes_from_response(&norm_resp) {
@@ -1006,7 +1100,7 @@ pub async fn image_generations_handler(
     };
 
     // 2. Parse request JSON body
-    let req: ImageGenerationRequest = match serde_json::from_slice(&body) {
+    let mut req: ImageGenerationRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => {
             return create_error_response(
@@ -1014,6 +1108,13 @@ pub async fn image_generations_handler(
                 &format!("Invalid JSON request body: {}", e),
                 "invalid_request_error",
             );
+        }
+    };
+
+    req.output_format = match normalize_image_output_format(req.output_format.as_deref()) {
+        Ok(format) => format.map(ToString::to_string),
+        Err(err) => {
+            return create_error_response(err.status, &err.message, &err.error_type);
         }
     };
 
@@ -1426,6 +1527,237 @@ mod tests {
         let (extracted_bytes, mime) = extract_binary_bytes_from_response(&resp).unwrap();
         assert_eq!(extracted_bytes, bytes);
         assert_eq!(mime, "image/png");
+    }
+
+    async fn local_image_response_server(
+        content_type: &'static str,
+        body: Vec<u8>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+        use axum::{routing::any, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let request_counter = requests.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/",
+            any(move || {
+                let request_counter = request_counter.clone();
+                let body = body.clone();
+                async move {
+                    request_counter.fetch_add(1, Ordering::SeqCst);
+                    axum::http::Response::builder()
+                        .header(header::CONTENT_TYPE, content_type)
+                        .body(Body::from(body))
+                        .unwrap()
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{address}/"), requests, server)
+    }
+
+    fn local_provider(url: String, cloudflare: bool) -> ResolvedImageProvider {
+        if cloudflare {
+            ResolvedImageProvider::Cloudflare {
+                url,
+                api_key: None,
+                model: "@cf/test/image".to_string(),
+            }
+        } else {
+            ResolvedImageProvider::OpenAICompatible {
+                url,
+                api_key: None,
+                model: "test-image".to_string(),
+                headers: None,
+            }
+        }
+    }
+
+    fn image_request(output_format: Option<&str>) -> ImageGenerationRequest {
+        ImageGenerationRequest {
+            model: Some("test-image".to_string()),
+            prompt: "synthetic test image".to_string(),
+            n: None,
+            size: None,
+            quality: None,
+            response_format: None,
+            style: None,
+            output_format: output_format.map(ToString::to_string),
+            extra: HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_output_format_validates_binary_upstream_bytes_for_both_providers() {
+        let client = reqwest::Client::new();
+        let png = b"\x89PNG\r\n\x1a\nsynthetic png".to_vec();
+        let jpeg = b"\xff\xd8\xffsynthetic jpeg".to_vec();
+        let webp = b"RIFF\0\0\0\0WEBPsynthetic webp".to_vec();
+
+        for cloudflare in [false, true] {
+            for (format, bytes, content_type, should_succeed) in [
+                (Some("png"), png.clone(), "image/png", true),
+                (Some("png"), jpeg.clone(), "image/jpeg", false),
+                (Some("jpeg"), jpeg.clone(), "image/jpeg", true),
+                (Some("webp"), webp.clone(), "image/webp", true),
+            ] {
+                let (url, _, server) = local_image_response_server(content_type, bytes).await;
+                let result = execute_image_generation(
+                    &client,
+                    &local_provider(url, cloudflare),
+                    &image_request(format),
+                    true,
+                )
+                .await;
+                assert_eq!(
+                    result.is_ok(),
+                    should_succeed,
+                    "cloudflare={cloudflare}, format={format:?}"
+                );
+                server.abort();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_output_format_validates_inline_base64_for_both_providers() {
+        let client = reqwest::Client::new();
+        let png_b64 = base64::engine::general_purpose::STANDARD
+            .encode(b"\x89PNG\r\n\x1a\nsynthetic png");
+        let jpeg_b64 = base64::engine::general_purpose::STANDARD
+            .encode(b"\xff\xd8\xffsynthetic jpeg");
+        let webp_b64 = base64::engine::general_purpose::STANDARD
+            .encode(b"RIFF\0\0\0\0WEBPsynthetic webp");
+
+        for cloudflare in [false, true] {
+            for (format, encoded, should_succeed) in [
+                ("png", png_b64.clone(), true),
+                ("png", jpeg_b64.clone(), false),
+                ("webp", webp_b64.clone(), true),
+            ] {
+                let json = if cloudflare {
+                    json!({"result": {"image": encoded}})
+                } else {
+                    json!({"created": 1, "data": [{"b64_json": encoded}]})
+                };
+                let (url, _, server) = local_image_response_server(
+                    "application/json",
+                    serde_json::to_vec(&json).unwrap(),
+                )
+                .await;
+                let result = execute_image_generation(
+                    &client,
+                    &local_provider(url, cloudflare),
+                    &image_request(Some(format)),
+                    false,
+                )
+                .await;
+                assert_eq!(
+                    result.is_ok(),
+                    should_succeed,
+                    "cloudflare={cloudflare}, format={format}"
+                );
+                server.abort();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_output_format_rejects_url_only_responses_without_fetching() {
+        use std::sync::atomic::Ordering;
+
+        let client = reqwest::Client::new();
+        for cloudflare in [false, true] {
+            let response =
+                json!({"created": 1, "data": [{"url": "http://127.0.0.1:1/unverified.png"}]});
+            let (url, requests, server) = local_image_response_server(
+                "application/json",
+                serde_json::to_vec(&response).unwrap(),
+            )
+            .await;
+            let result = execute_image_generation(
+                &client,
+                &local_provider(url, cloudflare),
+                &image_request(Some("png")),
+                true,
+            )
+            .await;
+            let error = result.unwrap_err();
+            assert!(error.message.contains("Cannot verify requested output_format"));
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            server.abort();
+        }
+    }
+
+    #[test]
+    fn explicit_output_format_aliases_are_normalized_and_unsupported_values_rejected() {
+        assert_eq!(
+            normalize_image_output_format(Some(" PNG ")).unwrap(),
+            Some("png")
+        );
+        assert_eq!(
+            normalize_image_output_format(Some("JPG")).unwrap(),
+            Some("jpeg")
+        );
+        assert_eq!(
+            normalize_image_output_format(Some("jpeg")).unwrap(),
+            Some("jpeg")
+        );
+        assert_eq!(
+            normalize_image_output_format(Some("webp")).unwrap(),
+            Some("webp")
+        );
+        assert_eq!(normalize_image_output_format(None).unwrap(), None);
+        assert_eq!(
+            normalize_image_output_format(Some("gif")).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn unsupported_output_format_is_rejected_before_upstream_request() {
+        use std::sync::atomic::Ordering;
+
+        let client = reqwest::Client::new();
+        for cloudflare in [false, true] {
+            let (url, requests, server) = local_image_response_server("image/png", vec![]).await;
+            let result = execute_image_generation(
+                &client,
+                &local_provider(url, cloudflare),
+                &image_request(Some("gif")),
+                false,
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(result.unwrap_err().status, StatusCode::BAD_REQUEST);
+            assert_eq!(requests.load(Ordering::SeqCst), 0);
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn omitted_output_format_keeps_accepting_detectable_upstream_format() {
+        let client = reqwest::Client::new();
+        let jpeg = b"\xff\xd8\xffsynthetic jpeg".to_vec();
+        let (url, _, server) = local_image_response_server("image/jpeg", jpeg.clone()).await;
+        let result = execute_image_generation(
+            &client,
+            &local_provider(url, false),
+            &image_request(None),
+            true,
+        )
+        .await
+        .unwrap();
+        match result {
+            ImageGenerationExecutionResult::Binary { bytes, content_type } => {
+                assert_eq!(bytes, jpeg);
+                assert_eq!(content_type, "image/jpeg");
+            }
+            _ => panic!("expected binary image response"),
+        }
+        server.abort();
     }
 
     #[test]
