@@ -833,9 +833,13 @@ pub async fn execute_image_generation(
                     if req.response_format.as_deref() == Some("url") {
                         if let Some(item) = norm_resp.data.first_mut() {
                             if let Some(b64) = item.b64_json.take() {
+                                let mime = base64::engine::general_purpose::STANDARD
+                                    .decode(b64.trim())
+                                    .map(|bytes| detect_image_mime_type(&bytes))
+                                    .unwrap_or("image/png");
                                 item.url = Some(format!(
                                     "data:{};base64,{}",
-                                    detect_image_mime_type(&bytes),
+                                    mime,
                                     b64
                                 ));
                             }
@@ -866,7 +870,11 @@ pub async fn execute_image_generation(
                 for item in &mut norm_resp.data {
                     if item.url.is_none() && item.b64_json.is_some() {
                         let b64 = item.b64_json.take().unwrap();
-                        item.url = Some(format!("data:image/png;base64,{}", b64));
+                        let mime = base64::engine::general_purpose::STANDARD
+                            .decode(b64.trim())
+                            .map(|bytes| detect_image_mime_type(&bytes))
+                            .unwrap_or("image/png");
+                        item.url = Some(format!("data:{};base64,{}", mime, b64));
                     }
                 }
             }
@@ -1661,6 +1669,49 @@ mod tests {
                 );
                 server.abort();
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn cloudflare_url_response_uses_verified_inline_image_mime() {
+        let client = reqwest::Client::new();
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .encode(b"\xff\xd8\xffsynthetic jpeg");
+        let webp = base64::engine::general_purpose::STANDARD
+            .encode(b"RIFF\0\0\0\0WEBPsynthetic webp");
+
+        for (format, encoded, expected_mime) in [
+            ("jpeg", jpeg, "image/jpeg"),
+            ("webp", webp, "image/webp"),
+        ] {
+            let response = json!({"result": {"image": encoded}});
+            let (url, _, server) = local_image_response_server(
+                "application/json",
+                serde_json::to_vec(&response).unwrap(),
+            )
+            .await;
+            let mut request = image_request(Some(format));
+            request.response_format = Some("url".to_string());
+            let result = execute_image_generation(
+                &client,
+                &local_provider(url, true),
+                &request,
+                false,
+            )
+            .await
+            .unwrap();
+
+            match result {
+                ImageGenerationExecutionResult::Json(response) => {
+                    assert_eq!(
+                        response.data[0].url.as_deref().unwrap().split(',').next(),
+                        Some(format!("data:{expected_mime};base64").as_str())
+                    );
+                    assert!(response.data[0].b64_json.is_none());
+                }
+                _ => panic!("expected JSON image response"),
+            }
+            server.abort();
         }
     }
 
