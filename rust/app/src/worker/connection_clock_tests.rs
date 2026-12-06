@@ -5,6 +5,29 @@ fn master() -> chrono::DateTime<chrono::FixedOffset> {
 }
 
 #[test]
+fn delayed_assignment_uses_durable_expiry_instead_of_a_fresh_duration() {
+    let auth_sent = Instant::now();
+    let clock = SessionClock::new(&master().to_rfc3339(), auth_sent).unwrap();
+    let expiry = (master() + chrono::Duration::seconds(20)).to_rfc3339();
+    let deadline = auth_sent + Duration::from_secs(60);
+    assert_eq!(
+        clock.assignment_lease_at(&expiry, deadline, auth_sent + Duration::from_secs(12)).unwrap(),
+        auth_sent + Duration::from_secs(20),
+        "delayed assignment cannot extend the durable reservation"
+    );
+}
+
+#[test]
+fn delayed_assignment_cannot_revive_an_expired_durable_lease() {
+    let auth_sent = Instant::now();
+    let clock = SessionClock::new(&master().to_rfc3339(), auth_sent).unwrap();
+    let expiry = (master() + chrono::Duration::seconds(20)).to_rfc3339();
+    for elapsed in [20, 21, 25, 40] {
+        assert!(clock.assignment_lease_at(&expiry, auth_sent + Duration::from_secs(60), auth_sent + Duration::from_secs(elapsed)).is_err(), "expired assignment must fail closed at session second {elapsed}");
+    }
+}
+
+#[test]
 fn master_deadlines_ignore_worker_wall_clock_offsets() {
     let auth_sent = Instant::now();
     for master_offset_ms in [-32_700, 0, 32_700] {
@@ -40,7 +63,6 @@ fn delayed_auth_and_frames_cannot_restart_the_absolute_lease_budget() {
             .unwrap(),
         auth_sent + Duration::from_secs(20)
     );
-    let issued = (master() + chrono::Duration::seconds(5)).to_rfc3339();
     let job_deadline = auth_sent + Duration::from_secs(60);
     for delay in [3, 7, 12, 19] {
         assert_eq!(
@@ -59,40 +81,27 @@ fn delayed_auth_and_frames_cannot_restart_the_absolute_lease_budget() {
         assert_eq!(
             clock
                 .assignment_lease_at(
-                    &issued,
-                    20,
+                    &expires,
                     job_deadline,
                     auth_sent + Duration::from_secs(delay)
                 )
                 .unwrap(),
-            auth_sent + Duration::from_secs(25)
+            auth_sent + Duration::from_secs(20)
         );
     }
     assert!(
         clock
             .assignment_lease_at(
-                &issued,
-                20,
+                &expires,
                 job_deadline,
                 auth_sent + Duration::from_secs(25)
-            )
-            .is_err()
-    );
-    assert!(
-        clock
-            .assignment_lease_at(
-                &(master() + chrono::Duration::seconds(1)).to_rfc3339(),
-                5,
-                job_deadline,
-                auth_sent,
             )
             .is_err()
     );
     assert_eq!(
         clock
             .assignment_lease_at(
-                &issued,
-                20,
+                &expires,
                 auth_sent + Duration::from_secs(18),
                 auth_sent + Duration::from_secs(12)
             )
@@ -115,24 +124,23 @@ fn invalid_expired_and_excessive_master_deadlines_fail_closed() {
         assert!(clock.deadline_at(&expiry, 20, auth_sent).is_err());
     }
     let deadline = auth_sent + Duration::from_secs(60);
-    for seconds in [0, 21, u64::MAX] {
+    for expiry in [
+        "invalid".to_owned(),
+        master().to_rfc3339(),
+        (master() - chrono::Duration::seconds(1)).to_rfc3339(),
+        (master() + chrono::Duration::seconds(21)).to_rfc3339(),
+    ] {
         assert!(
             clock
-                .assignment_lease_at(&master().to_rfc3339(), seconds, deadline, auth_sent)
+                .assignment_lease_at(&expiry, deadline, auth_sent)
                 .is_err()
         );
     }
     assert!(
         clock
-            .assignment_lease_at("invalid", 20, deadline, auth_sent)
-            .is_err()
-    );
-    assert!(
-        clock
             .assignment_lease_at(
                 &(master() + chrono::Duration::seconds(1)).to_rfc3339(),
-                20,
-                deadline,
+                auth_sent,
                 auth_sent
             )
             .is_err()

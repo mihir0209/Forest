@@ -201,7 +201,7 @@ impl Cluster {
             let attempt = protocol::identifier();
             let lease = protocol::identifier();
             transaction.execute("INSERT INTO job_attempts(attempt_id,job_id,attempt_no,worker_id,session_id,status) SELECT $1,$2,COALESCE(max(attempt_no),0)+1,$3,$4,'RESERVED' FROM job_attempts WHERE job_id=$2", &[&attempt,&id,&worker_id,&session]).await?;
-            transaction.execute("INSERT INTO resource_leases(lease_id,worker_id,attempt_id,slots_reserved,vram_mb_reserved,expires_at,resource_class) SELECT $1,$2,$3,1,$4,LEAST(deadline_at,now()+interval '20 seconds'),$6 FROM jobs WHERE id=$5", &[&lease,&worker_id,&attempt,&vram,&id,&resource_class]).await?;
+            let lease_expires_at: String = transaction.query_one("INSERT INTO resource_leases(lease_id,worker_id,attempt_id,slots_reserved,vram_mb_reserved,expires_at,resource_class) SELECT $1,$2,$3,1,$4,LEAST(deadline_at,now()+interval '20 seconds'),$6 FROM jobs WHERE id=$5 RETURNING json_build_object('expires_at',expires_at)->>'expires_at'", &[&lease,&worker_id,&attempt,&vram,&id,&resource_class]).await?.get(0);
             transaction
                 .execute("UPDATE jobs SET status='RESERVED' WHERE id=$1", &[&id])
                 .await?;
@@ -217,7 +217,7 @@ impl Cluster {
             let deadline = chrono::DateTime::<chrono::Utc>::from_timestamp(job.get(4), 0)
                 .ok_or_else(|| anyhow::anyhow!("invalid stored deadline"))?
                 .to_rfc3339();
-            let assignment = json!({"job_id":id,"worker_id":worker_id,"session_id":session,"attempt_id":attempt,"lease_id":lease,"model_id":model,"model_version":version,"request":request,"deadline_at":deadline,"lease_seconds":20});
+            let assignment = json!({"job_id":id,"worker_id":worker_id,"session_id":session,"attempt_id":attempt,"lease_id":lease,"model_id":model,"model_version":version,"request":request,"deadline_at":deadline,"lease_seconds":20,"lease_expires_at":lease_expires_at});
             transaction.commit().await?;
             let _ = self.events_tx.send(());
             return Ok(Some(assignment));

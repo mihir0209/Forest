@@ -137,6 +137,47 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn delayed_reservation_assignment_exposes_the_exact_durable_expiry() {
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    fixture.worker("PC01", Some(true), None, 1).await;
+    fixture.submit("text", 100).await;
+    let pool = fixture.backend.cluster_pool();
+    let mut blocker = pool.acquire().await.unwrap();
+    let blocker_pid: i32 = blocker.client().query_one("SELECT pg_backend_pid()", &[]).await.unwrap().get(0);
+    let transaction = blocker.client_mut().transaction().await.unwrap();
+    transaction.query_one("SELECT owner_id FROM cluster_master WHERE singleton FOR UPDATE", &[]).await.unwrap();
+    let cluster = fixture.cluster.clone();
+    let reservation = tokio::spawn(async move { cluster.reserve().await });
+    let observer = pool.acquire().await.unwrap();
+    let blocked_at: String = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if let Some(row) = observer.client().query_opt("SELECT to_char(xact_start AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) AND query LIKE 'SELECT owner_id FROM cluster_master%'", &[&blocker_pid]).await.unwrap() {
+                break row.get(0);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.expect("reservation must wait on the master ownership row lock");
+    observer.client().batch_execute("SELECT pg_sleep(0.2)").await.unwrap();
+    transaction.rollback().await.unwrap();
+    let assignment = tokio::time::timeout(std::time::Duration::from_secs(3), reservation).await.unwrap().unwrap().unwrap().unwrap();
+    let lease_id = assignment["lease_id"].as_str().unwrap();
+    let durable_expiry: String = observer.client().query_one("SELECT to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM resource_leases WHERE lease_id=$1", &[&lease_id]).await.unwrap().get(0);
+    let durable_expiry = chrono::DateTime::parse_from_rfc3339(&durable_expiry).unwrap();
+    let transaction_start = chrono::DateTime::parse_from_rfc3339(&blocked_at).unwrap();
+    assert_eq!(durable_expiry - transaction_start, chrono::Duration::seconds(20));
+    let dispatched = ninerouter::cluster::protocol::envelope("JOB_ASSIGN", assignment["session_id"].as_str().unwrap(), assignment.clone());
+    let dispatched_at = chrono::DateTime::parse_from_rfc3339(dispatched["ts"].as_str().unwrap()).unwrap();
+    assert!(dispatched_at + chrono::Duration::seconds(20) - durable_expiry >= chrono::Duration::milliseconds(200));
+    let advertised = assignment["lease_expires_at"].as_str().map(chrono::DateTime::parse_from_rfc3339).transpose().unwrap();
+    assert_eq!(advertised, Some(durable_expiry), "dispatch must expose the inserted lease expiry, including time lost waiting for the database lock");
+    drop(observer);
+    drop(blocker);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn ranking_uses_actual_durable_throughput_but_loaded_and_eligibility_win() {
     let Some(fixture) = Fixture::new().await else {
         return;

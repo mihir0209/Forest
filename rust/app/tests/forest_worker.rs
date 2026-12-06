@@ -183,7 +183,7 @@ async fn live_native_embedding_assignment_completes_with_contiguous_seq_and_no_t
         assert_eq!(registered.data["runtime_healthy"],false);
         socket.send(Message::Text(protocol::envelope("RECONCILE","embedding-session",json!({"attempts":[],"unknown_attempt_action":"cancel"})).to_string().into())).await.unwrap();
         loop {let heartbeat=receive(&mut socket).await;assert_eq!(heartbeat.kind,"HEARTBEAT");if heartbeat.data["runtime_healthy"]==true {break;}}
-        let assignment=|attempt:&str,workload:&str|protocol::envelope("JOB_ASSIGN","embedding-session",json!({"worker_id":"PC01","job_id":attempt,"attempt_id":attempt,"lease_id":attempt,"model_id":"tree","model_version":"v1","request":{"workload":workload,"input":{"model":"spoofed","input":["tree","forest"],"dimensions":3}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339(),"lease_seconds":20}));
+        let assignment=|attempt:&str,workload:&str|protocol::envelope("JOB_ASSIGN","embedding-session",json!({"worker_id":"PC01","job_id":attempt,"attempt_id":attempt,"lease_id":attempt,"model_id":"tree","model_version":"v1","request":{"workload":workload,"input":{"model":"spoofed","input":["tree","forest"],"dimensions":3}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339(),"lease_seconds":20,"lease_expires_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339()}));
         socket.send(Message::Text(assignment("wrong-workload","text").to_string().into())).await.unwrap();
         let rejected=receive(&mut socket).await;assert_eq!(rejected.kind,"JOB_REJECT");assert_eq!(rejected.data["seq"],1);
         socket.send(Message::Text(assignment("embedding-attempt","embedding").to_string().into())).await.unwrap();
@@ -503,7 +503,7 @@ async fn control_reconnect_persists_exchange_registers_honestly_and_deduplicates
                 let assignment = protocol::envelope(
                     "JOB_ASSIGN",
                     session,
-                    json!({"worker_id":"PC01","job_id":"job-a","attempt_id":"attempt-a","lease_id":"lease-a","model_id":"missing","model_version":"v1","request":{"workload":"text","input":{"messages":[]}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339(),"lease_seconds":20}),
+                    json!({"worker_id":"PC01","job_id":"job-a","attempt_id":"attempt-a","lease_id":"lease-a","model_id":"missing","model_version":"v1","request":{"workload":"text","input":{"messages":[]}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339(),"lease_seconds":20,"lease_expires_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339()}),
                 );
                 ws.send(Message::Text(assignment.to_string().into()))
                     .await
@@ -584,7 +584,7 @@ async fn live_worker_reports_monotonic_timing_separately_from_completion_result(
         assert_eq!(heartbeat.kind, "HEARTBEAT");
         assert_eq!(heartbeat.data["runtime_healthy"], true);
         assert_eq!(heartbeat.data["os_info"], std::env::consts::OS);
-        ws.send(Message::Text(protocol::envelope("JOB_ASSIGN", "timing-session", json!({"worker_id":"PC01","job_id":"timing-job","attempt_id":"timing-attempt","lease_id":"timing-lease","model_id":"tree","model_version":"v1","request":{"workload":"text","input":{"messages":[{"role":"user","content":"hello"}],"max_tokens":10}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339(),"lease_seconds":20})).to_string().into())).await.unwrap();
+        ws.send(Message::Text(protocol::envelope("JOB_ASSIGN", "timing-session", json!({"worker_id":"PC01","job_id":"timing-job","attempt_id":"timing-attempt","lease_id":"timing-lease","model_id":"tree","model_version":"v1","request":{"workload":"text","input":{"messages":[{"role":"user","content":"hello"}],"max_tokens":10}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339(),"lease_seconds":20,"lease_expires_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339()})).to_string().into())).await.unwrap();
         let mut seq = 0;
         let mut saw_tokens = false;
         loop {
@@ -907,7 +907,7 @@ async fn live_attempt_keeps_heartbeats_handles_cancel_and_fences_reconnect() {
             protocol::envelope(
                 "JOB_ASSIGN",
                 "session-1",
-                json!({"worker_id":"PC01","job_id":attempt,"attempt_id":attempt,"lease_id":attempt,"model_id":"tree","model_version":"v1","request":{"workload":"text","input":{"messages":[],"max_tokens":10}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(45)).to_rfc3339(),"lease_seconds":20}),
+                json!({"worker_id":"PC01","job_id":attempt,"attempt_id":attempt,"lease_id":attempt,"model_id":"tree","model_version":"v1","request":{"workload":"text","input":{"messages":[],"max_tokens":10}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(45)).to_rfc3339(),"lease_seconds":20,"lease_expires_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339()}),
             )
         };
         let first = assignment("attempt-1");

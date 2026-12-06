@@ -250,7 +250,7 @@ async fn skewed_active_job(master_offset_ms: i64) {
     socket.send(frame("JOB_ASSIGN", json!({
         "worker_id":"PC01","job_id":"clock-job","attempt_id":"clock-attempt","lease_id":"clock-lease",
         "model_id":"clock-endpoint","model_version":"v1","request":{"workload":"text","input":{"messages":[{"role":"user","content":"wait for renewed leases"}],"max_tokens":16}},
-        "deadline_at":(master_now()+chrono::Duration::seconds(60)).to_rfc3339(),"lease_seconds":20
+        "deadline_at":(master_now()+chrono::Duration::seconds(60)).to_rfc3339(),"lease_seconds":20,"lease_expires_at":(master_now()+chrono::Duration::seconds(20)).to_rfc3339()
     }))).await.unwrap();
     let started = Instant::now();
     let mut accepted = 0;

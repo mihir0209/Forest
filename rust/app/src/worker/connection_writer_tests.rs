@@ -358,6 +358,67 @@ async fn completion_expiring_during_durable_sequence_reservation_leaves_no_wire_
 
 #[cfg(unix)]
 #[tokio::test]
+async fn invalid_initial_assignment_expiries_never_start_execution() {
+    use crate::worker::runtime::Runtime;
+    use tokio_stream::wrappers::UnboundedReceiverStream;
+    let mut unsafe_assignments = Vec::new();
+    for (label, expiry) in [
+        ("missing", None),
+        ("malformed", Some(json!("malformed"))),
+        ("expired", Some(json!((chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339()))),
+        ("excessive", Some(json!((chrono::Utc::now() + chrono::Duration::seconds(120)).to_rfc3339()))),
+    ] {
+        let fixture = fixture::Fixture::new("hang").await;
+        let healthy = Arc::new(AtomicBool::new(false));
+        let runtime = Runtime::new(fixture.config.clone(), healthy.clone()).await.unwrap();
+        let metrics = watch::channel(Telemetry::sample(&fixture.root).await).1;
+        let mut journal = Journal::open(&fixture.root.join("state/operations.sqlite")).unwrap();
+        let (control, source) = mpsc::unbounded_channel();
+        let (started, mut frames) = mpsc::unbounded_channel();
+        let shutdown = CancellationToken::new();
+        let stop = shutdown.clone();
+        let config = fixture.config.clone();
+        let mut task = tokio::spawn(async move {
+            let mut runtime = Some(runtime);
+            let result = super::super::registered_session(
+                &config,
+                "session".into(),
+                super::super::SessionClock::new(&chrono::Utc::now().to_rfc3339(), Instant::now()).unwrap(),
+                Arc::new(zeroize::Zeroizing::new("test-credential".into())),
+                DelayedSink { hold: Arc::new(Hold::default()), hold_after: usize::MAX, sent: 0, started },
+                UnboundedReceiverStream::new(source),
+                &mut runtime, &mut journal, &metrics, &healthy, &stop, None, Vec::new(),
+            ).await;
+            if let Some(runtime) = runtime.as_mut() { runtime.stop().await; }
+            result
+        });
+        let send_control = |kind: &str, data| {
+            control.send(Ok(Message::Text(protocol::envelope(kind, "session", data).to_string().into()))).unwrap();
+        };
+        send_control("RECONCILE", json!({"attempts":[],"unknown_attempt_action":"cancel"}));
+        let heartbeat = tokio::time::timeout(Duration::from_secs(7), frames.recv()).await.unwrap().unwrap();
+        assert_eq!(heartbeat["type"], "HEARTBEAT");
+        assert_eq!(heartbeat["runtime_healthy"], true);
+        let mut assignment = json!({"worker_id":"PC01","job_id":"job","attempt_id":"attempt","lease_id":"lease","model_id":"tree","model_version":"v1","request":{"workload":"text","input":{"messages":[],"max_tokens":10}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(45)).to_rfc3339(),"lease_seconds":20});
+        if let Some(expiry) = expiry { assignment["lease_expires_at"] = expiry; }
+        send_control("JOB_ASSIGN", assignment);
+        let failed_closed = match tokio::time::timeout(Duration::from_secs(2), &mut task).await {
+            Ok(result) => result.unwrap().is_err(),
+            Err(_) => { shutdown.cancel(); task.await.unwrap().unwrap(); false }
+        };
+        let mut accepted = false;
+        while let Ok(frame) = frames.try_recv() {
+            accepted |= frame["type"] == "JOB_ACCEPT";
+        }
+        if !failed_closed || accepted || fixture.root.join("request.started").exists() {
+            unsafe_assignments.push(label);
+        }
+    }
+    assert!(unsafe_assignments.is_empty(), "invalid durable expiries must fail closed before execution: {unsafe_assignments:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn completed_attempt_stays_cancellable_until_terminal_write_and_cleanup_ack() {
     use crate::worker::runtime::Runtime;
     use tokio_stream::wrappers::UnboundedReceiverStream;
@@ -430,7 +491,7 @@ async fn completed_attempt_stays_cancellable_until_terminal_write_and_cleanup_ac
     send_control("LEASE_RENEW", json!({"leases":[]}));
     send_control(
         "JOB_ASSIGN",
-        json!({"worker_id":"PC01","job_id":"job","attempt_id":"attempt","lease_id":"lease","model_id":"tree","model_version":"v1","request":{"workload":"text","input":{"messages":[],"max_tokens":10}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(45)).to_rfc3339(),"lease_seconds":20}),
+        json!({"worker_id":"PC01","job_id":"job","attempt_id":"attempt","lease_id":"lease","model_id":"tree","model_version":"v1","request":{"workload":"text","input":{"messages":[],"max_tokens":10}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(45)).to_rfc3339(),"lease_seconds":20,"lease_expires_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339()}),
     );
     let accepted = frames.recv().await.unwrap();
     assert_eq!(accepted["type"], "JOB_ACCEPT");

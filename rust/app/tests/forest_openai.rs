@@ -494,7 +494,7 @@ async fn endpoint_worker_session_streams_and_cancels_with_contiguous_sequences()
         protocol::envelope(
             "JOB_ASSIGN",
             "endpoint-session",
-            json!({"worker_id":"endpoint-node","job_id":attempt,"attempt_id":attempt,"lease_id":attempt,"model_id":"endpoint-text","model_version":"v1","request":{"workload":"text","input":input(prompt, true)},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(30)).to_rfc3339(),"lease_seconds":20}),
+            json!({"worker_id":"endpoint-node","job_id":attempt,"attempt_id":attempt,"lease_id":attempt,"model_id":"endpoint-text","model_version":"v1","request":{"workload":"text","input":input(prompt, true)},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(30)).to_rfc3339(),"lease_seconds":20,"lease_expires_at":(chrono::Utc::now()+chrono::Duration::seconds(20)).to_rfc3339()}),
         )
     };
     socket

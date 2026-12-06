@@ -552,8 +552,7 @@ async fn registered_session(
                             }
                             let now = Instant::now();
                             let deadline = clock.deadline_at(frame.data["deadline_at"].as_str().context("Missing deadline")?, 3600, now)?;
-                            let seconds = frame.data["lease_seconds"].as_u64().filter(|seconds| (1..=20).contains(seconds)).context("Invalid lease duration")?;
-                            let (lease, lease_rx) = watch::channel(clock.assignment_lease_at(&frame.ts, seconds, deadline, now)?);
+                            let (lease, lease_rx) = watch::channel(clock.assignment_lease_at(frame.field("lease_expires_at")?, deadline, now)?);
                             let cancel = CancellationToken::new();
                             let fence = writer::Fence { cancel: cancel.clone(), lease: lease.subscribe(), deadline, terminal_started: Arc::new(AtomicBool::new(false)) };
                             let task_cancel = cancel.clone();
@@ -869,17 +868,12 @@ impl SessionClock {
 
     fn assignment_lease_at(
         &self,
-        issued: &str,
-        seconds: u64,
+        timestamp: &str,
         deadline: Instant,
         now: Instant,
     ) -> Result<Instant> {
-        ensure!((1..=20).contains(&seconds), "Invalid lease duration");
-        let expiry = chrono::DateTime::parse_from_rfc3339(issued)?
-            .checked_add_signed(chrono::Duration::seconds(seconds as i64))
-            .context("Excessive master lease")?;
         ensure!(deadline > now, "Expired job deadline");
-        Ok(self.map_deadline(expiry, seconds, now)?.min(deadline))
+        Ok(self.deadline_at(timestamp, 20, now)?.min(deadline))
     }
 
     fn renewal_deadline_at(
