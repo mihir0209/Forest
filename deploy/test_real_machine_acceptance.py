@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -570,6 +571,40 @@ class ProbeTests(unittest.TestCase):
             probe.validate_media_artifact(b"RIFF\x04\0\0\0WAVE", "audio/wav", decoder, decoder_hash)
         with self.assertRaisesRegex(probe.ProbeFailure, "decoder_hash_mismatch"):
             probe.validate_media_artifact(stream.getvalue(), "audio/wav", decoder, "0" * 64)
+
+    def test_pinned_decoder_accepts_mp3_and_rejects_signature_only_audio(self):
+        decoder = shutil.which("ffmpeg")
+        if decoder is None:
+            self.skipTest("ffmpeg is not installed; controller must supply a pinned decoder for native evidence")
+        decoder_hash = hashlib.sha256(Path(decoder).read_bytes()).hexdigest()
+        encoded = subprocess.run(
+            [decoder, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono",
+             "-t", "0.1", "-f", "mp3", "pipe:1"], capture_output=True, timeout=10, check=True,
+        ).stdout
+        for media_type in ("audio/mpeg", "audio/mp3; charset=binary"):
+            result = probe.validate_media_artifact(encoded, media_type, decoder, decoder_hash)
+            self.assertTrue(result["decoded"])
+        with self.assertRaisesRegex(probe.ProbeFailure, "media_decode_failed"):
+            probe.validate_media_artifact(b"ID3signature-only", "audio/mpeg", decoder, decoder_hash)
+
+    def test_audio_probe_preserves_wav_and_allows_explicit_or_default_mp3(self):
+        acceptance = self.acceptance()
+        for audio_format, expected_format, media_type in [
+            ("wav", "wav", "audio/wav"), ("mp3", "mp3", "audio/mpeg"),
+            ("default", None, "audio/mpeg"),
+        ]:
+            with self.subTest(audio_format=audio_format), patch.object(
+                acceptance.client, "request", return_value=(200, {"Content-Type": media_type}, b"audio")
+            ) as request, patch.object(probe, "validate_media_artifact", return_value={"decoded": True}):
+                acceptance.media("audio", set(), "/decoder", "a" * 64, audio_format=audio_format)
+                body = request.call_args.args[2]
+                self.assertEqual(body["model"], "cluster/test@v1")
+                self.assertEqual(body.get("response_format"), expected_format)
+                if expected_format is None:
+                    self.assertNotIn("response_format", body)
+        with patch.object(acceptance.client, "request", return_value=(200, {"Content-Type": "audio/wav"}, b"audio")):
+            with self.assertRaisesRegex(probe.ProbeFailure, "audio_format_mismatch"):
+                acceptance.media("audio", set(), "/decoder", "a" * 64, audio_format="default")
 
 
 if __name__ == "__main__":

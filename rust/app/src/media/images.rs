@@ -449,6 +449,9 @@ pub fn build_openai_image_payload(req: &ImageGenerationRequest, target_model: &s
     if let Some(ref style) = req.style {
         map.insert("style".to_string(), Value::String(style.clone()));
     }
+    if let Some(ref output_format) = req.output_format {
+        map.insert("output_format".to_string(), Value::String(output_format.clone()));
+    }
 
     // Copy remaining extra fields
     for (k, v) in &req.extra {
@@ -1456,6 +1459,19 @@ mod tests {
             Some(&Value::String("b64_json".to_string()))
         );
         assert_eq!(payload.get("style"), Some(&Value::String("vivid".to_string())));
+    }
+
+    #[test]
+    fn image_payload_preserves_supplied_generation_contract() {
+        let input = json!({
+            "model":"requested-image", "prompt":"A forest", "size":"auto", "n":1,
+            "quality":"auto", "background":"auto", "image_detail":"high",
+            "output_format":"png", "watermark":true, "prompt_extend":true
+        });
+        let request: ImageGenerationRequest = serde_json::from_value(input.clone()).unwrap();
+        let mut expected = input;
+        expected["model"] = json!("exact-upstream-image");
+        assert_eq!(build_openai_image_payload(&request, "exact-upstream-image"), expected);
     }
 
     #[test]

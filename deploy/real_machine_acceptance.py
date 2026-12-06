@@ -263,6 +263,8 @@ def validate_media_artifact(payload, media_type, ffmpeg, ffmpeg_sha256):
     signatures = {
         "image/png": lambda value: value.startswith(b"\x89PNG\r\n\x1a\n"),
         "audio/wav": lambda value: len(value) >= 12 and value[:4] == b"RIFF" and value[8:12] == b"WAVE",
+        "audio/mpeg": lambda value: value.startswith(b"ID3") or len(value) >= 2 and value[0] == 0xff and value[1] & 0xe0 == 0xe0 and value[1] & 0x06 != 0,
+        "audio/mp3": lambda value: value.startswith(b"ID3") or len(value) >= 2 and value[0] == 0xff and value[1] & 0xe0 == 0xe0 and value[1] & 0x06 != 0,
         "video/mp4": lambda value: len(value) >= 12 and value[4:8] == b"ftyp",
     }
     require(normalized in signatures, "unsupported_media_type")
@@ -279,7 +281,7 @@ def validate_media_artifact(payload, media_type, ffmpeg, ffmpeg_sha256):
                 artifact.write(payload)
             result = subprocess.run(
                 [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file,pipe",
-                 "-i", filename, "-map", "0:v:0" if normalized != "audio/wav" else "0:a:0",
+                 "-i", filename, "-map", "0:a:0" if normalized.startswith("audio/") else "0:v:0",
                  "-progress", "pipe:1", "-f", "null", "-"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 timeout=30, check=False, text=True,
@@ -704,14 +706,19 @@ class Acceptance:
         require(len(values) <= 8192, "embedding_exceeds_value_limit")
         return {"vector_count": len(data), "value_count": len(values), "finite": True}
 
-    def media(self, modality, approved_origins, ffmpeg, ffmpeg_sha256):
+    def media(self, modality, approved_origins, ffmpeg, ffmpeg_sha256, audio_format="wav"):
         require(modality in {"image", "video", "audio"}, "invalid_media_modality")
         if modality == "audio":
-            status, headers, payload = self.client.request("POST", "/v1/audio/speech", {
-                "model": self.model, "input": self.prompt, "voice": "alloy", "response_format": "wav",
-            })
+            require(audio_format in {"default", "wav", "mp3"}, "unsupported_audio_format")
+            body = {"model": self.model, "input": self.prompt, "voice": "alloy"}
+            if audio_format != "default":
+                body["response_format"] = audio_format
+            status, headers, payload = self.client.request("POST", "/v1/audio/speech", body)
             require(status == 200, "unexpected_http_status_" + str(status))
             content_type = next((value for name, value in headers.items() if name.lower() == "content-type"), "")
+            normalized = content_type.split(";", 1)[0].lower().strip()
+            expected_types = {"audio/wav"} if audio_format == "wav" else {"audio/mpeg", "audio/mp3"}
+            require(normalized in expected_types, "audio_format_mismatch")
             return validate_media_artifact(payload, content_type, ffmpeg, ffmpeg_sha256)
         endpoint = "/v1/images/generations" if modality == "image" else "/v1/videos/generations"
         body = {"model": self.model, "prompt": self.prompt}
@@ -834,6 +841,7 @@ def main():
     parser.add_argument("--mode", choices=["smoke", "queue", "cancel", "modality", "receipt"], default="smoke")
     parser.add_argument("--evidence-kind", choices=["external-api", "fixture"])
     parser.add_argument("--modality", choices=["embedding", "image", "video", "audio"])
+    parser.add_argument("--audio-format", choices=["wav", "mp3", "default"], default="wav")
     parser.add_argument("--receipt")
     parser.add_argument("--report-prefix")
     parser.add_argument("--timeout", type=float, default=75)
@@ -876,7 +884,7 @@ def main():
         else:
             acceptance.check(args.modality + "_generation", lambda: acceptance.media(
                 args.modality, origins, os.environ.get("FOREST_FFMPEG", ""),
-                os.environ.get("FOREST_FFMPEG_SHA256", "")))
+                os.environ.get("FOREST_FFMPEG_SHA256", ""), args.audio_format))
     finally:
         acceptance.cleanup()
     acceptance.report["mode"] = args.mode

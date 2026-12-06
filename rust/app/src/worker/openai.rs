@@ -53,6 +53,7 @@ impl EndpointRuntime {
     }
 
     pub async fn probe(&self) -> Result<()> {
+        self.profile.validate()?;
         let response = self
             .client
             .get(self.url("models"))
@@ -71,8 +72,10 @@ impl EndpointRuntime {
             .as_array()
             .filter(|models| models.len() <= 32_768)
             .context("Endpoint model list malformed")?;
+        ensure!(models.iter().all(|model| model["id"].as_str().is_some_and(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(|character| character.is_control() || character.is_whitespace()))), "Endpoint model list malformed");
         ensure!(
-            models
+            self.profile.model_discovery == crate::worker::endpoint_config::ModelDiscovery::Declared
+                || models
                 .iter()
                 .any(|model| model["id"].as_str() == Some(&self.profile.upstream_model)),
             "Endpoint does not list the exact requested model"

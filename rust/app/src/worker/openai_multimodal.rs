@@ -499,6 +499,49 @@ mod tests {
     }
 
     #[test]
+    fn declared_discovery_is_explicit_digest_bound_and_generation_only() {
+        let mut endpoint = runtime("http://127.0.0.1:8080/v1", vec![]);
+        endpoint.profile.validate().unwrap();
+        let listed_digest = endpoint.profile.digest().unwrap();
+        let mut declared = serde_json::to_value(&endpoint.profile).unwrap();
+        assert!(declared.get("model_discovery").is_none());
+        let mut explicit_listed = declared.clone();
+        explicit_listed["model_discovery"] = json!("listed");
+        assert_eq!(serde_json::from_value::<EndpointProfile>(explicit_listed).unwrap().digest().unwrap(), listed_digest);
+        declared["model_discovery"] = json!("declared");
+        endpoint.profile = serde_json::from_value(declared.clone()).unwrap();
+        endpoint.profile.validate().unwrap();
+        assert_ne!(endpoint.profile.digest().unwrap(), listed_digest);
+        for (workload, capability) in [("text", "chat"), ("embedding", "embedding"), ("video", "video-generation")] {
+            endpoint.profile.workload = workload.into();
+            endpoint.profile.capabilities = vec![capability.into()];
+            assert!(endpoint.profile.validate().is_err());
+        }
+        declared["model_discovery"] = json!("unrestricted");
+        assert!(serde_json::from_value::<EndpointProfile>(declared).is_err());
+    }
+
+    #[tokio::test]
+    async fn declared_discovery_retains_bounded_valid_model_list_and_strict_default() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v1/models", get(|| async { axum::Json(json!({"data":[{"id":"other-model"}]})) }))
+            .route("/malformed/models", get(|| async { axum::Json(json!({"data":[{}]})) }))
+            .route("/failed/models", get(|| async { StatusCode::BAD_GATEWAY }));
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut endpoint = runtime(&format!("{origin}/v1"), vec![]);
+        assert!(endpoint.probe().await.is_err());
+        endpoint.profile.model_discovery = crate::worker::endpoint_config::ModelDiscovery::Declared;
+        endpoint.probe().await.unwrap();
+        for path in ["malformed", "failed"] {
+            endpoint.profile.base_url = format!("{origin}/{path}");
+            assert!(endpoint.probe().await.is_err(), "{path}");
+        }
+        task.abort();
+    }
+
+    #[test]
     fn video_failures_and_unknown_statuses_never_publish_partial_output_urls() {
         for status in [
             json!("failed"),
@@ -564,6 +607,37 @@ mod tests {
             assert!(public_ip(address.parse().unwrap()), "{address}");
         }
         assert!(!public_ip(IpAddr::V4(std::net::Ipv4Addr::new(192, 88, 99, 1))));
+    }
+
+    #[tokio::test]
+    async fn speech_uses_exact_upstream_identity_and_binary_mp3_default() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/audio/speech",
+            axum::routing::post(|axum::Json(input): axum::Json<Value>| async move {
+                assert_eq!(input, json!({"model":"google-tts/en", "input":"Hello forest"}));
+                ([("content-type", "audio/mpeg")], b"ID3local-fixture".as_slice())
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut endpoint = runtime(&format!("{origin}/v1"), vec![]);
+        endpoint.profile.workload = "audio".into();
+        endpoint.profile.capabilities = vec!["audio-speech".into()];
+        endpoint.profile.upstream_model = "google-tts/en".into();
+        let root = std::env::temp_dir().join(format!(
+            "forest-speech-contract-{}", crate::cluster::protocol::identifier()
+        ));
+        let (sender, _receiver) = mpsc::channel(8);
+        let artifacts = endpoint.media(
+            "audio", json!({"model":"cluster/trial-upstream-audio@1", "input":"Hello forest"}),
+            &root, "job", "attempt", &sender,
+        ).await.unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].format, "mp3");
+        assert_eq!(tokio::fs::read(&artifacts[0].path).await.unwrap(), b"ID3local-fixture");
+        task.abort();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

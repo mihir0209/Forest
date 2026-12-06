@@ -33,9 +33,30 @@ local ffmpeg binary and `FOREST_FFMPEG_SHA256` to its independently recorded ful
 SHA-256. The runner verifies that pin before invoking the decoder without a
 shell, with a 30-second timeout and local file/pipe protocols only. It requires
 positive decoded frame/time progress, not just a media signature. Image PNG,
-speech WAV and video MP4 are the deliberately bounded acceptance formats.
-The audio request explicitly asks for WAV; unsupported formats fail rather than
-silently skip decoding. Generated payloads are temporary and deleted afterward.
+speech WAV/MP3 and video MP4 are the deliberately bounded acceptance formats.
+The audio request explicitly asks for WAV by default. Use `--audio-format mp3`
+for explicit MP3, or `--audio-format default` to omit `response_format` and require
+the endpoint's binary MP3 default. Unsupported or mismatched formats fail rather
+than silently skip decoding. Generated payloads are temporary and deleted afterward.
+
+For the separately approved audio profile whose exact upstream identity is
+`google-tts/en`, the controller sets `FOREST_MODEL=cluster/trial-upstream-audio@1`
+and supplies the protected environment and pinned decoder described above:
+
+```sh
+python3 deploy/real_machine_acceptance.py --evidence-kind external-api --mode modality --modality audio --audio-format default
+python3 deploy/real_machine_acceptance.py --evidence-kind external-api --mode modality --modality audio --audio-format mp3
+```
+
+Endpoint profiles require the exact upstream model in `/models` by default.
+Only image/audio profiles may explicitly set `"model_discovery":"declared"`
+with their one matching generation capability when that API does not catalogue
+its generation model. The local profile digest (and signed manifest's
+`endpoint_profile.profile_sha256`) binds this approval. Omitted or explicit
+`"listed"` preserves the prior canonical digest. Declared discovery still
+requires a successful bounded JSON model list; request model identity and
+returned model identity checks remain exact. It establishes operator approval,
+not successful generation, which requires the separate decoded artifact probe.
 
 Image/video delivery accepts owner-scoped `/v1/media/<asset-id>` references and
 the actual master HTTP 307 contract. The `Location` must equal the response JSON

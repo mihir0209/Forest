@@ -62,6 +62,7 @@ async fn transport(case: &str) {
             model_id: "tls-endpoint".into(),
             version: "v1".into(),
             upstream_model: "exact-upstream".into(),
+            model_discovery: Default::default(),
             response_models: vec!["exact-upstream".into()],
             base_url: format!("https://{address}/v1"),
             credential_file: "config/unused-test-token".into(),

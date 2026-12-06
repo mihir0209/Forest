@@ -4,12 +4,26 @@ use std::path::PathBuf;
 
 pub const RUNTIME_VERSION: &str = "openai-compatible-v1";
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelDiscovery {
+    #[default]
+    Listed,
+    Declared,
+}
+
+impl ModelDiscovery {
+    fn is_listed(&self) -> bool { *self == Self::Listed }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointProfile {
     pub model_id: String,
     pub version: String,
     pub upstream_model: String,
+    #[serde(default, skip_serializing_if = "ModelDiscovery::is_listed")]
+    pub model_discovery: ModelDiscovery,
     #[serde(default = "text_workload", skip_serializing_if = "is_text")]
     pub workload: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -130,6 +144,14 @@ impl EndpointProfile {
             self.metadata()?.supports(&self.workload),
             "Primary workload lacks its explicit capability"
         );
+        if self.model_discovery == ModelDiscovery::Declared {
+            let capability = match self.workload.as_str() {
+                "image" => "image-generation",
+                "audio" => "audio-speech",
+                _ => anyhow::bail!("Declared model discovery requires image or audio"),
+            };
+            ensure!(self.capabilities == [capability], "Declared discovery requires one exact generation capability");
+        }
         ensure!(
             self.artifact_origins.len() <= 16,
             "Too many artifact origins"
@@ -216,6 +238,10 @@ pub(crate) fn validate_request(workload: &str, input: &serde_json::Value) -> Res
             "response_format",
             "style",
             "output_format",
+            "background",
+            "image_detail",
+            "watermark",
+            "prompt_extend",
         ],
         "video" => &[
             "model",
@@ -265,6 +291,9 @@ pub(crate) fn validate_request(workload: &str, input: &serde_json::Value) -> Res
                     || ["png", "jpeg", "webp"].iter().any(|format| value == format)),
             "Unsupported endpoint image format"
         );
+        for field in ["watermark", "prompt_extend"] {
+            ensure!(input.get(field).is_none_or(serde_json::Value::is_boolean), "Invalid image boolean option");
+        }
     } else {
         let _: crate::media::videos::VideoGenerationRequest =
             serde_json::from_value(input.clone())?;
@@ -282,7 +311,7 @@ pub(crate) fn validate_request(workload: &str, input: &serde_json::Value) -> Res
             "Video duration outside allowed range"
         );
     }
-    for field in ["size", "quality", "style", "aspect_ratio"] {
+    for field in ["size", "quality", "style", "aspect_ratio", "background", "image_detail"] {
         ensure!(
             input.get(field).is_none_or(|value| value.is_null()
                 || value.as_str().is_some_and(|text| !text.is_empty()
@@ -362,6 +391,26 @@ mod multimodal_tests {
             assert!(profile.validate().is_err(), "{capability}");
         }
     }
+    #[test]
+    fn image_request_accepts_bounded_generation_options() {
+        let input = json!({
+            "model":"exact", "prompt":"A forest", "size":"auto", "n":1,
+            "quality":"auto", "background":"auto", "image_detail":"high",
+            "output_format":"png", "watermark":true, "prompt_extend":true
+        });
+        validate_request("image", &input).unwrap();
+        for (field, value) in [
+            ("background", json!(true)),
+            ("image_detail", json!("high\n")),
+            ("watermark", json!("true")),
+            ("prompt_extend", json!(1)),
+        ] {
+            let mut invalid = input.clone();
+            invalid[field] = value;
+            assert!(validate_request("image", &invalid).is_err(), "{field}");
+        }
+    }
+
     #[test]
     fn media_request_rejects_unapproved_operations_urls_headers_and_out_of_range_options() {
         for workload in ["image", "video"] {
