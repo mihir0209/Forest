@@ -584,8 +584,24 @@ class ProbeTests(unittest.TestCase):
         for media_type in ("audio/mpeg", "audio/mp3; charset=binary"):
             result = probe.validate_media_artifact(encoded, media_type, decoder, decoder_hash)
             self.assertTrue(result["decoded"])
-        with self.assertRaisesRegex(probe.ProbeFailure, "media_decode_failed"):
+        with self.assertRaisesRegex(probe.ProbeFailure, "invalid_media_encoding"):
             probe.validate_media_artifact(b"ID3signature-only", "audio/mpeg", decoder, decoder_hash)
+
+    def test_mp3_gate_rejects_real_mp2_with_or_without_id3_prefix(self):
+        decoder = shutil.which("ffmpeg")
+        if decoder is None:
+            self.skipTest("ffmpeg is not installed; controller must supply a pinned decoder for native evidence")
+        decoder_hash = hashlib.sha256(Path(decoder).read_bytes()).hexdigest()
+        encoded = subprocess.run(
+            [decoder, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+             "-t", "0.1", "-c:a", "mp2", "-f", "mp2", "pipe:1"],
+            capture_output=True, timeout=10, check=True,
+        ).stdout
+        for payload in (encoded, b"ID3\x04\0\0\0\0\0\0" + encoded):
+            for media_type in ("audio/mpeg", "audio/mp3"):
+                with self.subTest(media_type=media_type, tagged=payload.startswith(b"ID3")):
+                    with self.assertRaisesRegex(probe.ProbeFailure, "invalid_media_encoding"):
+                        probe.validate_media_artifact(payload, media_type, decoder, decoder_hash)
 
     def test_audio_probe_preserves_wav_and_allows_explicit_or_default_mp3(self):
         acceptance = self.acceptance()

@@ -254,6 +254,21 @@ def windows_trial_missing_requirements(receipt):
     return missing
 
 
+def mp3_frame_signature(payload):
+    offset = 0
+    if payload.startswith(b"ID3"):
+        if len(payload) < 10 or payload[3] not in (2, 3, 4) or any(value & 0x80 for value in payload[6:10]):
+            return False
+        tag_size = 0
+        for value in payload[6:10]:
+            tag_size = (tag_size << 7) | value
+        offset = 10 + tag_size + (10 if payload[3] == 4 and payload[5] & 0x10 else 0)
+    header = payload[offset:offset + 4]
+    return (len(header) == 4 and header[0] == 0xff and header[1] & 0xe0 == 0xe0
+            and header[1] & 0x18 != 0x08 and header[1] & 0x06 == 0x02
+            and header[2] & 0xf0 not in (0, 0xf0) and header[2] & 0x0c != 0x0c)
+
+
 def validate_media_artifact(payload, media_type, ffmpeg, ffmpeg_sha256):
     """Decode bounded generated media using an explicitly pinned local decoder."""
     require(isinstance(payload, (bytes, bytearray)) and bool(payload), "empty_media_artifact")
@@ -263,8 +278,8 @@ def validate_media_artifact(payload, media_type, ffmpeg, ffmpeg_sha256):
     signatures = {
         "image/png": lambda value: value.startswith(b"\x89PNG\r\n\x1a\n"),
         "audio/wav": lambda value: len(value) >= 12 and value[:4] == b"RIFF" and value[8:12] == b"WAVE",
-        "audio/mpeg": lambda value: value.startswith(b"ID3") or len(value) >= 2 and value[0] == 0xff and value[1] & 0xe0 == 0xe0 and value[1] & 0x06 != 0,
-        "audio/mp3": lambda value: value.startswith(b"ID3") or len(value) >= 2 and value[0] == 0xff and value[1] & 0xe0 == 0xe0 and value[1] & 0x06 != 0,
+        "audio/mpeg": mp3_frame_signature,
+        "audio/mp3": mp3_frame_signature,
         "video/mp4": lambda value: len(value) >= 12 and value[4:8] == b"ftyp",
     }
     require(normalized in signatures, "unsupported_media_type")
@@ -281,6 +296,7 @@ def validate_media_artifact(payload, media_type, ffmpeg, ffmpeg_sha256):
                 artifact.write(payload)
             result = subprocess.run(
                 [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file,pipe",
+                 *(["-codec_whitelist", "mp3,mp3float"] if normalized in {"audio/mpeg", "audio/mp3"} else []),
                  "-i", filename, "-map", "0:a:0" if normalized.startswith("audio/") else "0:v:0",
                  "-progress", "pipe:1", "-f", "null", "-"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
