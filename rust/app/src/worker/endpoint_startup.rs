@@ -510,6 +510,31 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn connection_watchdog_preserves_idle_endpoint_recovery() {
+            let mut fixture = Fixture::new().await;
+            let original = fixture.loaded.borrow().clone();
+            let child = fixture.child_id().await;
+            fixture.control.mode.store(2, Ordering::Release);
+            assert_eq!(unsafe { libc::kill(child as i32, libc::SIGKILL) }, 0);
+            fixture.observed(2).await;
+            fixture.readiness(false).await;
+            fixture.runtime.monitor_health().await;
+            assert!(!fixture.healthy.load(Ordering::Acquire));
+            assert!(fixture.loaded.borrow().as_array().unwrap().is_empty());
+            fixture.control.mode.store(0, Ordering::Release);
+            fixture.control.release.add_permits(1);
+            fixture.readiness(true).await;
+            assert_eq!(*fixture.loaded.borrow(), original);
+            let replacement = fixture.child_id().await;
+            assert_ne!(replacement, child);
+            for _ in 0..3 {
+                fixture.runtime.monitor_health().await;
+                assert_eq!(fixture.child_id().await, replacement);
+            }
+            fixture.runtime.shutdown().await.unwrap();
+        }
+
+        #[tokio::test]
         async fn healthy_child_keeps_readiness_during_successful_monitor_probe() {
             let mut fixture = Fixture::new().await;
             let original = fixture.loaded.borrow().clone();

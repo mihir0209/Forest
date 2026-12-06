@@ -669,7 +669,7 @@ async fn registered_session(
                         healthy.store(false, Ordering::Release);
                         if let Some(active) = &active { active.cancel.cancel(); }
                         if let Some(runtime) = runtime.as_mut() { runtime.stop().await; }
-                    } else if let Some(runtime) = runtime.as_mut() { if !runtime.healthy() { runtime.stop().await; } }
+                    } else if let Some(runtime) = runtime.as_mut() { runtime.monitor_health().await; }
                 }
             }
         }

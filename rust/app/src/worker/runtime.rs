@@ -314,6 +314,12 @@ impl Runtime {
         healthy
     }
 
+    pub(super) async fn monitor_health(&mut self) {
+        if !self.healthy() && !self.endpoint_loaded {
+            self.stop().await;
+        }
+    }
+
     pub async fn stop(&mut self) {
         self.loaded_models.send_replace(json!([]));
         self.healthy.store(false, Ordering::Release);
