@@ -57,9 +57,10 @@ registration process. The credential is passed directly to Task Scheduler
 in memory, never in the 9r/PowerShell command line or a file. Registration uses
 an at-startup trigger with a 45-second delay, Limited run level, IgnoreNew,
 restart on failure (up to 999 attempts, one-minute intervals), and no execution
-time limit. At startup and restart the wrapper checks the startup log against
-16 MiB and rotates it, keeping one previous file. It does not continuously cap
-the log during a single run; continuous rotation remains deferred. Set
+time limit. The generated wrapper continuously checks `logs\startup.log` before
+each redacted output or retry-status line and rotates at 16 MiB, keeping one
+archive, `logs\startup.log.1`. An already oversized active startup log contributes
+only its most recent 16 MiB to that archive on the next line. Set
 `FOREST_CONTROL_URL` in the task environment to override the protected JSON
 endpoint; startup/reload validates it as strict WSS. The script never substitutes
 a different logon type. A registration failure reports only a fixed stage label
@@ -70,6 +71,23 @@ registration exception value is distinct from the later Task Scheduler
 Successful `install-service` / `-InstallService` means **registered only**.
 The installer does not start the task. Task launch, master readiness, and
 logged-out reboot remain unverified.
+
+Native runtime capture separately limits each active `.log` and its single
+`.log.1` archive to 1,048,576 bytes (1 MiB). Initialization trims oversized active
+and archive files to their most recent bytes; files already within the limit
+retain their contents. Appends rotate before crossing the limit, replacing the
+one archive. An individual record larger than the limit is rejected. Runtime
+output is redacted while numeric GPU-offload counts and fixed fault notices
+remain available. Active and archive paths reject symlinks, Windows reparse
+points, and non-regular files; Unix also rejects hard links. Private Unix modes
+and the existing Windows account-only ACL routine apply to both files. These
+checks do not guarantee protection against malicious same-account path races.
+
+Portable filesystem/capture tests exercise the production runtime limit locally;
+Unix-specific tests cover links and permission modes. This local evidence does
+not establish Windows execution, reparse-point or ACL behavior, generated
+PowerShell execution, Task Scheduler launch, DPAPI decryption, CUDA readiness,
+or sign-in-screen reboot acceptance. Those require authorized Windows checks.
 
 ## Explicit launch observation
 
