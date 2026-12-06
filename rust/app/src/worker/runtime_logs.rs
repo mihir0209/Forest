@@ -1,10 +1,11 @@
 use super::OffloadEvidence;
 use std::{
+    collections::HashMap,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 const MAX_LOG_BYTES: u64 = 1_048_576;
 
@@ -68,7 +69,7 @@ async fn read_log(
             .observe(&String::from_utf8_lossy(&pending));
         log.append(b"[runtime output redacted]\n").await?;
     }
-    log.file.flush().await?;
+    log.flush().await?;
     Ok(())
 }
 
@@ -125,6 +126,8 @@ fn open_bounded_file(path: &Path, create: bool) -> anyhow::Result<(std::fs::File
             file.seek(SeekFrom::Start(offset))?;
             file.write_all(&buffer[..count])?;
             offset += count as u64;
+            #[cfg(test)]
+            tests::mutation_checkpoint(path, tests::MutationPoint::Recovery);
         }
         file.set_len(MAX_LOG_BYTES)?;
     }
@@ -142,27 +145,59 @@ fn open_bounded_file(path: &Path, create: bool) -> anyhow::Result<(std::fs::File
 }
 
 struct RotatingLog {
+    state: Arc<Mutex<LogState>>,
+}
+
+struct LogState {
     path: PathBuf,
-    file: tokio::fs::File,
+    file: std::fs::File,
     length: u64,
+    _ownership: tokio::sync::OwnedMutexGuard<()>,
+}
+
+fn log_ownership(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static OWNERS: OnceLock<Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let mut owners = OWNERS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    owners.retain(|_, owner| owner.strong_count() != 0);
+    if let Some(owner) = owners.get(path).and_then(Weak::upgrade) {
+        return owner;
+    }
+    let owner = Arc::new(tokio::sync::Mutex::new(()));
+    owners.insert(path.to_owned(), Arc::downgrade(&owner));
+    owner
 }
 
 impl RotatingLog {
     async fn open(path: PathBuf) -> anyhow::Result<Self> {
-        let target = path.clone();
-        let (file, length) = tokio::task::spawn_blocking(move || {
-            validate_target(&target)?;
-            let previous = target.with_extension("log.1");
+        let owner = log_ownership(&path);
+        #[cfg(test)]
+        if owner.try_lock().is_err() {
+            tests::mutation_event(&path, tests::MutationEvent::WaitingForOwner);
+        }
+        let ownership = owner.lock_owned().await;
+        let state = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            tests::mutation_event(&path, tests::MutationEvent::OpenMutation);
+            validate_target(&path)?;
+            let previous = path.with_extension("log.1");
             if validate_target(&previous)? {
                 open_bounded_file(&previous, false)?;
             }
-            open_bounded_file(&target, true)
+            let (file, length) = open_bounded_file(&path, true)?;
+            Ok::<_, anyhow::Error>(LogState {
+                path,
+                file,
+                length,
+                _ownership: ownership,
+            })
         })
         .await??;
         Ok(Self {
-            path,
-            file: tokio::fs::File::from_std(file),
-            length,
+            state: Arc::new(Mutex::new(state)),
         })
     }
 
@@ -171,18 +206,49 @@ impl RotatingLog {
             bytes.len() <= MAX_LOG_BYTES as usize,
             "Runtime log record exceeds size limit"
         );
+        let state = self.state.clone();
+        let bytes = bytes.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let mut state = state
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Runtime log writer state poisoned"))?;
+            state.append(&bytes)
+        })
+        .await?
+    }
+
+    async fn flush(&mut self) -> anyhow::Result<()> {
+        let state = self.state.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut state = state
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Runtime log writer state poisoned"))?;
+            Ok::<_, anyhow::Error>(state.file.flush()?)
+        })
+        .await?
+    }
+}
+
+impl LogState {
+    fn append(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         if self.length + bytes.len() as u64 > MAX_LOG_BYTES {
+            #[cfg(test)]
+            tests::mutation_checkpoint(&self.path, tests::MutationPoint::Rotation);
             let previous = self.path.with_extension("log.1");
             validate_target(&self.path)?;
             let previous_exists = validate_target(&previous)?;
-            self.file.flush().await?;
+            self.file.flush()?;
             if previous_exists {
-                tokio::fs::remove_file(&previous).await?;
+                std::fs::remove_file(&previous)?;
             }
-            tokio::fs::rename(&self.path, previous).await?;
-            *self = Self::open(self.path.clone()).await?;
+            std::fs::rename(&self.path, previous)?;
+            let (file, length) = open_bounded_file(&self.path, true)?;
+            self.file = file;
+            self.length = length;
         }
-        self.file.write_all(bytes).await?;
+        #[cfg(test)]
+        tests::mutation_checkpoint(&self.path, tests::MutationPoint::Append);
+        self.file.write_all(bytes)?;
         self.length += bytes.len() as u64;
         Ok(())
     }
@@ -191,9 +257,112 @@ impl RotatingLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{path::Path, time::Duration};
+    use std::{
+        collections::HashMap,
+        path::Path,
+        sync::{
+            Condvar, OnceLock, Weak,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
 
     const PRODUCTION_LIMIT: usize = 1_048_576;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum MutationPoint {
+        Recovery,
+        Append,
+        Rotation,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum MutationEvent {
+        OpenMutation,
+        Paused,
+        WaitingForOwner,
+    }
+
+    struct MutationHook {
+        point: MutationPoint,
+        paused: AtomicBool,
+        released: Mutex<bool>,
+        release: Condvar,
+        events: tokio::sync::mpsc::UnboundedSender<MutationEvent>,
+    }
+
+    fn mutation_hooks() -> &'static Mutex<HashMap<PathBuf, Weak<MutationHook>>> {
+        static HOOKS: OnceLock<Mutex<HashMap<PathBuf, Weak<MutationHook>>>> = OnceLock::new();
+        HOOKS.get_or_init(Mutex::default)
+    }
+
+    fn mutation_hook(path: &Path) -> Option<Arc<MutationHook>> {
+        mutation_hooks().lock().unwrap().get(path)?.upgrade()
+    }
+
+    pub(super) fn mutation_event(path: &Path, event: MutationEvent) {
+        if let Some(hook) = mutation_hook(path) {
+            let _ = hook.events.send(event);
+        }
+    }
+
+    pub(super) fn mutation_checkpoint(path: &Path, point: MutationPoint) {
+        if let Some(hook) = mutation_hook(path)
+            && hook.point == point
+            && !hook.paused.swap(true, Ordering::SeqCst)
+        {
+            let mut released = hook.released.lock().unwrap();
+            let _ = hook.events.send(MutationEvent::Paused);
+            while !*released {
+                released = hook.release.wait(released).unwrap();
+            }
+        }
+    }
+
+    struct PausedMutation {
+        hook: Arc<MutationHook>,
+        events: tokio::sync::mpsc::UnboundedReceiver<MutationEvent>,
+    }
+
+    impl PausedMutation {
+        fn new(path: &Path, point: MutationPoint) -> Self {
+            let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let hook = Arc::new(MutationHook {
+                point,
+                paused: AtomicBool::new(false),
+                released: Mutex::new(false),
+                release: Condvar::new(),
+                events,
+            });
+            let mut hooks = mutation_hooks().lock().unwrap();
+            hooks.retain(|_, hook| hook.strong_count() != 0);
+            hooks.insert(path.to_owned(), Arc::downgrade(&hook));
+            hooks.insert(path.with_extension("log.1"), Arc::downgrade(&hook));
+            Self {
+                hook,
+                events: receiver,
+            }
+        }
+
+        async fn expect(&mut self, expected: MutationEvent) {
+            let event = tokio::time::timeout(Duration::from_secs(20), self.events.recv())
+                .await
+                .expect("timed out waiting for runtime-log synchronization")
+                .expect("runtime-log synchronization channel closed");
+            assert_eq!(event, expected);
+        }
+
+        fn release(&self) {
+            *self.hook.released.lock().unwrap() = true;
+            self.hook.release.notify_all();
+        }
+    }
+
+    impl Drop for PausedMutation {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
 
     struct TestDirectory(PathBuf);
 
@@ -220,7 +389,7 @@ mod tests {
 
     async fn append_and_flush(log: &mut RotatingLog, bytes: &[u8]) {
         log.append(bytes).await.unwrap();
-        log.file.flush().await.unwrap();
+        log.flush().await.unwrap();
     }
 
     fn assert_bounded(path: &Path) {
@@ -239,6 +408,116 @@ mod tests {
         (0..PRODUCTION_LIMIT + 131_089)
             .map(|offset| (offset % 251) as u8)
             .collect()
+    }
+
+    async fn assert_cancelled_capture_reuse(point: MutationPoint, oversized_archive: bool) {
+        let directory = TestDirectory::new();
+        let path = directory.log();
+        let archive = path.with_extension("log.1");
+        let oversized = oversized_contents();
+        let initial_active = match point {
+            MutationPoint::Recovery if !oversized_archive => oversized.clone(),
+            MutationPoint::Rotation => vec![b'a'; PRODUCTION_LIMIT],
+            _ => b"active\n".to_vec(),
+        };
+        std::fs::write(&path, &initial_active).unwrap();
+        std::fs::write(
+            &archive,
+            if oversized_archive {
+                oversized.as_slice()
+            } else {
+                b"previous\n"
+            },
+        )
+        .unwrap();
+        let mut paused = PausedMutation::new(&path, point);
+        let evidence = Arc::new(Mutex::new(OffloadEvidence::default()));
+        let initial_input = if point == MutationPoint::Recovery {
+            Vec::new()
+        } else {
+            b"pending fixture-runtime-secret\n".to_vec()
+        };
+        let initial = capture(
+            std::io::Cursor::new(initial_input),
+            path.clone(),
+            evidence.clone(),
+        );
+        paused.expect(MutationEvent::OpenMutation).await;
+        paused.expect(MutationEvent::Paused).await;
+        initial.abort();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(20), initial)
+                .await
+                .unwrap()
+                .unwrap_err()
+                .is_cancelled()
+        );
+        let paused_active = std::fs::read(&path).unwrap();
+        let paused_archive = std::fs::read(&archive).unwrap();
+        let replacement = capture(
+            std::io::Cursor::new(b"offloaded 7/9 layers to GPU replacement-secret\n".to_vec()),
+            path.clone(),
+            evidence.clone(),
+        );
+        paused.expect(MutationEvent::WaitingForOwner).await;
+        assert_file_contents(&path, &paused_active);
+        assert_file_contents(&archive, &paused_archive);
+        paused.release();
+        tokio::time::timeout(Duration::from_secs(20), replacement)
+            .await
+            .unwrap()
+            .unwrap();
+        let replacement_message = b"offloaded 7/9 layers to GPU\n";
+        let expected_active = match point {
+            MutationPoint::Recovery if !oversized_archive => replacement_message.to_vec(),
+            MutationPoint::Recovery => [b"active\n".as_slice(), replacement_message].concat(),
+            MutationPoint::Append => [
+                b"active\n[runtime output redacted]\n".as_slice(),
+                replacement_message,
+            ]
+            .concat(),
+            MutationPoint::Rotation => [
+                b"[runtime output redacted]\n".as_slice(),
+                replacement_message,
+            ]
+            .concat(),
+        };
+        let expected_archive = if point == MutationPoint::Recovery {
+            &oversized[oversized.len() - PRODUCTION_LIMIT..]
+        } else if point == MutationPoint::Rotation {
+            initial_active.as_slice()
+        } else {
+            b"previous\n"
+        };
+        assert_file_contents(&path, &expected_active);
+        assert_file_contents(&archive, expected_archive);
+        let mut reopened = RotatingLog::open(path.clone()).await.unwrap();
+        append_and_flush(&mut reopened, b"final\n").await;
+        assert_file_contents(&path, &[expected_active.as_slice(), b"final\n"].concat());
+        assert_file_contents(&archive, expected_archive);
+        assert_bounded(&path);
+        assert_bounded(&archive);
+        assert!(!evidence.lock().unwrap().fault);
+    }
+
+    #[tokio::test]
+    async fn cancelled_active_recovery_serializes_immediate_capture_reuse() {
+        assert_cancelled_capture_reuse(MutationPoint::Recovery, false).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_archive_recovery_serializes_immediate_capture_reuse() {
+        assert_cancelled_capture_reuse(MutationPoint::Recovery, true).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_pending_append_serializes_immediate_capture_reuse() {
+        assert_cancelled_capture_reuse(MutationPoint::Append, false).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_pending_rotation_serializes_immediate_capture_reuse() {
+        assert_cancelled_capture_reuse(MutationPoint::Rotation, false).await;
     }
 
     #[tokio::test]
@@ -332,7 +611,7 @@ mod tests {
         std::fs::write(&archive, b"previous\n").unwrap();
         let mut log = RotatingLog::open(path.clone()).await.unwrap();
         let result = log.append(&vec![b'x'; PRODUCTION_LIMIT + 1]).await;
-        log.file.flush().await.unwrap();
+        log.flush().await.unwrap();
         assert!(result.is_err(), "an oversized record must be rejected");
         assert_eq!(std::fs::read(&path).unwrap(), b"active\n");
         assert_eq!(std::fs::read(&archive).unwrap(), b"previous\n");
