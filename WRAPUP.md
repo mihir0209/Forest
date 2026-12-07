@@ -1,36 +1,17 @@
 # Forest wrap-up
 
-## Works
+Signed canary updates passed on both Windows workers. The approved five-hour Azure group `forest-win-20261207-084140` is deleted and the local trial services are stopped. The trial used CPU-only Windows Server 2025 and made no provider or video requests.
 
-The current Forest source changes are recorded as accepted at the source and build level. The locked PostgreSQL-backed Rust suite completed with 699 passed, 0 failed, and 0 ignored. The Windows GNU target check passed, and the release binary was built successfully at `rust/app/target/x86_64-pc-windows-gnu/release/9r.exe` (33,638,400 bytes; SHA-256 `3e358e80329ca0563441aa7967297207e35e66f6053b0e59a0209e4f11de5cfb`). Formatting and `git diff --check` passed.
+A local PostgreSQL-backed `9r serve` master received outbound WSS sessions from both workers. After fresh administrator MFA, `PC01` updated as canary, then `PC02` updated. Both recorded durable completion, matched the signed release hash, reconnected, and retained their scheduled tasks. The checksum-modified baseline establishes executable replacement mechanics. A version-to-version upgrade remains untested.
 
-The final approved trial used resource group `forest-win-20261206-201718`, two Windows Server 2025 CPU-only VMs, and a five-hour TTL (18,000 seconds). Both workers bootstrapped and initialized, and the trial database recorded two workers, four sessions, zero jobs, zero video jobs, zero deployments, and zero operation events. No video generation request was made.
-
-The exact acceptance report is [deploy/final-acceptance-status-2026-12-07.md](deploy/final-acceptance-status-2026-12-07.md). The redacted trial receipt is retained under `/home/ghostrider/.local/state/forest-windows-acceptance/20261206-201718/`.
-
-## Run command
+The current checkout passed 700 locked PostgreSQL-backed Rust tests, including the mixed-fleet update-target regression that excludes Linux and unknown-OS workers. The Windows GNU target check and Linux and Windows release builds also passed. The current Windows release is 33,639,424 bytes with SHA-256 `c90c276e79ac58fa07917560369adb874a6fb385b64e1103fbbdf0385967d14f`. It was rebuilt locally after the trial and has a different hash from the Azure-tested release.
 
 ```sh
-TEST_DATABASE_URL=postgresql://.../postgres?sslmode=disable cargo test --locked --manifest-path rust/app/Cargo.toml
+TEST_DATABASE_URL='postgresql://.../postgres?sslmode=disable' cargo test --locked --manifest-path rust/app/Cargo.toml -- --test-threads=1
 ```
 
-The host memory gate may queue Cargo; that is expected. Use bare `cargo`, keep commands sequential, and do not bypass the gate.
+The current embedded dashboard passed local browser verification for release availability, administrator MFA, canary selection, and operator restrictions. The generated launcher parsed and seven PowerShell helper cases passed on Linux, including verified rollback and rejection of changed or linked files.
 
-## Cut or held back
+Production acceptance remains open. A scoped independent review found two handoff limits. An interruption before the launcher marker can require resubmission, and failed rollback can require local recovery before the worker can report its failure. The exact rebuilt artifact, live rollback, automatic custom endpoint recovery, logged-out standard-user startup, Windows 11 GPU inference, and office CGNAT still need Windows verification. The earlier Windows trial passed text, embeddings, image delivery, and speech. Its requested PNG came back as JPEG.
 
-No new feature was added during wrap-up. No new Azure resource group was created. The expired trial was not replayed. Video generation was not called. The existing unrelated staged and unstaged worktree changes were left untouched.
-
-## Known problems and open gates
-
-- The approved trial expired before a confirmed live `UPDATE_AGENT` replacement, reconnect, and durable `OP_RESULT` were observed. The signed source flow, handoff logic, failure receipt, and local journal tests are covered in source and test evidence, but the Windows replacement itself still needs a live run.
-- The trial VMs were CPU-only Windows Server instances. RTX/CUDA offload rejection, GGUF throughput, real llama-server inference, ComfyUI execution, and GPU OOM/disk-full behavior remain unverified.
-- Logged-out `ONSTART` Task Scheduler boot, DPAPI behavior in that state, sustained cancellation, interrupted media upload, RBAC/MFA/quotas, Telegram, and production media retention remain acceptance work.
-- CGNAT was not exercised. The design uses worker-initiated outbound WSS over TCP 443; production validation still needs the real master hostname, certificate chain, proxy upgrade, and reconnect test.
-
-## Cleanup
-
-Azure reported the trial resource group absent (`az group exists` returned `false`). The five-hour deletion unit completed successfully with exit status 0. The trial master, release server, tunnels, and disposable PostgreSQL fixture were stopped; the recorded ports have no listeners.
-
-## Time
-
-Wrap-up completed within the requested window. No further cloud action is authorized by this wrap-up.
+The live rollout receipts and deletion request were recorded by the cutoff. The rebuild, final sequential suite, and evidence reconciliation finished afterward; the disposable PostgreSQL fixture is stopped. The wrap-up preserves unrelated staged changes. The source has local builds and test receipts from the working tree, and the existing wrap-up tag points to the earlier commit. See the [full acceptance report](deploy/final-acceptance-status-2026-12-07.md).

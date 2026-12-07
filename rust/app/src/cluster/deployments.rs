@@ -38,21 +38,37 @@ impl LifecycleActor {
 
     pub(crate) fn from_principal(actor: &super::security::Principal) -> Result<Self> {
         ensure!(actor.is_admin(), "Admin required");
-        Ok(Self { principal:actor.id.clone(),mfa_verified_at:actor.mfa_verified_at,session_hash:actor.session_hash.clone(),#[cfg(test)] test_assured:false })
+        Ok(Self {
+            principal: actor.id.clone(),
+            mfa_verified_at: actor.mfa_verified_at,
+            session_hash: actor.session_hash.clone(),
+            #[cfg(test)]
+            test_assured: false,
+        })
     }
 
     fn scope(&self) -> String {
-        format!("{}#{}",self.principal,self.session_hash.as_deref().unwrap_or("unassured"))
+        format!(
+            "{}#{}",
+            self.principal,
+            self.session_hash.as_deref().unwrap_or("unassured")
+        )
     }
 
-    async fn authorize(&self,tx:&Transaction<'_>,fresh:bool)->Result<()> {
+    async fn authorize(&self, tx: &Transaction<'_>, fresh: bool) -> Result<()> {
         #[cfg(test)]
-        if self.test_assured { return Ok(()); }
-        super::security::require_admin(tx,&self.principal).await?;
-        if let Some(session)=&self.session_hash {
+        if self.test_assured {
+            return Ok(());
+        }
+        super::security::require_admin(tx, &self.principal).await?;
+        if let Some(session) = &self.session_hash {
             ensure!(tx.query_opt("SELECT id_hash FROM cluster_sessions WHERE id_hash=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>now()", &[&session,&self.principal]).await?.is_some(),"Admin session expired or revoked");
-            if fresh { super::security_api::require_assurance(tx,&self.principal,session).await?; }
-        } else { ensure!(!fresh,"Fresh actor-bound admin MFA assurance required"); }
+            if fresh {
+                super::security_api::require_assurance(tx, &self.principal, session).await?;
+            }
+        } else {
+            ensure!(!fresh, "Fresh actor-bound admin MFA assurance required");
+        }
         Ok(())
     }
 
@@ -316,15 +332,28 @@ impl Cluster {
         if target.get::<_, &str>(4) == "EXECUTE_COMMAND" && frame.kind == "OP_RESULT" {
             if let Some(value) = frame.data.get("result").filter(|value| !value.is_null()) {
                 if value["outcome"] == "interrupted_unknown" {
-                    ensure!(success == Some(false), "Unknown command outcome cannot succeed");
-                    payload["result"] = json!({"outcome":"interrupted_unknown","automatic_retry":false});
+                    ensure!(
+                        success == Some(false),
+                        "Unknown command outcome cannot succeed"
+                    );
+                    payload["result"] =
+                        json!({"outcome":"interrupted_unknown","automatic_retry":false});
                 } else {
-                    let result: crate::worker::command_config::CommandResult = serde_json::from_value(value.clone())?;
+                    let result: crate::worker::command_config::CommandResult =
+                        serde_json::from_value(value.clone())?;
                     result.validate()?;
                     let row = transaction.query_one("SELECT envelope_json::text FROM deployment_targets WHERE operation_id=$1", &[&operation]).await?;
                     let envelope: SignedOperation = serde_json::from_str(row.get(0))?;
-                    let command = envelope.operation.command.context("Missing signed command")?;
-                    ensure!(result.profile_id == command.input.profile_id && result.profile_sha256 == command.profile_sha256 && Some(result.success) == success, "Command result differs from signed profile or status");
+                    let command = envelope
+                        .operation
+                        .command
+                        .context("Missing signed command")?;
+                    ensure!(
+                        result.profile_id == command.input.profile_id
+                            && result.profile_sha256 == command.profile_sha256
+                            && Some(result.success) == success,
+                        "Command result differs from signed profile or status"
+                    );
                     payload["result"] = serde_json::to_value(result)?;
                 }
             }
@@ -366,6 +395,20 @@ impl DeploymentRequest {
                 && (30..=86400).contains(&self.expires_in),
             "Invalid rollout limits"
         );
+        if self.action == Action::UpdateAgent {
+            ensure!(
+                self.expires_in <= 3600,
+                "Worker update lifetime cannot exceed one hour"
+            );
+            ensure!(
+                self.sources.is_empty(),
+                "Worker update sources are controlled by the master"
+            );
+            ensure!(
+                self.pre_signed.is_empty(),
+                "Worker updates must be signed by the configured master"
+            );
+        }
         ensure!(
             usize::from(!self.workers.is_empty())
                 + usize::from(self.lan_group.is_some())
@@ -398,9 +441,17 @@ impl DeploymentRequest {
             );
         }
         if self.action == Action::ExecuteCommand {
-            self.command.as_ref().context("Missing command profile request")?.validate()?;
-            ensure!(self.sources.is_empty(), "Command operations cannot contain artifact grants");
-        } else { ensure!(self.command.is_none(), "Unexpected command parameters"); }
+            self.command
+                .as_ref()
+                .context("Missing command profile request")?
+                .validate()?;
+            ensure!(
+                self.sources.is_empty(),
+                "Command operations cannot contain artifact grants"
+            );
+        } else {
+            ensure!(self.command.is_none(), "Unexpected command parameters");
+        }
         ensure!(
             signing::canonical(self)?.len() <= 2_000_000,
             "Deployment request too large"
@@ -408,10 +459,50 @@ impl DeploymentRequest {
         Ok(())
     }
 
+    async fn target_workers(&self, transaction: &Transaction<'_>) -> Result<Vec<String>> {
+        let update = self.action == Action::UpdateAgent;
+        let workers: Vec<String> = transaction
+            .query(
+                "SELECT id FROM workers WHERE ($1 OR id=ANY($2) OR lan_group_id=$3) AND (NOT $4 OR lower(split_part(os_info,'-',1))='windows') ORDER BY id LIMIT 10001",
+                &[&self.all, &self.workers, &self.lan_group, &update],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect();
+        ensure!(
+            !workers.is_empty()
+                && workers.len() <= 10_000
+                && (self.workers.is_empty() || workers.len() == self.workers.len()),
+            "{}",
+            if update {
+                "Worker updates require registered Windows targets"
+            } else {
+                "Deployment target not found"
+            }
+        );
+        if let Some(canary) = &self.canary_worker_id {
+            ensure!(workers.contains(canary), "Canary must be a deployment target");
+        }
+        Ok(workers)
+    }
+
     fn digest(&self) -> Result<String> {
         let mut request = self.clone();
         request.confirmation = None;
         Ok(signing::sha256(&signing::canonical(&request)?))
+    }
+
+    fn digest_for_signer(&self, signer: &signing::SigningService) -> Result<String> {
+        if self.action != Action::UpdateAgent {
+            return self.digest();
+        }
+        let mut request = self.clone();
+        request.confirmation = None;
+        let base = signer
+            .worker_release_base_display()
+            .context("WORKER_RELEASE_BASE_URL is required for worker updates")?;
+        Ok(signing::sha256(&signing::canonical(&(request, base))?))
     }
 }
 
@@ -441,7 +532,7 @@ impl Cluster {
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
-        super::security::require_admin(&transaction,actor).await?;
+        super::security::require_admin(&transaction, actor).await?;
         transaction
             .execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -493,18 +584,26 @@ impl Cluster {
         let authority = actor;
         let actor = actor.scope();
         request.validate()?;
+        let signer = self.signer()?;
+        if request.action == Action::UpdateAgent {
+            signer.worker_release_sources(chrono::Utc::now().timestamp() + request.expires_in)?;
+        }
+        let request_digest = request.digest_for_signer(signer)?;
         let token = protocol::identifier();
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
-        authority.authorize(&transaction,true).await?;
+        authority.authorize(&transaction, true).await?;
+        if request.action == Action::UpdateAgent {
+            request.target_workers(&transaction).await?;
+        }
         transaction
             .execute(
                 "DELETE FROM operation_confirmations WHERE expires_at<now()",
                 &[],
             )
             .await?;
-        transaction.execute("INSERT INTO operation_confirmations(nonce_hash,actor,request_sha256,expires_at) VALUES($1,$2,$3,now()+interval '2 minutes')", &[&protocol::token_hash(&token),&actor,&request.digest()?]).await?;
+        transaction.execute("INSERT INTO operation_confirmations(nonce_hash,actor,request_sha256,expires_at) VALUES($1,$2,$3,now()+interval '2 minutes')", &[&protocol::token_hash(&token),&actor,&request_digest]).await?;
         transaction.commit().await?;
         Ok(token)
     }
@@ -514,41 +613,50 @@ impl Cluster {
         actor: &LifecycleActor,
         request: DeploymentRequest,
     ) -> Result<Value> {
-        self.create_deployment_once(actor,request,None).await
+        self.create_deployment_once(actor, request, None).await
     }
 
-    pub(crate) async fn create_deployment_once(&self,actor:&LifecycleActor,request:DeploymentRequest,source:Option<&str>)->Result<Value> {
-        if request.action.destructive() { actor.require_fresh_mfa()?; }
+    pub(crate) async fn create_deployment_once(
+        &self,
+        actor: &LifecycleActor,
+        request: DeploymentRequest,
+        source: Option<&str>,
+    ) -> Result<Value> {
+        if request.action.destructive() {
+            actor.require_fresh_mfa()?;
+        }
         let authority = actor;
         let scope = actor.scope();
         let actor = actor.principal.as_str();
         request.validate()?;
         let signer = self.signer()?;
+        if request.action == Action::UpdateAgent {
+            signer.worker_release_sources(chrono::Utc::now().timestamp() + request.expires_in)?;
+        }
+        let request_digest = request.digest_for_signer(signer)?;
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
-        authority.authorize(&transaction,request.action.destructive()).await?;
-        if let Some(source)=source {
-            transaction.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", &[&format!("telegram-deployment:{source}")]).await?;
-            if let Some(row)=transaction.query_opt("SELECT id FROM deployments WHERE source_key=$1", &[&source]).await? {
-                let id:String=row.get(0);transaction.commit().await?;return self.deployment(&id).await;
+        authority
+            .authorize(&transaction, request.action.destructive())
+            .await?;
+        if let Some(source) = source {
+            transaction
+                .execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                    &[&format!("telegram-deployment:{source}")],
+                )
+                .await?;
+            if let Some(row) = transaction
+                .query_opt("SELECT id FROM deployments WHERE source_key=$1", &[&source])
+                .await?
+            {
+                let id: String = row.get(0);
+                transaction.commit().await?;
+                return self.deployment(&id).await;
             }
         }
-        let workers: Vec<String> = transaction
-            .query(
-                "SELECT id FROM workers WHERE $1 OR id=ANY($2) OR lan_group_id=$3 ORDER BY id LIMIT 10001",
-                &[&request.all, &request.workers, &request.lan_group],
-            )
-            .await?
-            .iter()
-            .map(|row| row.get(0))
-            .collect();
-        ensure!(
-            !workers.is_empty()
-                && workers.len() <= 10_000
-                && (request.workers.is_empty() || workers.len() == request.workers.len()),
-            "Deployment target not found"
-        );
+        let workers = request.target_workers(&transaction).await?;
         let canary = request.canary_worker_id.clone().unwrap_or_else(|| {
             workers
                 .iter()
@@ -556,10 +664,6 @@ impl Cluster {
                 .unwrap_or(&workers[0])
                 .clone()
         });
-        ensure!(
-            workers.contains(&canary),
-            "Canary must be a deployment target"
-        );
         let manifest: Option<SignedManifest> = if request.action.needs_model() {
             let row = transaction.query_opt("SELECT manifest_json::text,signature_b64 FROM model_versions WHERE model_id=$1 AND version=$2 AND NOT deprecated", &[&request.model_id,&request.version]).await?.context("Model not found")?;
             let signed = SignedManifest {
@@ -573,6 +677,11 @@ impl Cluster {
         };
         let now = chrono::Utc::now().timestamp();
         let mut expiry = now + request.expires_in;
+        let sources = if request.action == Action::UpdateAgent {
+            signer.worker_release_sources(expiry)?
+        } else {
+            request.sources.clone()
+        };
         let digest = manifest
             .as_ref()
             .map(|manifest| manifest.manifest.digest())
@@ -589,12 +698,24 @@ impl Cluster {
             let command = if let Some(input) = &request.command {
                 let row = transaction.query_opt("SELECT w.capabilities_json::text,w.active_session_id FROM workers w JOIN worker_sessions s ON s.session_id=w.active_session_id JOIN worker_credentials c ON c.id=s.credential_id WHERE w.id=$1 AND w.status='online' AND w.last_heartbeat_at>now()-interval '20 seconds' AND s.status='active' AND s.registered AND s.master_id=$2 AND c.revoked_at IS NULL FOR SHARE OF w,s", &[&worker,&self.owner]).await?.context("Current fenced command inventory unavailable")?;
                 let inventory: Value = serde_json::from_str(row.get(0))?;
-                ensure!(inventory["command_profiles_session"].as_str() == Some(row.get::<_, &str>(1)), "Command inventory belongs to an old worker session");
-                let profiles: Vec<crate::worker::command_config::CommandInventory> = serde_json::from_value(inventory["command_profiles"].clone())?;
-                let profile = profiles.iter().find(|profile| profile.id == input.profile_id).context("Command profile is not approved by target worker")?;
+                ensure!(
+                    inventory["command_profiles_session"].as_str() == Some(row.get::<_, &str>(1)),
+                    "Command inventory belongs to an old worker session"
+                );
+                let profiles: Vec<crate::worker::command_config::CommandInventory> =
+                    serde_json::from_value(inventory["command_profiles"].clone())?;
+                let profile = profiles
+                    .iter()
+                    .find(|profile| profile.id == input.profile_id)
+                    .context("Command profile is not approved by target worker")?;
                 profile.validate()?;
-                Some(crate::worker::command_config::SignedCommand { input: input.clone(), profile_sha256: profile.profile_sha256.clone() })
-            } else { None };
+                Some(crate::worker::command_config::SignedCommand {
+                    input: input.clone(),
+                    profile_sha256: profile.profile_sha256.clone(),
+                })
+            } else {
+                None
+            };
             let signed = if request.pre_signed.is_empty() {
                 signer.sign(Operation {
                     operation_id: protocol::identifier(),
@@ -607,7 +728,7 @@ impl Cluster {
                     model_id: request.model_id.clone(),
                     version: request.version.clone(),
                     manifest: manifest.clone(),
-                    sources: request.sources.clone(),
+                    sources: sources.clone(),
                     command: command.clone(),
                 })?
             } else {
@@ -643,7 +764,7 @@ impl Cluster {
                 .confirmation
                 .as_deref()
                 .context("Explicit confirmation required")?;
-            ensure!(transaction.execute("UPDATE operation_confirmations SET consumed_at=now() WHERE nonce_hash=$1 AND actor=$2 AND request_sha256=$3 AND consumed_at IS NULL AND expires_at>now()", &[&protocol::token_hash(confirmation),&scope,&request.digest()?]).await? == 1, "Confirmation expired or mismatched");
+            ensure!(transaction.execute("UPDATE operation_confirmations SET consumed_at=now() WHERE nonce_hash=$1 AND actor=$2 AND request_sha256=$3 AND consumed_at IS NULL AND expires_at>now()", &[&protocol::token_hash(confirmation),&scope,&request_digest]).await? == 1, "Confirmation expired or mismatched");
         }
         let id = protocol::identifier();
         transaction
@@ -661,7 +782,14 @@ impl Cluster {
             "Admin disabled"
         );
         transaction.execute("INSERT INTO deployments(id,parent_op_id,action,model_id,version,target_selector_json,canary_worker_id,batch_size,failure_threshold,status,created_by,expires_at) VALUES($1,$2,$3,$4,$5,$6::text::jsonb,$7,$8,$9,'CANARY',$10,to_timestamp($11::double precision))", &[&id,&id,&request.action.name(),&request.model_id,&request.version,&json!({"workers":workers}).to_string(),&canary,&request.batch_size,&request.failure_threshold,&actor,&(expiry as f64)]).await?;
-        if let Some(source)=source {transaction.execute("UPDATE deployments SET source_key=$2 WHERE id=$1", &[&id,&source]).await?;}
+        if let Some(source) = source {
+            transaction
+                .execute(
+                    "UPDATE deployments SET source_key=$2 WHERE id=$1",
+                    &[&id, &source],
+                )
+                .await?;
+        }
         for signed in envelopes {
             transaction.execute("INSERT INTO deployment_targets(id,deployment_id,worker_id,operation_id,envelope_json) VALUES($1,$2,$3,$4,$5::text::jsonb)", &[&protocol::identifier(),&id,&signed.operation.target_worker_id,&signed.operation.operation_id,&serde_json::to_string(&signed)?]).await?;
         }
@@ -715,7 +843,7 @@ impl Cluster {
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
-        authority.authorize(&transaction,true).await?;
+        authority.authorize(&transaction, true).await?;
         ensure!(
             transaction
                 .query_opt("SELECT id FROM deployments WHERE id=$1", &[&id])
@@ -746,7 +874,7 @@ impl Cluster {
         let mut connection = self.pool()?.acquire().await?;
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
-        authority.authorize(&transaction,true).await?;
+        authority.authorize(&transaction, true).await?;
         let row = transaction
             .query_opt(
                 "SELECT status FROM deployments WHERE id=$1 AND expires_at>now() FOR UPDATE",
@@ -803,54 +931,161 @@ mod assurance_tests {
     use super::*;
 
     #[tokio::test]
-    async fn command_fanout_resolves_current_per_worker_digests_and_retains_bounded_results() {
-        let Ok(url) = std::env::var("TEST_DATABASE_URL") else { return; };
-        let root=std::env::temp_dir().join(format!("forest-command-pg-{}",protocol::identifier()));
+    async fn worker_update_rollout_targets_only_registered_windows_workers() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let root =
+            std::env::temp_dir().join(format!("forest-update-targets-{}", protocol::identifier()));
         std::fs::create_dir_all(&root).unwrap();
-        let config=crate::db_pg::PgConfig::new(&url,root.to_str(),false,Some(4)).unwrap();
-        let backend=crate::db_pg::PgBackend::connect(config.clone()).unwrap();
+        let config = crate::db_pg::PgConfig::new(&url, root.to_str(), false, Some(4)).unwrap();
+        let backend = crate::db_pg::PgBackend::connect(config).unwrap();
         use base64::Engine;
-        let key=ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
-        let cluster=Cluster::with_signing(backend.cluster_pool(),signing::SigningService::new(Some(&base64::engine::general_purpose::STANDARD.encode(key.as_ref())),None,vec![]).unwrap());
+        let key = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .unwrap();
+        let private = base64::engine::general_purpose::STANDARD.encode(key.as_ref());
+        let cluster = Cluster::with_signing(
+            backend.cluster_pool(),
+            signing::SigningService::new(Some(&private), None, vec![])
+                .unwrap()
+                .with_worker_release_base("https://releases.example/v1/")
+                .unwrap(),
+        );
         cluster.recover().await.unwrap();
-        let mut sessions=Vec::new();
-        for (worker,digest) in [("PC01","a".repeat(64)),("PC02","b".repeat(64))] {
-            let token=cluster.enroll(worker,"admin:fixture").await.unwrap();
-            let auth=cluster.connect_worker(worker,&token).await.unwrap();
+        for (worker, os_info, group) in [
+            ("UP01", Some("linux"), "fleet"),
+            ("UP02", Some("windows"), "fleet"),
+            ("UP03", Some("Windows-x64"), "other"),
+            ("UP04", None, "fleet"),
+        ] {
+            cluster.enroll(worker, "admin:fixture").await.unwrap();
+            let connection = cluster.pool().unwrap().acquire().await.unwrap();
+            connection
+                .client()
+                .execute(
+                    "UPDATE workers SET os_info=$2,lan_group_id=$3 WHERE id=$1",
+                    &[&worker, &os_info, &group],
+                )
+                .await
+                .unwrap();
+        }
+
+        let actor = LifecycleActor::assured_fixture("admin:alice");
+        for (body, expected) in [
+            (json!({"action":"UPDATE_AGENT","all":true}), json!(["UP02","UP03"])),
+            (json!({"action":"UPDATE_AGENT","lan_group":"fleet"}), json!(["UP02"])),
+            (json!({"action":"RESTART_AGENT","lan_group":"fleet"}), json!(["UP01","UP02","UP04"])),
+        ] {
+            let mut request: DeploymentRequest = serde_json::from_value(body).unwrap();
+            request.confirmation = Some(cluster.confirm_deployment(&actor, &request).await.unwrap());
+            let deployment = cluster.create_deployment(&actor, request).await.unwrap();
+            assert_eq!(deployment["target_selector_json"]["workers"], expected);
+            assert_eq!(deployment["canary_worker_id"], expected[0]);
+        }
+        for body in [
+            json!({"action":"UPDATE_AGENT","workers":["UP01","UP02"]}),
+            json!({"action":"UPDATE_AGENT","workers":["UP04"]}),
+            json!({"action":"UPDATE_AGENT","all":true,"canary_worker_id":"UP01"}),
+        ] {
+            let request: DeploymentRequest = serde_json::from_value(body).unwrap();
+            assert!(cluster.confirm_deployment(&actor, &request).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn command_fanout_resolves_current_per_worker_digests_and_retains_bounded_results() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let root =
+            std::env::temp_dir().join(format!("forest-command-pg-{}", protocol::identifier()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config = crate::db_pg::PgConfig::new(&url, root.to_str(), false, Some(4)).unwrap();
+        let backend = crate::db_pg::PgBackend::connect(config.clone()).unwrap();
+        use base64::Engine;
+        let key = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .unwrap();
+        let cluster = Cluster::with_signing(
+            backend.cluster_pool(),
+            signing::SigningService::new(
+                Some(&base64::engine::general_purpose::STANDARD.encode(key.as_ref())),
+                None,
+                vec![],
+            )
+            .unwrap(),
+        );
+        cluster.recover().await.unwrap();
+        let mut sessions = Vec::new();
+        for (worker, digest) in [("PC01", "a".repeat(64)), ("PC02", "b".repeat(64))] {
+            let token = cluster.enroll(worker, "admin:fixture").await.unwrap();
+            let auth = cluster.connect_worker(worker, &token).await.unwrap();
             cluster.register(worker,&auth.session_id,&json!({"models":[],"vram_total_mb":0,"vram_free_mb":0,"disk_free_bytes":100000,"capacity":1,"runtime_healthy":false,
                 "command_profiles":[{"id":"identity","profile_sha256":digest,"parameter_mode":"fixed","timeout_secs":10,"max_output_bytes":4096,"concurrency":1,"trust_grant":"fixed"}]})).await.unwrap();
-            sessions.push((auth.session_id,auth.reconnect_token.unwrap()));
+            sessions.push((auth.session_id, auth.reconnect_token.unwrap()));
         }
-        let alice=LifecycleActor::assured_fixture("admin:alice");
-        let plain=LifecycleActor::authenticated_admin("admin:alice").unwrap();
-        let mut request:DeploymentRequest=serde_json::from_value(json!({"action":"EXECUTE_COMMAND","all":true,"command":{"profile_id":"identity"}})).unwrap();
-        assert!(cluster.confirm_deployment(&plain,&request).await.is_err());
-        request.confirmation=Some(cluster.confirm_deployment(&alice,&request).await.unwrap());
-        let mut tampered=request.clone();tampered.command.as_mut().unwrap().arguments=vec!["injected".into()];
-        assert!(cluster.create_deployment(&alice,tampered).await.is_err());
-        let deployment=cluster.create_deployment(&alice,request.clone()).await.unwrap();
-        assert!(cluster.create_deployment(&alice,request).await.is_err());
-        let frames=cluster.reconcile_deployments().await.unwrap();
-        assert_eq!(frames.len(),1);assert_eq!(frames[0]["worker_id"],"PC01");
-        assert_eq!(frames[0]["signed"]["operation"]["command"]["profile_sha256"],"a".repeat(64));
-        let result=json!({"profile_id":"identity","profile_sha256":"a".repeat(64),"exit_code":0,"timed_out":false,"success":true,"started_at":chrono::Utc::now().to_rfc3339(),"duration_ms":4,"stdout":"fixture-worker","stderr":"","stdout_truncated":false,"stderr_truncated":false,"truncated":false,"trust_grant":"fixed"});
+        let alice = LifecycleActor::assured_fixture("admin:alice");
+        let plain = LifecycleActor::authenticated_admin("admin:alice").unwrap();
+        let mut request: DeploymentRequest = serde_json::from_value(
+            json!({"action":"EXECUTE_COMMAND","all":true,"command":{"profile_id":"identity"}}),
+        )
+        .unwrap();
+        assert!(cluster.confirm_deployment(&plain, &request).await.is_err());
+        request.confirmation = Some(cluster.confirm_deployment(&alice, &request).await.unwrap());
+        let mut tampered = request.clone();
+        tampered.command.as_mut().unwrap().arguments = vec!["injected".into()];
+        assert!(cluster.create_deployment(&alice, tampered).await.is_err());
+        let deployment = cluster
+            .create_deployment(&alice, request.clone())
+            .await
+            .unwrap();
+        assert!(cluster.create_deployment(&alice, request).await.is_err());
+        let frames = cluster.reconcile_deployments().await.unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["worker_id"], "PC01");
+        assert_eq!(
+            frames[0]["signed"]["operation"]["command"]["profile_sha256"],
+            "a".repeat(64)
+        );
+        let result = json!({"profile_id":"identity","profile_sha256":"a".repeat(64),"exit_code":0,"timed_out":false,"success":true,"started_at":chrono::Utc::now().to_rfc3339(),"duration_ms":4,"stdout":"fixture-worker","stderr":"","stdout_truncated":false,"stderr_truncated":false,"truncated":false,"trust_grant":"fixed"});
         let frame:Frame=serde_json::from_value(protocol::envelope("OP_RESULT",&sessions[0].0,json!({"operation_id":frames[0]["operation_id"],"seq":1,"stage":"complete","success":true,"result":result}))).unwrap();
-        let mut stale=frame.clone();stale.session_id="old-session".into();assert!(cluster.apply_operation_frame("PC01",&stale).await.is_err());
-        cluster.apply_operation_frame("PC01",&frame).await.unwrap();
-        assert!(!cluster.apply_operation_frame("PC01",&frame).await.unwrap());
-        let frames=cluster.reconcile_deployments().await.unwrap();assert_eq!(frames.len(),1);assert_eq!(frames[0]["worker_id"],"PC02");
-        assert_eq!(frames[0]["signed"]["operation"]["command"]["profile_sha256"],"b".repeat(64));
-        let stored=cluster.deployment(deployment["id"].as_str().unwrap()).await.unwrap();
-        assert_eq!(stored["targets"][0]["result"]["stdout"],"fixture-worker");
-        let replacement=cluster.connect_worker("PC01",&sessions[0].1).await.unwrap();
+        let mut stale = frame.clone();
+        stale.session_id = "old-session".into();
+        assert!(cluster.apply_operation_frame("PC01", &stale).await.is_err());
+        cluster.apply_operation_frame("PC01", &frame).await.unwrap();
+        assert!(!cluster.apply_operation_frame("PC01", &frame).await.unwrap());
+        let frames = cluster.reconcile_deployments().await.unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["worker_id"], "PC02");
+        assert_eq!(
+            frames[0]["signed"]["operation"]["command"]["profile_sha256"],
+            "b".repeat(64)
+        );
+        let stored = cluster
+            .deployment(deployment["id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(stored["targets"][0]["result"]["stdout"], "fixture-worker");
+        let replacement = cluster
+            .connect_worker("PC01", &sessions[0].1)
+            .await
+            .unwrap();
         let mut request:DeploymentRequest=serde_json::from_value(json!({"action":"EXECUTE_COMMAND","workers":["PC01"],"command":{"profile_id":"identity"}})).unwrap();
-        request.confirmation=Some(cluster.confirm_deployment(&alice,&request).await.unwrap());
-        assert!(cluster.create_deployment(&alice,request).await.is_err());
-        assert_ne!(replacement.session_id,sessions[0].0);
+        request.confirmation = Some(cluster.confirm_deployment(&alice, &request).await.unwrap());
+        assert!(cluster.create_deployment(&alice, request).await.is_err());
+        assert_ne!(replacement.session_id, sessions[0].0);
         drop(cluster);
-        let connection=backend.cluster_pool().acquire().await.unwrap();
-        connection.client().batch_execute(&format!("DROP SCHEMA \"{}\" CASCADE",config.schema.unwrap())).await.unwrap();
-        drop(connection);drop(backend);std::fs::remove_dir_all(root).unwrap();
+        let connection = backend.cluster_pool().acquire().await.unwrap();
+        connection
+            .client()
+            .batch_execute(&format!(
+                "DROP SCHEMA \"{}\" CASCADE",
+                config.schema.unwrap()
+            ))
+            .await
+            .unwrap();
+        drop(connection);
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1050,7 +1285,7 @@ mod assurance_tests {
 
 #[cfg(test)]
 mod rollout_limit_tests {
-    use super::DeploymentRequest;
+    use super::{DeploymentRequest, signing};
 
     #[test]
     fn rollout_batch_limit_is_independent_of_target_count() {
@@ -1078,5 +1313,51 @@ mod rollout_limit_tests {
             .unwrap();
             assert!(request.validate().is_err());
         }
+    }
+
+    #[test]
+    fn worker_updates_reject_dashboard_sources_and_long_lifetimes() {
+        let mut request: DeploymentRequest = serde_json::from_value(serde_json::json!({
+            "action":"UPDATE_AGENT",
+            "workers":["PC01"],
+            "expires_in":3600
+        }))
+        .unwrap();
+        assert!(request.validate().is_ok());
+        request.sources.insert(
+            "release_binary".into(),
+            super::SourceGrant {
+                url: "https://attacker.example/9r-windows-x64.exe".into(),
+                expires_at: chrono::Utc::now().timestamp() + 300,
+            },
+        );
+        assert!(request.validate().is_err());
+        request.sources.clear();
+        request.expires_in = 3601;
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn worker_update_confirmation_binds_the_master_release_directory() {
+        use base64::Engine;
+        let key = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .unwrap();
+        let private = base64::engine::general_purpose::STANDARD.encode(key.as_ref());
+        let first = signing::SigningService::new(Some(&private), None, vec![])
+            .unwrap()
+            .with_worker_release_base("https://releases.example/tag-a/")
+            .unwrap();
+        let second = signing::SigningService::new(Some(&private), None, vec![])
+            .unwrap()
+            .with_worker_release_base("https://releases.example/tag-b/")
+            .unwrap();
+        let request: DeploymentRequest = serde_json::from_value(serde_json::json!({
+            "action":"UPDATE_AGENT", "workers":["PC01"], "expires_in":3600
+        }))
+        .unwrap();
+        assert_ne!(
+            request.digest_for_signer(&first).unwrap(),
+            request.digest_for_signer(&second).unwrap()
+        );
     }
 }

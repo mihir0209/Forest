@@ -103,22 +103,55 @@ pub struct EndpointMetadata {
 impl EndpointMetadata {
     pub fn supports(&self, workload: &str) -> bool {
         let capability = match workload {
-            "text" => "chat", "embedding" => "embedding", "image" => "image-generation",
-            "video" => "video-generation", "audio" => "audio-speech", _ => return false,
+            "text" => "chat",
+            "embedding" => "embedding",
+            "image" => "image-generation",
+            "video" => "video-generation",
+            "audio" => "audio-speech",
+            _ => return false,
         };
         self.capabilities.iter().any(|value| value == capability)
     }
 
     pub fn validate(&self) -> Result<()> {
         crate::worker::config::validate_digest(&self.profile_sha256)?;
-        let model_identity = |value: &str| !value.is_empty() && value.len() <= 256 && !value.contains('*') && !value.chars().any(|character| character.is_control() || character.is_whitespace());
-        ensure!(model_identity(&self.upstream_model) && (1..=16).contains(&self.response_models.len()) && self.response_models.iter().all(|value| model_identity(value)), "Invalid exact endpoint model identity");
+        let model_identity = |value: &str| {
+            !value.is_empty()
+                && value.len() <= 256
+                && !value.contains('*')
+                && !value
+                    .chars()
+                    .any(|character| character.is_control() || character.is_whitespace())
+        };
+        ensure!(
+            model_identity(&self.upstream_model)
+                && (1..=16).contains(&self.response_models.len())
+                && self
+                    .response_models
+                    .iter()
+                    .all(|value| model_identity(value)),
+            "Invalid exact endpoint model identity"
+        );
         let aliases: HashSet<_> = self.response_models.iter().collect();
         let capabilities: HashSet<_> = self.capabilities.iter().map(String::as_str).collect();
-        ensure!(aliases.len() == self.response_models.len() && capabilities.len() == self.capabilities.len()
-            && !capabilities.is_empty() && capabilities.iter().all(|value| ["chat", "chat-stream", "embedding", "image-generation", "video-generation", "audio-speech"].contains(value))
-            && (!capabilities.contains("chat-stream") || capabilities.contains("chat"))
-            && self.concurrency == 1 && self.resource_class == "endpoint", "Endpoint requires explicit supported capabilities and exactly one non-GPU slot");
+        ensure!(
+            aliases.len() == self.response_models.len()
+                && capabilities.len() == self.capabilities.len()
+                && !capabilities.is_empty()
+                && capabilities.iter().all(|value| [
+                    "chat",
+                    "chat-stream",
+                    "embedding",
+                    "image-generation",
+                    "video-generation",
+                    "audio-speech"
+                ]
+                .contains(value))
+                && (!capabilities.contains("chat-stream") || capabilities.contains("chat"))
+                && self.concurrency == 1
+                && self.resource_class == "endpoint",
+            "Endpoint requires explicit supported capabilities and exactly one non-GPU slot"
+        );
         Ok(())
     }
 }
@@ -160,14 +193,34 @@ impl Manifest {
             "Invalid model resource profile"
         );
         if self.runtime == "openai-compatible" {
-            ensure!(["text", "embedding", "image", "video", "audio"].contains(&self.workload.as_str()) && self.runtime_version == crate::worker::endpoint_config::RUNTIME_VERSION && self.min_vram_mb == 0 && self.min_disk_bytes == 0 && self.execution_vram_mb.is_none() && self.files.is_empty(), "Endpoint manifests require an approved workload, no weight artifacts, and non-GPU resources");
-            let metadata = self.endpoint_profile.as_ref().context("Endpoint metadata required")?;
+            ensure!(
+                ["text", "embedding", "image", "video", "audio"].contains(&self.workload.as_str())
+                    && self.runtime_version == crate::worker::endpoint_config::RUNTIME_VERSION
+                    && self.min_vram_mb == 0
+                    && self.min_disk_bytes == 0
+                    && self.execution_vram_mb.is_none()
+                    && self.files.is_empty(),
+                "Endpoint manifests require an approved workload, no weight artifacts, and non-GPU resources"
+            );
+            let metadata = self
+                .endpoint_profile
+                .as_ref()
+                .context("Endpoint metadata required")?;
             metadata.validate()?;
-            ensure!(metadata.supports(&self.workload), "Endpoint primary workload lacks signed capability");
-            ensure!(canonical(self)?.len() <= MAX_MANIFEST_BYTES, "Manifest too large");
+            ensure!(
+                metadata.supports(&self.workload),
+                "Endpoint primary workload lacks signed capability"
+            );
+            ensure!(
+                canonical(self)?.len() <= MAX_MANIFEST_BYTES,
+                "Manifest too large"
+            );
             return Ok(());
         }
-        ensure!(self.endpoint_profile.is_none() && self.min_vram_mb > 0, "GPU profiles require positive VRAM and cannot claim endpoint resources");
+        ensure!(
+            self.endpoint_profile.is_none() && self.min_vram_mb > 0,
+            "GPU profiles require positive VRAM and cannot claim endpoint resources"
+        );
         super::scheduler::execution_vram(&serde_json::to_value(self)?, self.min_vram_mb as i64)?;
         ensure!(
             (1..=128).contains(&self.files.len()),
@@ -180,7 +233,10 @@ impl Manifest {
             ),
             "Unapproved runtime profile"
         );
-        ensure!(self.workload != "embedding" || self.files.len() == 1, "Embedding profile requires one dedicated GGUF");
+        ensure!(
+            self.workload != "embedding" || self.files.len() == 1,
+            "Embedding profile requires one dedicated GGUF"
+        );
         let mut paths = HashSet::new();
         let mut total = 0u64;
         for file in &self.files {
@@ -258,6 +314,7 @@ pub enum Action {
     Drain,
     Resume,
     RestartAgent,
+    UpdateAgent,
     GetStatus,
     ExecuteCommand,
 }
@@ -273,6 +330,7 @@ impl Action {
             Self::Drain => "DRAIN",
             Self::Resume => "RESUME",
             Self::RestartAgent => "RESTART_AGENT",
+            Self::UpdateAgent => "UPDATE_AGENT",
             Self::GetStatus => "GET_STATUS",
             Self::ExecuteCommand => "EXECUTE_COMMAND",
         }
@@ -292,7 +350,83 @@ impl Action {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+pub const WINDOWS_RELEASE_MANIFEST: &str = "release_manifest";
+pub const WINDOWS_RELEASE_SIGNATURE: &str = "release_signature";
+pub const WINDOWS_RELEASE_BINARY: &str = "release_binary";
+
+/// Validate and canonicalize the master-controlled worker release directory.
+/// Capabilities must never contain query strings, credentials, or fragments.
+pub fn worker_release_base(text: &str) -> Result<url::Url> {
+    let base = https_url(text)?;
+    ensure!(
+        base.query().is_none() && base.fragment().is_none() && !base.path().contains('%'),
+        "Worker release base must not contain query, fragment, or encoded path"
+    );
+    Ok(base)
+}
+
+pub fn worker_release_sources(base: &url::Url, expires_at: i64) -> BTreeMap<String, SourceGrant> {
+    let directory = format!("{}/", base.as_str().trim_end_matches('/'));
+    [
+        (WINDOWS_RELEASE_MANIFEST, "release.json"),
+        (WINDOWS_RELEASE_SIGNATURE, "release.json.sig"),
+        (WINDOWS_RELEASE_BINARY, "9r-windows-x64.exe"),
+    ]
+    .into_iter()
+    .map(|(id, file)| {
+        (
+            id.to_owned(),
+            SourceGrant {
+                url: format!("{directory}{file}"),
+                expires_at,
+            },
+        )
+    })
+    .collect()
+}
+
+fn validate_worker_release_sources(sources: &BTreeMap<String, SourceGrant>) -> Result<()> {
+    ensure!(
+        sources.len() == 3,
+        "Worker update requires exactly three release sources"
+    );
+    let files = [
+        (WINDOWS_RELEASE_MANIFEST, "release.json"),
+        (WINDOWS_RELEASE_SIGNATURE, "release.json.sig"),
+        (WINDOWS_RELEASE_BINARY, "9r-windows-x64.exe"),
+    ];
+    let mut directory: Option<url::Url> = None;
+    for (id, filename) in files {
+        let grant = sources.get(id).context("Missing worker release source")?;
+        let url = https_url(&grant.url)?;
+        ensure!(
+            url.query().is_none(),
+            "Worker release source cannot contain a query"
+        );
+        ensure!(
+            url.path().ends_with(&format!("/{filename}")),
+            "Unexpected worker release artifact"
+        );
+        let parent = url.join("./")?;
+        if let Some(expected) = &directory {
+            ensure!(
+                parent == *expected,
+                "Worker release sources must share one directory"
+            );
+        } else {
+            directory = Some(parent);
+        }
+    }
+    ensure!(
+        sources
+            .keys()
+            .all(|key| files.iter().any(|(id, _)| key.as_str() == *id)),
+        "Unexpected worker release source"
+    );
+    Ok(())
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceGrant {
     pub url: String,
@@ -381,7 +515,10 @@ impl SignedOperation {
             );
         }
         if operation.action == Action::ExecuteCommand {
-            let command = operation.command.as_ref().context("Missing signed command profile")?;
+            let command = operation
+                .command
+                .as_ref()
+                .context("Missing signed command profile")?;
             command.input.validate()?;
             crate::worker::config::validate_digest(&command.profile_sha256)?;
         } else {
@@ -406,6 +543,8 @@ impl SignedOperation {
                         .all(|source| operation.sources.contains_key(*source)),
                 "Artifact authorizations must match the manifest sources exactly"
             );
+        } else if operation.action == Action::UpdateAgent {
+            validate_worker_release_sources(&operation.sources)?;
         } else {
             ensure!(operation.sources.is_empty(), "Unexpected artifact grants");
         }
@@ -518,6 +657,7 @@ pub struct SigningService {
     key: Option<Ed25519KeyPair>,
     pub public_key: Vec<u8>,
     pub repository_bases: Vec<String>,
+    worker_release_base: Option<url::Url>,
 }
 
 impl SigningService {
@@ -554,18 +694,55 @@ impl SigningService {
             key,
             public_key,
             repository_bases,
+            worker_release_base: None,
         })
     }
 
     pub fn from_env() -> Result<Self> {
-        Self::new(
+        let service = Self::new(
             std::env::var("WORKER_SIGNING_PRIVATE_KEY").ok().as_deref(),
             std::env::var("WORKER_SIGNING_PUBLIC_KEY").ok().as_deref(),
             std::env::var("MODEL_REPO_BASE_URL")
                 .ok()
                 .into_iter()
                 .collect(),
-        )
+        )?;
+        Ok(service.with_optional_worker_release_base(
+            std::env::var("WORKER_RELEASE_BASE_URL").ok().as_deref(),
+        ))
+    }
+
+    fn with_optional_worker_release_base(mut self, value: Option<&str>) -> Self {
+        self.worker_release_base = value.and_then(|value| match worker_release_base(value) {
+            Ok(base) => Some(base),
+            Err(_) => {
+                tracing::warn!("Invalid WORKER_RELEASE_BASE_URL; worker updates are unavailable");
+                None
+            }
+        });
+        self
+    }
+
+    pub fn worker_release_sources(&self, expires_at: i64) -> Result<BTreeMap<String, SourceGrant>> {
+        ensure!(self.key.is_some(), "Worker updates require a master signing key");
+        let base = self
+            .worker_release_base
+            .as_ref()
+            .context("WORKER_RELEASE_BASE_URL is required for worker updates")?;
+        Ok(worker_release_sources(base, expires_at))
+    }
+
+    pub fn with_worker_release_base(mut self, text: &str) -> Result<Self> {
+        self.worker_release_base = Some(worker_release_base(text)?);
+        Ok(self)
+    }
+
+    pub fn worker_release_base_display(&self) -> Option<String> {
+        self.worker_release_base.as_ref().map(ToString::to_string)
+    }
+
+    pub(super) fn worker_release_ready(&self) -> bool {
+        self.key.is_some() && self.worker_release_base.is_some()
     }
 
     pub fn sign(&self, operation: Operation) -> Result<SignedOperation> {
@@ -588,8 +765,124 @@ impl SigningService {
             chrono::Utc::now().timestamp(),
         )?;
         for grant in operation.operation.sources.values() {
-            approved_url(&grant.url, &self.repository_bases)?;
+            if operation.operation.action == Action::UpdateAgent {
+                let base = self
+                    .worker_release_base
+                    .as_ref()
+                    .context("WORKER_RELEASE_BASE_URL is required for worker updates")?;
+                let expected = worker_release_sources(base, operation.operation.expires_at);
+                ensure!(
+                    operation.operation.sources == expected,
+                    "Worker update sources differ from master configuration"
+                );
+                https_url(&grant.url)?;
+            } else {
+                approved_url(&grant.url, &self.repository_bases)?;
+            }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod worker_release_tests {
+    use super::*;
+
+    #[test]
+    fn worker_release_base_accepts_only_static_https_directories_without_credentials() {
+        assert_eq!(
+            worker_release_base("https://downloads.example/releases/v1/")
+                .unwrap()
+                .as_str(),
+            "https://downloads.example/releases/v1/"
+        );
+        for invalid in [
+            "http://downloads.example/releases/",
+            "https://username@downloads.example/releases/",
+            "https://downloads.example/releases/?token=secret",
+            "https://downloads.example/releases/#latest",
+            "https://downloads.example/releases/%2fprivate/",
+        ] {
+            assert!(
+                worker_release_base(invalid).is_err(),
+                "accepted invalid release directory {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn release_source_grants_are_fixed_filenames_in_one_directory() {
+        let base = worker_release_base("https://downloads.example/releases/v1").unwrap();
+        let grants = worker_release_sources(&base, 1234);
+        assert_eq!(grants.len(), 3);
+        assert_eq!(
+            grants[WINDOWS_RELEASE_MANIFEST].url,
+            "https://downloads.example/releases/v1/release.json"
+        );
+        assert_eq!(
+            grants[WINDOWS_RELEASE_SIGNATURE].url,
+            "https://downloads.example/releases/v1/release.json.sig"
+        );
+        assert_eq!(
+            grants[WINDOWS_RELEASE_BINARY].url,
+            "https://downloads.example/releases/v1/9r-windows-x64.exe"
+        );
+        assert!(grants.values().all(|grant| grant.expires_at == 1234));
+        validate_worker_release_sources(&grants).unwrap();
+
+        let mut redirected = grants.clone();
+        redirected.get_mut(WINDOWS_RELEASE_BINARY).unwrap().url =
+            "https://downloads.example/other/9r-windows-x64.exe".into();
+        assert!(validate_worker_release_sources(&redirected).is_err());
+    }
+
+    #[test]
+    fn update_signing_requires_master_configured_sources() {
+        let document = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let private = STANDARD.encode(document.as_ref());
+        let invalid_config = SigningService::new(Some(&private), None, vec![])
+            .unwrap()
+            .with_optional_worker_release_base(Some("http://downloads.example/releases/v1/"));
+        let service = SigningService::new(Some(&private), None, vec![])
+            .unwrap()
+            .with_worker_release_base("https://downloads.example/releases/v1/")
+            .unwrap();
+        let verifier = SigningService::new(None, Some(&STANDARD.encode(&service.public_key)), vec![])
+            .unwrap()
+            .with_worker_release_base("https://downloads.example/releases/v1/")
+            .unwrap();
+        let now = chrono::Utc::now().timestamp();
+        assert!(service.worker_release_ready());
+        assert!(!verifier.worker_release_ready());
+        assert!(verifier.worker_release_sources(now + 300).is_err());
+        let mut operation = Operation {
+            operation_id: "worker-update-001".into(),
+            target_worker_id: "PC01".into(),
+            action: Action::UpdateAgent,
+            manifest_sha256: String::new(),
+            issued_at: now,
+            expires_at: now + 300,
+            nonce: "worker-update-nonce".into(),
+            model_id: None,
+            version: None,
+            manifest: None,
+            sources: service.worker_release_sources(now + 300).unwrap(),
+            command: None,
+        };
+        service.sign(operation.clone()).unwrap();
+        assert!(invalid_config.worker_release_base_display().is_none());
+        assert!(invalid_config.sign(operation.clone()).is_err());
+        let status = Operation {
+            action: Action::GetStatus,
+            sources: BTreeMap::new(),
+            ..operation.clone()
+        };
+        invalid_config.sign(status).unwrap();
+        operation
+            .sources
+            .get_mut(WINDOWS_RELEASE_BINARY)
+            .unwrap()
+            .url = "https://other.example/9r-windows-x64.exe".into();
+        assert!(service.sign(operation).is_err());
     }
 }

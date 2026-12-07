@@ -49,6 +49,65 @@ these limits, including chunked responses and responses without
 Content-Length. The executable's transfer limit is its authenticated byte
 count. Failed or incomplete downloads are deleted from the temporary folder.
 
+## Master-controlled in-place worker updates
+
+Set `WORKER_RELEASE_BASE_URL` on the master to the HTTPS directory containing
+the three release files above. The master validates the value and signs three
+short-lived source grants for the exact paths `release.json`,
+`release.json.sig`, and `9r-windows-x64.exe`; dashboard requests cannot provide
+or override these URLs. The release directory must be a static, exact URL with
+no credentials, query, or fragment. All downloads reject redirects, so do not
+use GitHub's `/releases/latest/download` endpoint or another URL that redirects.
+Use a versioned object-storage/CDN directory that returns the files directly
+with HTTP 200. Keep the files fixed for the entire rollout so every batch
+receives the same release tested by the canary. GitHub release asset URLs, including tag-specific download URLs,
+normally redirect and therefore cannot be used directly for this directory.
+
+The detached release signature must verify with the worker's pinned
+`config/deployment-public.pem` key. Provision that public key through the
+existing trusted setup process, and configure the matching signing key on the
+master. An admin can create an `UPDATE_AGENT` deployment for one worker, a
+canary, a LAN group, or all workers. Use a canary and a small batch first; each
+worker independently checks the pinned signature, exact artifact name, signed
+byte count, SHA-256, HTTPS source, and response limits before installation.
+Updates are currently supported on Windows workers; other operating systems
+fail the operation without replacing their binary.
+
+The worker downloads into its protected staging area, verifies the candidate,
+then stages it beside `bin/9r.exe` so replacement stays on the same volume. A
+managed PowerShell launcher runs the handoff after its native worker child
+exits. The handoff rechecks the staged digest, preserves the previous executable
+as `bin/9r.exe.previous-<operation-id>`, and installs the candidate. The same
+launcher then starts the replacement using the existing protected config,
+without stopping its scheduled task or changing its account. This avoids
+waiting for a task that is kept running by the recovery launcher itself.
+If replacement fails, the helper writes a durable failure receipt under
+`state/` before attempting rollback, then records whether compensation completed.
+If rollback cannot restore a usable executable, it preserves the handoff request
+and the launcher stops for operator recovery instead of launching a broken file.
+When the worker next starts, it imports that receipt into its SQLite operation
+journal and replays the failed `OP_RESULT` after the master resends the signed
+operation. An operator may need to restore the executable or start the task
+before reconnect can occur. After a successful replacement reconnects and registers, the
+operation journal reports whether the running executable has the verified new
+digest. That `OP_RESULT` confirms the binary digest and WSS registration.
+If the replacement cannot start or reconnect, restore the retained executable
+from the worker host. Confirm runtime health separately through the
+normal master heartbeat/status flow. The update intent and previous executable
+remain available for recovery; retain the backup until that separate health
+check passes.
+
+Updates require the current managed launcher protocol. Older launchers or
+manually launched workers reject `UPDATE_AGENT` before downloading a candidate.
+To upgrade an existing installation's launcher, stop its scheduled task, then
+run `9r.exe worker repair-launcher --config <root>\config\worker.json` under the
+original enrollment account and start the same task again. The command requires
+the worker instance lock to be available and refreshes only `start-worker.cmd`
+and `start-worker.ps1`; enrollment credentials and configuration remain intact.
+After a task restart the launcher advertises its protocol to the native child.
+The generated script is validated before updates; custom launchers need their
+own independently tested update process.
+
 `-ValidateOnly` validates paths, ID, URLs, and the pinned local key fingerprint
 without downloading, initializing, or changing scheduled tasks. Worker task
 definitions are also exposed as a pure Rust `worker_install_script` function

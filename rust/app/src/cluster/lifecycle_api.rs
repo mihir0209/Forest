@@ -18,6 +18,7 @@ use std::sync::Arc;
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/admin/models", get(models).post(register))
+        .route("/v1/admin/worker-release", get(worker_release))
         .route("/v1/admin/deployments", get(deployments).post(deploy))
         .route("/v1/admin/deployments/{id}", get(deployment))
         .route("/v1/admin/deployments/{id}/{action}", post(control))
@@ -29,6 +30,22 @@ pub(super) fn router() -> Router<AppState> {
         .route("/v1/admin/workers/{id}/operations", post(single))
 }
 
+async fn worker_release(
+    State(state): State<AppState>,
+    Extension(cluster): Extension<Arc<Cluster>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = lifecycle_actor(&state, &headers) {
+        return response;
+    }
+    let signer = cluster.signing.as_deref();
+    let configured = signer.is_some_and(super::signing::SigningService::worker_release_ready);
+    let base_url = signer.and_then(super::signing::SigningService::worker_release_base_display);
+    response(Ok(
+        json!({"configured":configured,"base_url":base_url}),
+    ))
+}
+
 fn response(result: anyhow::Result<Value>) -> Response {
     match result {
         Ok(value) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
@@ -36,13 +53,13 @@ fn response(result: anyhow::Result<Value>) -> Response {
     }
 }
 
-fn lifecycle_actor(state:&AppState,headers:&HeaderMap)->Result<LifecycleActor,Response> {
+fn lifecycle_actor(state: &AppState, headers: &HeaderMap) -> Result<LifecycleActor, Response> {
     if state.db.pg_backend().is_some() {
-        return LifecycleActor::from_principal(&super::security::authenticate(state,headers)?)
-            .map_err(|_|failure(StatusCode::FORBIDDEN,"admin required"));
+        return LifecycleActor::from_principal(&super::security::authenticate(state, headers)?)
+            .map_err(|_| failure(StatusCode::FORBIDDEN, "admin required"));
     }
-    LifecycleActor::authenticated_admin(&admin(state,headers)?)
-        .map_err(|_|failure(StatusCode::FORBIDDEN,"authenticated admin required"))
+    LifecycleActor::authenticated_admin(&admin(state, headers)?)
+        .map_err(|_| failure(StatusCode::FORBIDDEN, "authenticated admin required"))
 }
 
 async fn models(
