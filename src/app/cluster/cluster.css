@@ -1,0 +1,14 @@
+.cluster-workspace { overflow-wrap: anywhere; }
+.cluster-workspace :where(section, fieldset, form, article, div) { min-width: 0; }
+.cluster-workspace :where(input:not([type="checkbox"]), select, textarea) { max-width: 100%; min-width: 0; }
+.cluster-workspace :where(button, select, summary, a) { scroll-margin-block: 1rem; }
+.cluster-workspace :where(button, input, select, textarea, summary, a):focus-visible { outline: 2px solid var(--color-primary, #d95130); outline-offset: 3px; }
+.cluster-workspace :where(summary) { cursor: pointer; padding-block: .65rem; }
+.cluster-workspace :where(select) { min-height: 44px; }
+.cluster-workspace :where(input[type="checkbox"]) { flex-shrink: 0; width: 18px; height: 18px; margin-top: 3px; accent-color: var(--color-primary, #d95130); }
+.cluster-workspace :where(pre) { overflow-wrap: anywhere; max-width: 100%; }
+.cluster-workspace :where(section[id], details[id]) { scroll-margin-top: 1rem; }
+@media (max-width: 480px) {
+  .cluster-workspace :where(h1) { font-size: 1.65rem; }
+  .cluster-workspace :where(nav a) { min-height: 44px; display: inline-flex; align-items: center; }
+}
