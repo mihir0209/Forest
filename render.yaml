@@ -17,7 +17,11 @@ services:
         value: /var/data
       - key: STANDALONE
         value: "1"
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
       - key: DATABASE_URL
+        sync: false
+      - key: WORKER_RELEASE_BASE_URL
         sync: false
     disk:
       name: forest-master-data

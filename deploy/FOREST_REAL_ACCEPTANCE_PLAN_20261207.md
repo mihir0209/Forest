@@ -1,0 +1,28 @@
+# Forest real runtime corrections and acceptance
+
+Spec: `/devspace/Projects/Forest/FOREST_CLUSTER_SPEC.md`, as amended by the user's December 7 requests.
+
+## Global Constraints
+
+- Work inside `/devspace/Projects/Forest`; preserve all pre-existing changes, staging, gateway routing, authentication and MFA data.
+- Single Rust `9r` master/worker with the embedded Next.js dashboard. Read installed Next.js guides before UI edits.
+- No synthetic workers, model results, telemetry, or seeded jobs in the runtime delivered for user acceptance. Isolated unit/protocol fixtures do not constitute deployment evidence.
+- User authorizes one dedicated Azure resource group and two Windows workers for this trial, maximum four machines total, with a verified five-hour full-group cleanup timer established before provisioning. No second resource group or paid video generation.
+- Never print or commit credentials. Preserve the user's private master.env. Bare sequential Cargo with --locked; no RUSTFLAGS or host gate bypass. Do not run Rust and Next builds concurrently.
+- No commits or staging changes: the working tree contains extensive existing edits and staged deletions. Review task changes using saved pre-task snapshots.
+
+### Task 1: Repair localhost authentication and dashboard integration
+
+Reproduce and repair the exact-origin localhost login failure without weakening cross-origin or CSRF protection. Local configuration must explicitly permit both http://localhost:20127 and http://127.0.0.1:20127. Restore administrator/operator login to the normal 9Router dashboard and add an obvious Cluster navigation entry in its existing sidebar. Keep ordinary user access restricted to their authorized surfaces. Integrate the Cluster shell into the familiar 9Router visual/navigation hierarchy, with a clear way back to the gateway. Inspect owning Rust login/session code, src/app/login/page.js, src/app/cluster/client.js, shared Sidebar and dashboard layout. Verify login/CSRF behavior with real HTTP or browser requests, and preserve hostile-origin rejection. Avoid touching TelegramSetup.js or surfaces.js in this task. Write focused evidence and a task change report; defer builds to the controller.
+
+### Task 2: Dashboard-managed multiple Telegram people
+
+Extend the existing Rust Telegram setup and security APIs and src/app/cluster/TelegramSetup.js to list, add and revoke multiple numeric Telegram IDs from the administrator dashboard. Bind each allowed person to an active admin/operator account, with an explicit account selector and readable allowlist. Require persisted admin session and fresh MFA for mutation; audit changes; reject invalid IDs, ordinary-user accounts, duplicate ownership takeover and bootstrap-only authorization. Revocation must invalidate Telegram authorization and pending command nonces. Preserve env restrictions as an optional additional intersection; empty env lists permit the database allowlist. Existing account-linked fresh-MFA authorization windows must continue to protect mutating Telegram commands. Do not expose secrets or grant another person's mutation authority from the administrator's own session. Add useful /start help for allowed users. Verify security boundaries and normal add/list/revoke against real PostgreSQL, using focused integration tests as needed. Keep the UI wording about real configuration clear; remove fixture instructions from the delivered setup experience. Do not run builds; controller coordinates them.
+
+### Task 3: Real master startup and usable cluster actions
+
+Replace scripts/cluster-preview.mjs runtime seeding with a real-master-only launcher, preserving its private master.env, PostgreSQL storage, user accounts and MFA. Stop the synthetic orchestration, and remove/revoke only clearly identified DEMO01/DEMO02/fixture-text synthetic records with a recorded scoped cleanup. Configure exact localhost origins. Inspect existing operational UI/API forms and close concrete gaps so the user can enroll workers, inspect configuration requirements, drain/resume/restart workers, submit jobs, cancel jobs and update configured Windows workers from the dashboard. Reuse existing signed-operation/MFA services and avoid arbitrary remote shell exposure. Empty states must describe the actual missing setup and link to its action. Keep isolated test fixture code outside the acceptance runtime. Update root .env.example and setup instructions as needed.
+
+### Task 4: Five-hour Windows trial and real acceptance
+
+Inspect earlier private Azure trial scripts and receipts. Establish a new single-use private trial receipt and persistent five-hour full-RG deletion timer before provisioning. Create exactly two Windows VMs and all network/disk resources within one new dedicated resource group. Restrict management ports to the owner's source IP and avoid managed identities. Use existing native Windows binary, TLS/WSS transport, custom approved OpenAI endpoint integration and Windows setup helpers. Connect both real 9r workers to this machine's real master. Verify real text/SSE, embeddings, user-approved image and speech if configured; skip paid video. Verify reconnect, drain/resume, cancellation and standard service recovery with real workers, and perform browser acceptance including localhost login, normal dashboard landing/navigation, Telegram allowlist mutations, real fleet and jobs. Rebuild embedded UI and run required Rust checks sequentially. Preserve actual receipts, report real success/failure limits, and leave the genuine dashboard available for the user. Live Telegram delivery depends on the bot credentials the user is adding privately; never substitute a fixture claim.

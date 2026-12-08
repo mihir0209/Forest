@@ -23,12 +23,21 @@ Keep the master signing private key and other secret values in the deployment's
 secret store. Do not copy worker credentials or database secrets into browser
 configuration. Keep Telegram delivery disabled unless the master needs it.
 
+Set `WORKER_RELEASE_BASE_URL` to a direct HTTPS release directory to enable the
+dashboard's signed Windows worker update action. The directory must serve
+`release.json`, `release.json.sig`, and `9r-windows-x64.exe` without redirects;
+see [worker update setup and recovery](windows/README.md#master-controlled-in-place-worker-updates).
+The master chooses these sources from its environment; dashboard users cannot
+override them with an install script URL. Leave it unset to keep updates disabled.
+
 ## Deploy on Render
 
 The root [`render.yaml`](../render.yaml) defines a paid `standard` Docker web
 service, one instance, `/ready` health checks, and a persistent disk at
 `/var/data`. It declares `DATABASE_URL` with `sync: false`, so Render prompts for
-the secret outside the repository. Create a paid Render Postgres database in
+the secret outside the repository. The Blueprint also prompts for the optional
+`WORKER_RELEASE_BASE_URL`; use the signed release directory described above.
+Create a paid Render Postgres database in
 the same region, then set the service secret to its external DNS URL. Do not
 replace this value with a `fromDatabase` internal connection reference.
 

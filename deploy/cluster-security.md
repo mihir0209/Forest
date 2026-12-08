@@ -17,7 +17,7 @@ JWT payload, email, display name, Telegram username or local settings.
 | `ADMIN_API_TOKEN` | Explicit automation bootstrap token, resolved as persisted `admin:token`. It has no MFA assurance and cannot execute lifecycle mutations. |
 | `FOREST_MFA_KEY_B64` | Base64 encoding of exactly 32 random bytes. AES-256-GCM encrypts TOTP secrets with the user ID as associated data. Preserve this key securely; changing it makes enrolled secrets unreadable. |
 | `ALLOWED_ORIGINS` | Comma-separated exact canonical origins, for example `https://forest.example.test,http://localhost:20128`. Wildcards, trailing slash variants, credentials and opaque origins do not match. When absent, only the request's same origin is permitted. |
-| `AUTH_COOKIE_SECURE=true` | Add `Secure` to the HttpOnly session cookie on HTTPS deployments. |
+| `AUTH_COOKIE_SECURE=true` | Keep the secure-cookie default enabled. Session cookies are secure unless `AUTH_COOKIE_INSECURE_LOCAL_DEV=true` is explicitly set with `NODE_ENV=development`. |
 | `WORKER_SIGNING_PRIVATE_KEY` | Existing Task5 Ed25519 signing configuration. Required for lifecycle confirmations and operations. |
 | `TELEGRAM_WEBHOOK_SECRET` | 1–256 ASCII letters, digits, `_` or `-`; compared in constant time with `X-Telegram-Bot-Api-Secret-Token`. |
 | `TELEGRAM_BOT_TOKEN` | Optional Bot API token. When present, the outbox dispatcher uses only `https://api.telegram.org/bot<TOKEN>/<method>`. When absent or empty, delivery stays disabled. The token is read only by the server-side dispatcher and is never returned or stored in logs/outbox errors. |
@@ -229,3 +229,30 @@ restrictions. A restriction change applies to retries; malformed restrictive
 configuration excludes every recipient.
 The explicitly configured local fixture verifies `sendMessage` and
 `answerCallbackQuery`; it is not proof of real Telegram delivery.
+
+### Dashboard setup
+
+An administrator can complete setup under **Security → Telegram administration**.
+Keep `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` in the master's private
+environment file. Set `TELEGRAM_WEBHOOK_URL=https://<public-master>/telegram/webhook`
+and restart the master. The dashboard shows configuration booleans, never tokens
+or the webhook secret. It can check bot identity and webhook delivery health,
+link the current account's numeric Telegram ID, authorize commands after fresh
+MFA, register the configured callback, and enqueue a private test notification.
+Open the bot and send `/start` before testing notification delivery.
+
+The setup API lives at `/api/cluster/admin/telegram` (GET), with POST actions
+`/probe`, `/webhook`, and `/test`. All require a persisted admin session and the
+normal CSRF/origin boundary. Registration and test sends require fresh MFA.
+Registration accepts only the callback from the master environment: public
+HTTPS on port 443, exact `/telegram/webhook` path, no IP literals, credentials,
+query, or fragment. It retains pending updates. Test sends target only an active
+binding owned by the current administrator and allowed by both numeric-ID
+restrictions. A queued notification is not a delivery receipt.
+
+Bot API calls use the same fixed-origin transport, response bounds, deadlines,
+and redirect refusal as alert delivery. Probe results project safe fields only;
+upstream errors, raw webhook URLs, and credentials are not echoed. Setting
+`FOREST_TELEGRAM_TEST_URL` explicitly switches both setup and outbox to the same
+HTTP loopback fixture. The dashboard labels this mode; it does not count as a
+live Telegram end-to-end test.
