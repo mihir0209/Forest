@@ -736,7 +736,7 @@ impl Cluster {
                         online,
                         workers.len() - online
                     ),
-                    json!({"inline_keyboard": ([main_menu(),vec![json!({"text":"Refresh","callback_data":"r:status:0"})]].concat())}),
+                    json!({"inline_keyboard": ([main_menu(),vec![json!([{"text":"Refresh","callback_data":"r:status:0"}])]].concat())}),
                 )
             }
             "nodes" => list_reply(view, &self.workers(None).await?),

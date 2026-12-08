@@ -20,6 +20,12 @@ export async function startTelegramFixture({ secret, webhookUrl }) {
     // Do not retain private webhook secrets in diagnostic call receipts.
     const { secret_token: omitted, ...safeBody } = body;
     calls.push({ method, body: safeBody });
+    if (method === "sendMessage" && body.reply_markup?.inline_keyboard !== undefined) {
+      const rows = body.reply_markup.inline_keyboard;
+      if (!Array.isArray(rows) || rows.some(row => !Array.isArray(row) || row.some(button => typeof button?.text !== "string" || !button.text || typeof button.callback_data !== "string" || Buffer.byteLength(button.callback_data) < 1 || Buffer.byteLength(button.callback_data) > 64))) {
+        response.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: false })); return;
+      }
+    }
     let result;
     if (method === "getMe") result = { id: 11223344, is_bot: true, username: "forest_fixture_bot" };
     else if (method === "getWebhookInfo") result = { url: registered ? webhookUrl : "", pending_update_count: 0 };

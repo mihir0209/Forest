@@ -1430,6 +1430,20 @@ fn telegram_exact_dedup_private_numeric_binding_and_fresh_mfa_callbacks() {
             StatusCode::FORBIDDEN
         );
         assert_eq!(telegram(&router,callback(251,1234,"r:status:0"),"fixture_webhook_secret").await.0,StatusCode::OK,"read-only menu does not require mutation MFA");
+        // Bot API requires every inline_keyboard row to be an array, including status Refresh.
+        for update_id in [100, 200, 201, 202, 203, 204, 240, 246, 251] {
+            let reply: Value = serde_json::from_str(pool.query("SELECT payload_json::text FROM outbox WHERE dedup_key=$1".into(),vec![format!("telegram-read:{update_id}").into()]).unwrap()[0].get(0)).unwrap();
+            let rows = reply["reply_markup"]["inline_keyboard"].as_array().expect("inline keyboard array");
+            assert!(!rows.is_empty());
+            for row in rows {
+                let buttons = row.as_array().unwrap_or_else(|| panic!("keyboard row is not an array for update {update_id}"));
+                assert!(!buttons.is_empty());
+                for button in buttons {
+                    assert!(button["text"].as_str().is_some_and(|text| !text.is_empty()));
+                    assert!(button["callback_data"].as_str().is_some_and(|data| !data.is_empty() && data.len() <= 64));
+                }
+            }
+        }
         let error: Value = serde_json::from_str(pool.query("SELECT payload_json::text FROM outbox WHERE dedup_key='telegram-error:210'".into(),vec![]).unwrap()[0].get(0)).unwrap();
         assert!(error["text"].as_str().unwrap().contains("/cluster/security#telegram"));
         pool.execute(
