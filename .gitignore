@@ -1,7 +1,9 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
 # dependencies
-/node_modules
+node_modules/
+.npm/
+.pnpm-store/
 /.pnp
 .pnp.*
 .yarn/*
@@ -11,18 +13,35 @@
 !.yarn/versions
 
 # testing
-/coverage
+coverage/
 
 # next.js
-/.next/
-/.open-next/
-/.wrangler/
-/.next-cli-build/
+.next/
+.open-next/
+.wrangler/
+.next-cli-build/
 /out/
 cli/.build-home/
 product
 # production
-/build
+/build/
+/dist/
+/cli/build/
+/cli/dist/
+target/
+/release-assets/
+
+# Build caches
+.cache/
+.turbo/
+.parcel-cache/
+
+# Generated embedded dashboard (rebuilt from src/ and public/)
+/rust/app/ui/*
+!/rust/app/ui/
+!/rust/app/ui/.gitkeep
+/rust/app/ui.staging-*/
+/rust/app/ui.previous-*/
 .idea/
 
 # misc

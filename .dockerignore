@@ -16,6 +16,9 @@ coverage
 target
 **/target
 !rust/app/target/release/ninerouter
+rust/app/ui
+rust/app/ui.staging-*
+rust/app/ui.previous-*
 web/dist
 web/node_modules
 scratch

@@ -6,6 +6,21 @@
 # Target final uncompressed image size: <25 MB
 # ==============================================================================
 
+# Generate the embedded dashboard from source; compiled UI assets are not tracked.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS ui-builder
+
+WORKDIR /usr/src/9router
+ENV NEXT_TELEMETRY_DISABLED=1
+
+COPY package.json ./
+RUN --mount=type=cache,target=/root/.npm npm install --no-audit --no-fund --package-lock=false
+COPY next.config.mjs jsconfig.json postcss.config.mjs custom-server.js ./
+COPY src ./src
+COPY open-sse ./open-sse
+COPY public ./public
+COPY scripts ./scripts
+RUN npm run build && mkdir -p rust/app && node scripts/build-embedded-ui.mjs
+
 # ------------------------------------------------------------------------------
 # Stage 1: Static Musl Rust Builder (amd64 & arm64 native)
 # ------------------------------------------------------------------------------
@@ -24,7 +39,7 @@ WORKDIR /usr/src/9router
 # Copy Cargo manifests, Rust sources, and embedded Next.js dashboard UI
 COPY rust/app/Cargo.toml rust/app/Cargo.lock ./rust/app/
 COPY rust/app/src ./rust/app/src
-COPY rust/app/ui ./rust/app/ui
+COPY --from=ui-builder /usr/src/9router/rust/app/ui ./rust/app/ui
 
 WORKDIR /usr/src/9router/rust/app
 

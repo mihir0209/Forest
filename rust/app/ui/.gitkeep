@@ -1,0 +1,2 @@
+# Generated embedded dashboard assets are built from src/ and public/.
+# Run ./build.sh --rebuild-ui to populate this directory.
