@@ -4,6 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
 fn fixture() -> (Arc<WorkerConfig>, SigningService, Ed25519KeyPair, Operation) {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut config = WorkerConfig::new("PC01", "wss://master.test/ws/v1/workers", std::env::temp_dir().join(format!("forest-lan-{}", protocol::identifier()))).unwrap();
     config.create_layout().unwrap();
     config.lan_sync = Some(super::super::config::LanSyncConfig {bind_addr:"10.0.0.2:20130".parse().unwrap(), advertised_addr:"10.0.0.2:20130".parse().unwrap(), certificate_path:"config/lan.der".into(), private_key_path:"config/lan-key.der".into()});
