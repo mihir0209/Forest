@@ -1,5 +1,7 @@
 # Native Forest worker runtime
 
+For the installation sequence, start with the [Windows](../docs/workers/windows.md) or [Linux](../docs/workers/linux.md) guide. This page specifies runtime behavior; it is not an automatic inference-engine installer.
+
 `9r worker run --config <root>/config/worker.json` holds the root's exclusive
 instance lock, opens the durable operation/attempt journal, and connects to
 the configured verified WSS endpoint. Plain WS is available only through the
@@ -128,10 +130,11 @@ to the approved installation rather than installing them automatically:
 
 The checked-in [worker unit](systemd/9router-worker.service) provides a complete
 example with a bounded restart rate and journald log rate. Install and enable it
-only through the approved host-management process. At startup and restart, the
-Windows wrapper checks whether startup output has reached 16 MiB and rotates it,
-retaining one previous log file. It does not continuously cap output during a
-single run; continuous rotation remains deferred.
+only through the approved host-management process. The Windows logging wrapper
+checks before every redacted output/retry-status line and rotates at 16 MiB,
+retaining one previous log file. Native runtime logs have the separate smaller
+limits described above. These bounds do not substitute for target-host startup
+and crash-recovery acceptance.
 Keep `StateDirectoryMode=0700`: systemd otherwise applies its default 0755 on
 service startup, which fails the worker's private service-state validation.
 

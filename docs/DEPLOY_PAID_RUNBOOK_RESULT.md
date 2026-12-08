@@ -1,3 +1,5 @@
+> **Historical gateway deployment evidence.** These results describe their original revision and environment, not current Forest acceptance. Use the [Forest documentation](README.md), [master deployment](../deploy/master-deployment.md) and [current documentation scope](documentation-status.md).
+
 # Paid account deployment: Worker `router` (2026-10-29)
 
 Progress log, written stage by stage. No secret values appear in this file. Nothing is pushed.

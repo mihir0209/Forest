@@ -1,5 +1,7 @@
 # Worker bootstrap trust inputs
 
+For step-by-step installation and background operation, use the [Windows worker guide](../../docs/workers/windows.md). This page defines the bootstrap/release/update contract. `setup-worker.ps1` installs the worker; it does not install llama.cpp, ComfyUI/Python, drivers, workflows or models. The [script inventory](../../docs/scripts-and-cli.md) states the automation boundaries.
+
 Run `setup-worker.ps1` as the standard account that will own the worker and its
 DPAPI credential. Supply the worker ID, WSS control URL, writable root, HTTPS
 release directory, a **trusted local** Ed25519 public key in SPKI PEM format,

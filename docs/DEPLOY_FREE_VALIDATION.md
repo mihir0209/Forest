@@ -1,3 +1,5 @@
+> **Historical gateway deployment evidence.** These results describe their original revision and environment, not current Forest acceptance. Use the [Forest documentation](README.md), [master deployment](../deploy/master-deployment.md) and [current documentation scope](documentation-status.md).
+
 # Free-plan deploy validation (2026-10-29)
 
 Scope: deploy master `95878070` (Worker `mihir-router`) to the Cloudflare account wrangler was logged into, run

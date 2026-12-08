@@ -1,5 +1,7 @@
 # Cluster authentication, policy and Telegram integration
 
+For human setup, use [accounts/MFA/Telegram](../docs/access-and-telegram.md) and [master/worker configuration](../docs/configuration.md). This page is the detailed API and security contract.
+
 For master hosting, see [Deploy the Forest master](master-deployment.md).
 
 These interfaces apply when the Rust master uses PostgreSQL. SQLite/legacy
@@ -11,7 +13,7 @@ JWT payload, email, display name, Telegram username or local settings.
 
 | Setting | Purpose |
 | --- | --- |
-| `DATABASE_URL` | Existing master PostgreSQL connection. Schema version 9 is additive. |
+| `DATABASE_URL` | Master PostgreSQL connection. Gateway and cluster migrations are additive and have separate version markers; use the current binary to apply them. |
 | `JWT_SECRET` | Stable, high-entropy server signing key; changing it invalidates signed sessions. |
 | `INITIAL_PASSWORD` | Explicit bootstrap credential, at least 12 bytes and not a placeholder. An existing secured stored dashboard credential takes precedence. The default `123456` never grants cluster access. |
 | `ADMIN_API_TOKEN` | Explicit automation bootstrap token, resolved as persisted `admin:token`. It has no MFA assurance and cannot execute lifecycle mutations. |
