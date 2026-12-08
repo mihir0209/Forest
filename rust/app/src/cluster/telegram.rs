@@ -1,18 +1,18 @@
 use super::{
-    Cluster, alerts,
+    alerts,
     deployments::{DeploymentRequest, LifecycleActor},
-    protocol, security, store,
+    protocol, security, store, Cluster,
 };
 use crate::routes::AppState;
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use axum::{
-    Extension, Json, Router,
     extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
+    Extension, Json, Router,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub(super) fn router() -> Router<AppState> {
@@ -89,6 +89,45 @@ mod tests {
             let last = ReadView::parse(&format!("r:{route}:999999")).unwrap();
             assert!(list_reply(&last, &records).0.contains("page 4/4"));
             assert!(list_reply(&view, &[]).0.contains("No "));
+        }
+    }
+
+    #[test]
+    fn telegram_worker_projection_distinguishes_current_and_last_reported_health() {
+        let mut worker = json!({"id":"PC01","status":"online","runtime_healthy":true,
+            "vram_free_mb":4096,"vram_total_mb":8192,"disk_free_bytes":123456789,
+            "last_heartbeat_at":"2026-12-08T09:00:00Z"});
+        let online = record_line("nodes", &worker);
+        assert!(online.contains("runtime healthy"));
+        assert!(online.contains("VRAM free/total: 4096/8192 MiB; disk free: 123456789 bytes"));
+        assert!(!online.contains("last reported"));
+        for status in ["disconnected", "offline"] {
+            worker["status"] = json!(status);
+            worker["runtime_healthy"] = json!(false);
+            let offline = record_line("node", &worker);
+            assert!(offline.contains("runtime health unavailable"));
+            assert!(!offline.contains("runtime not healthy"));
+            assert!(offline.contains("Last reported VRAM free/total: 4096/8192 MiB; last reported disk free: 123456789 bytes"));
+            assert!(offline.contains("Last heartbeat: 2026-12-08T09:00:00Z"));
+        }
+        worker["last_heartbeat_at"] = Value::Null;
+        assert!(record_line("node", &worker).contains("Last heartbeat: unknown"));
+        worker["status"] = json!("online");
+        assert!(record_line("node", &worker).contains("runtime not healthy"));
+    }
+
+    #[test]
+    fn telegram_worker_guidance_uses_existing_fleet_route() {
+        assert!(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../src/app/cluster/page.js"
+        ))
+        .is_file());
+        let view = ReadView::parse("r:nodes:0").unwrap();
+        for records in [vec![], vec![json!({"id":"PC01","status":"offline"})]] {
+            let text = list_reply(&view, &records).0;
+            assert!(text.contains("/cluster ") || text.contains("/cluster."));
+            assert!(!text.contains("/cluster/workers"));
         }
     }
 
@@ -428,33 +467,48 @@ fn field(record: &Value, name: &str) -> String {
 }
 fn record_line(route: &str, record: &Value) -> String {
     match route {
-        "nodes" | "node" => format!(
-            "{} — {}{}; runtime {}\nVRAM free/total: {}/{} MiB; disk free: {} bytes",
-            field(record, "id"),
-            field(record, "status"),
-            if record["drained"] == true {
-                "; drained"
+        "nodes" | "node" => {
+            let online = record["status"] == "online";
+            let summary = format!(
+                "{} — {}{}; runtime {}\n{}VRAM free/total: {}/{} MiB; {}disk free: {} bytes",
+                field(record, "id"),
+                field(record, "status"),
+                if record["drained"] == true {
+                    "; drained"
+                } else {
+                    ""
+                },
+                if !online {
+                    "health unavailable (worker not connected)"
+                } else if record["runtime_healthy"] == true {
+                    "healthy"
+                } else {
+                    "not healthy"
+                },
+                if online { "" } else { "Last reported " },
+                record["vram_free_mb"]
+                    .as_i64()
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unknown".into()),
+                record["vram_total_mb"]
+                    .as_i64()
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unknown".into()),
+                if online { "" } else { "last reported " },
+                record["disk_free_bytes"]
+                    .as_i64()
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unknown".into())
+            );
+            if online {
+                summary
             } else {
-                ""
-            },
-            if record["runtime_healthy"] == true {
-                "healthy"
-            } else {
-                "not healthy"
-            },
-            record["vram_free_mb"]
-                .as_i64()
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "unknown".into()),
-            record["vram_total_mb"]
-                .as_i64()
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "unknown".into()),
-            record["disk_free_bytes"]
-                .as_i64()
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "unknown".into())
-        ),
+                format!(
+                    "{summary}\nLast heartbeat: {}",
+                    field(record, "last_heartbeat_at")
+                )
+            }
+        }
         "models" => format!(
             "{} @ {} — {} / {}{}",
             field(record, "model_id"),
@@ -498,7 +552,7 @@ fn list_reply(view: &ReadView, records: &[Value]) -> (String, Value) {
     let mut text = format!("{title} — page {}/{}", page + 1, pages);
     if records.is_empty() {
         text.push_str(match view.route.as_str() {
-            "nodes" => "\nNo workers enrolled. Open /cluster/workers to enroll a worker.",
+            "nodes" => "\nNo workers enrolled. Open /cluster to enroll a worker.",
             "node" => "\nWorker not found. Use /nodes to see actual worker IDs.",
             "models" => "\nNo models registered. Open /cluster/models to register a signed model.",
             _ => "\nNo jobs visible to your account.",
@@ -509,7 +563,7 @@ fn list_reply(view: &ReadView, records: &[Value]) -> (String, Value) {
             text.push_str(&record_line(&view.route, record));
         }
         if matches!(view.route.as_str(), "nodes" | "node") {
-            text.push_str("\n\nOffline/unhealthy? Check the worker connection and runtime in /cluster/workers. Use /node WORKER for one worker.");
+            text.push_str("\n\nOffline/unhealthy? Check the worker connection and runtime in /cluster. Use /node WORKER for one worker.");
         }
     }
     let mut keyboard = main_menu();

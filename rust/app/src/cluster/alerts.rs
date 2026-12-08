@@ -1,6 +1,6 @@
-use super::{Cluster, protocol};
-use anyhow::{Result, ensure};
-use serde_json::{Value, json};
+use super::{protocol, Cluster};
+use anyhow::{ensure, Result};
+use serde_json::{json, Value};
 use tokio_postgres::Transaction;
 
 pub(crate) async fn enqueue(
@@ -158,19 +158,19 @@ fn alert_text(topic: &str, payload: &Value) -> String {
     };
     match topic {
         "alert.worker_offline" => format!(
-            "Worker {} is offline or stale. Check its power, network and worker service. Inspect /cluster/workers before retrying work.",
+            "Worker {} is offline or stale. Check its power, network and worker service. Inspect /cluster before retrying work.",
             id("worker_id")
         ),
         "alert.gpu" => format!(
-            "Worker {} has an unhealthy runtime or GPU. Check its runtime health and GPU on the worker, then inspect /cluster/workers.",
+            "Worker {} has an unhealthy runtime or GPU. Check its runtime health and GPU on the worker, then inspect /cluster.",
             id("worker_id")
         ),
         "alert.disk" => format!(
-            "Worker {} has less than 1 GiB of free disk space. Free space safely on the worker and check /cluster/workers before deploying models.",
+            "Worker {} has less than 1 GiB of free disk space. Free space safely on the worker and check /cluster before deploying models.",
             id("worker_id")
         ),
         "alert.runtime" => format!(
-            "A job attempt on worker {} failed with a GPU, memory or disk error. Inspect /cluster/jobs and worker health in /cluster/workers before retrying.",
+            "A job attempt on worker {} failed with a GPU, memory or disk error. Inspect /cluster/jobs and worker health in /cluster before retrying.",
             id("worker_id")
         ),
         "alert.deployment" => format!(
@@ -303,7 +303,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alerts_are_readable_and_do_not_serialize_private_payloads() {
+    fn telegram_alerts_are_readable_and_use_existing_recovery_routes() {
         for (topic, key, id) in [
             ("alert.worker_offline", "worker_id", "PC01"),
             ("alert.gpu", "worker_id", "PC02"),
@@ -313,7 +313,16 @@ mod tests {
         ] {
             let text = alert_text(topic, &json!({key:id,"private":"must-not-leak"}));
             assert!(text.contains(id));
-            assert!(text.contains("/cluster/"));
+            assert!(text.contains("/cluster"));
+            assert!(!text.contains("/cluster/workers"));
+            if key == "worker_id" {
+                assert!(text.contains("/cluster ") || text.contains("/cluster."));
+                assert!(std::path::Path::new(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../src/app/cluster/page.js"
+                ))
+                .is_file());
+            }
             assert!(!text.contains("must-not-leak"));
             assert!(!text.starts_with('{'));
             assert!(text.len() < 600);
