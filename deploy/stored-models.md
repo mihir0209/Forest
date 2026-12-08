@@ -81,7 +81,9 @@ The destination connects directly to the source using the certificate pinned in 
 
 Both workers need routed private connectivity. The same Wi-Fi network works when client isolation and host firewalls permit the connection. Workers on separate networks need a private VPN or overlay network, or a repeat provider download. Outbound WSS control works behind CGNAT, but does not create a private data route between unrelated networks.
 
-A LAN grant remains valid for its authorized files until it expires. It is not consumed by the first HTTP request. The source limits concurrent connections; a separate LAN bandwidth setting is not implemented.
+A LAN grant remains valid for its authorized files until it expires. It is not consumed by the first HTTP request. The source limits accepted connections to eight; a separate LAN bandwidth setting is not implemented. Configure supported RFC1918 IPv4 or IPv6 unique-local addresses. CGNAT `100.64.0.0/10`, loopback, public, and link-local addresses are not accepted. A routed VPN must preserve the signed destination IP observed by the source.
+
+The master supplies peer addresses/certificates from authenticated registration and verified source-location receipts. There is no UDP broadcast, mDNS, subnet scan, automatic peer selection, WAN relay, or silent provider fallback. Select one source and destination for each copy. A cross-site VPN still carries bytes over its underlying ISP links. See the [current model guide](../docs/models.md#sync-verified-files-over-lan) for expiry and timeout limits and [dated Windows storage acceptance](stored-models-acceptance-2026-12-08.md) for its exact evidence scope.
 
 ## Inspect the saved path
 

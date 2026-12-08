@@ -1,6 +1,6 @@
 # Documentation scope and operational limits
 
-These guides were checked against Forest source based on local master revision `3525ccbf8a3f141e9902b951b37dc33903f20219` on 2026-12-08. They document implemented behavior and intentionally distinguish installation steps, configuration, readiness and actual inference. Changes in another branch or a newer binary require the matching source/acceptance review.
+These guides were checked against Forest source revision `0c114b05`, integrated into the documentation branch at `a68df154259e0ff3b70638f906c2d44ae7cd02bc` on 2026-12-08. They document implemented behavior and intentionally distinguish installation steps, configuration, readiness and actual inference. Changes in another branch or a newer binary require the matching source/acceptance review.
 
 ## Current documentation
 
@@ -31,6 +31,14 @@ Documentation verification checks relative file/heading links, fenced JSON parsi
 
 Rust/UI source, worker scripts, service units, credentials, databases and production settings are unchanged. A documentation-only review does not justify a new application test-count or performance claim. Existing test reports describe only their named revision/environment. [Development](development.md) explains how to run new isolated software checks.
 
+## Dated acceptance and current gaps
+
+The [December 8 stored-model acceptance](../deploy/stored-models-acceptance-2026-12-08.md) records real seed download, direct private HTTPS copy, repeat provider download, file hashes/lengths, and local/PostgreSQL receipts. It covers two temporary Windows Server 2025 VMs on one private Azure subnet, running as SYSTEM. It does not establish a second physical drive, Wi-Fi peer traffic, a cross-site VPN, standard-user task policy, or native inference. The later [December 8 human UX acceptance](../deploy/human-ux-acceptance-2026-12-08.md) confirms deletion of the temporary group after its original TTL. Its workers appeared offline with last-reported telemetry.
+
+The source includes Telegram's 13-command private-chat menu, four-record pagination, refresh/back navigation, exact confirmations, cancellation, and deployment receipts. The later human UX acceptance records actual browser navigation and live Bot API readback of all 13 private-chat commands, a matching webhook, and zero pending updates. Human Telegram button presses, perceived latency, delivery, cancellation, and accepted-operation tracking still require a real human conversation. Older fixture/browser reports remain scoped to their recorded environment.
+
+LAN peer inventory comes from authenticated registration and verified location receipts at the master. Copies require explicit source and destination selection with direct supported private routing. UDP/mDNS discovery, automatic peer choice, cross-site hole punching, a WAN relay, a separate LAN bandwidth throttle, and silent provider fallback are not implemented. The [model guide](models.md#sync-verified-files-over-lan) lists current address, timeout, concurrency, and VPN constraints.
+
 ## Target-machine acceptance still required
 
 Use a deliberate acceptance window on the actual worker account/hardware and retain real receipts:
@@ -45,4 +53,4 @@ Use a deliberate acceptance window on the actual worker account/hardware and ret
 
 CPU/API-only machines can verify storage, commands, endpoint routing, transport and many recovery behaviors. They cannot prove the native GPU-only execution contract. Physical throughput, hardware sizing and provider-specific all-modality support require measurements on the intended combinations.
 
-Keep this documentation branch separate until review. Nothing here authorizes merging, publishing, or deploying it.
+This documentation review is authorized for integration with the reviewed source. Integration and publication are controlled separately by the repository owner/controller. Documentation changes do not deploy software or extend the dated acceptance evidence.

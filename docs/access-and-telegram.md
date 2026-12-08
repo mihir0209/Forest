@@ -46,9 +46,9 @@ Use a bot you control and a stable public HTTPS master endpoint. Worker IP addre
 2. Restart the master with that environment. Setting variables alone does not register Telegram's webhook.
 3. Open the bot in Telegram and send `/start` so it can send you private replies.
 4. Verify admin MFA in the dashboard and open **Security → Telegram administration**.
-5. Add each permitted positive numeric Telegram user ID and bind it to the intended active Forest admin/operator account. Multiple people are supported; usernames and display names are not authorization identifiers.
-6. Select **Check bot connection** to inspect the bot identity and current webhook, then **Register configured webhook**.
-7. Send a test notification for your own bound ID, and check actual receipt in Telegram. A queued outbox row is not delivery proof.
+5. Enter each permitted positive numeric Telegram user ID, choose its active Forest admin/operator account, and select **Allow Telegram ID**. Multiple people are supported; usernames and display names are not authorization identifiers.
+6. Select **Check bot identity and registration** to inspect the bot and current webhook, then **Register webhook and command menu**. This registers the webhook and all 13 slash commands for private chats. If command-menu registration fails after webhook registration, retry the registration action.
+7. Select your own active, allowed binding and **Send me a test message**. Check actual receipt in Telegram. A queued outbox row is not delivery proof.
 8. Test `/status` or `/nodes`. For administrative commands, freshly verify MFA and select **Authorize my Telegram commands** for your own bound ID.
 
 The webhook must use public HTTPS on port 443, a DNS hostname, and the exact `/telegram/webhook` path, without credentials, query or fragment. The dashboard registers only the environment-configured URL. It never accepts or reveals the bot token in the browser.
@@ -59,8 +59,8 @@ The webhook must use public HTTPS on port 443, a DNS hostname, and the exact `/t
 
 | Command | Result |
 | --- | --- |
-| `/start`, `/help` | Usage help |
-| `/status` | Cluster overview |
+| `/start`, `/help` | Main menu and command/access help |
+| `/status` | Master readiness and counts of enrolled/online workers |
 | `/nodes` or `/node WORKER` | Fleet or selected worker state |
 | `/models` | Registered model information |
 | `/jobs` | Recent allowed job information |
@@ -69,7 +69,15 @@ The webhook must use public HTTPS on port 443, a DNS hostname, and the exact `/t
 
 Mutations can use `all` in the worker selector. They require a currently authorized **admin's own** fresh dashboard session and an inline one-use confirmation. Operators can use reads but cannot authorize lifecycle mutations. The numeric sender must match the private-chat ID; group/inaccessible/inline callback forms do not grant authority. Expired sessions, revoked bindings or stale MFA invalidate confirmations.
 
-An artifact install still needs approved download source grants; `/deploy` cannot infer missing URLs from a model name. Use the dashboard deployment flow for those installs. Telegram is an operational interface, not an interactive arbitrary-shell editor or a replacement for local worker approvals. Responses in this revision may contain bounded structured status/results; do not expect every dashboard action to have a Telegram form.
+The menu has **Status**, **Workers**, **Models**, **Jobs**, and **Help / main menu** buttons. Worker, model, and job lists show four records per page, with **Previous**, **Next**, and **Refresh** as applicable. `/node WORKER` adds **Back to workers**. Jobs are limited to the latest 100 visible to the account. Read buttons query current records and send a new reply; they do not grant mutation authority.
+
+For disconnected/offline workers, runtime health is **unavailable**. VRAM and disk figures are labeled **Last reported**, with the last heartbeat timestamp. These figures are not live measurements or proof that a runtime is unhealthy. Registered model rows describe the catalog, not inference readiness.
+
+A mutation first shows its action, exact target worker IDs or `all enrolled workers`, and model/version where relevant. Select **Confirm** or **Cancel** within two minutes. Confirmation is single-use and remains bound to the sender, private chat, authorized session, and exact request. Cancel replies `Cancelled. No deployment was created by this cancellation. Send /help to open the menu.` It does not cancel an earlier deployment. An accepted confirmation replies `Operation accepted. Deployment: DEPLOYMENT_ID` and directs you to **Operations** at `/cluster/deployments`. Track that ID there; acceptance is not worker completion. An already-used confirmation instructs you to check Operations before submitting again. Expired authorization requires fresh dashboard MFA and **Authorize my Telegram commands**.
+
+An artifact install still needs approved download source grants; `/deploy` cannot infer missing URLs from a model name. Use the dashboard deployment flow for those installs. Telegram is an operational interface, not an interactive arbitrary-shell editor or a replacement for local worker approvals. Replies show bounded human-readable operational fields, without raw manifests, prompts, or full request payloads. Some dashboard actions have no Telegram form.
+
+The later [December 8 human UX acceptance](../deploy/human-ux-acceptance-2026-12-08.md) records live Bot API registration and exact readback of all 13 private-chat commands, a matching configured webhook, and zero pending updates. It also records actual browser navigation and confirms the temporary Windows group was deleted after its original TTL. Human Telegram button presses and perceived chat latency remain unverified. This source review does not add live delivery or human UX acceptance.
 
 ## Restore a changed public URL
 

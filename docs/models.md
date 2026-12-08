@@ -76,6 +76,12 @@ After a download deployment is created, **Saved recipes** lets you load its exac
 
 An existing destination is reused only after its recipe, lengths, and hashes match. Different contents at that directory are rejected. Choose a new relative directory for a different version instead of overwriting an immutable copy.
 
+## Download once and explicitly sync each copy
+
+Download one seed copy through the master, verify its successful location receipt, then load that saved recipe for each peer sync below. Select the source location and one destination for every sync operation. **Repeat download** instead asks each selected worker to download from the provider again, consuming its provider/ISP connection.
+
+A direct copy on one LAN carries model bytes over that LAN. Small control messages and receipts still use the master connection. A routed private VPN between sites carries the model bytes over its underlying WAN/ISP links; calling it a LAN sync does not eliminate those bytes or charges.
+
 ## Sync verified files over LAN
 
 Enable `lan_sync` in both workers' local configuration, using each worker's own private address:
@@ -93,6 +99,8 @@ Enable `lan_sync` in both workers' local configuration, using each worker's own 
 
 The second worker might use `192.168.1.21:20130`; do not copy the first worker's address or private TLS key. Restart both workers. Each creates and retains its local TLS identity. Approve an inbound TCP rule for port 20130 restricted to the trusted private subnet on each participating host. Do not expose this listener publicly.
 
+The master discovers available peer information through authenticated worker registration. Workers advertise their configured LAN address and certificate; successful operations add verified location receipts to the master's inventory. The dashboard combines those records so you can choose a source. This is master-mediated source discovery, with no UDP broadcast, mDNS, subnet scan, or automatic peer selection. The master does not relay model bytes.
+
 Then:
 
 1. Load the saved recipe from the successful first-worker download.
@@ -101,9 +109,15 @@ Then:
 4. Choose **Sync verified bytes over LAN**.
 5. Inspect the result for `source_worker_id`, the resolved destination, verified files, and transferred bytes.
 
-This copies actual verified bytes from worker to worker; it does not use a fresh provider download. Signed authorization binds the package, source path, destination private IP, TLS identity, and expiry. The destination verifies every length/hash before recording success. A grant can authorize multiple bounded file requests until expiry; it is not consumed by its first request.
+This copies actual verified bytes from worker to worker; it does not use a fresh provider download. Signed authorization binds the package, source path, destination private IP, TLS identity, and expiry. The destination verifies the pinned source server certificate and every file length/hash before recording success. This is server-authenticated TLS with signed request authorization, not mutual TLS or client-certificate authentication. A grant can authorize multiple bounded file requests until expiry; it is not consumed by its first request.
 
-Both workers need routed private connectivity. Wi-Fi must permit peer traffic; guest-network/client isolation often prevents it. Separate sites need a private VPN/overlay or a repeat provider download. WSS control works behind CGNAT without hole punching, but does not create a private file-transfer route across unrelated ISP networks. LAN addresses must remain current, using DHCP reservations or updated config. A distinct LAN bandwidth-control setting is not implemented.
+The source and destination must both be online with LAN sync enabled. A sync failure does not silently fall back to a provider download. Inspect the failure, correct connectivity or configuration, and deliberately retry or select **Repeat download**.
+
+Both workers need routed private connectivity. Wi-Fi must permit peer traffic; guest-network/client isolation often prevents it. Separate sites need a private VPN/overlay or a repeat provider download. WSS control works behind CGNAT without hole punching, but does not create a private file-transfer route across unrelated ISP networks. LAN addresses must remain current, using DHCP reservations or updated config and worker restart/registration. A stale recorded location is not a reachability probe.
+
+The current address policy accepts only RFC1918 IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) or IPv6 unique-local addresses (`fc00::/7`), with unprivileged ports of at least 1024. Loopback, link-local, public addresses, and CGNAT `100.64.0.0/10` addresses are not accepted as LAN endpoints. A VPN must provide supported private addresses and routing that preserves the signed destination IP as seen by the source. An overlay's default address range or NAT does not automatically meet those requirements. Forest supplies no cross-site hole punching or WAN relay.
+
+The source permits eight concurrent accepted connections, with 10-second TLS handshake, HTTP-header, and request-body limits. The destination uses a 10-second connect timeout and a 30-second read timeout, verifies files sequentially, and checks grant expiry while transferring. The master requests a 900-second sync operation. A slow transfer can expire before completion; this is not a promised transfer duration. The provider download setting `lifecycle.max_bytes_per_second` is not a LAN throttle. A distinct LAN bandwidth-control setting is not implemented.
 
 ## Find the saved location on disk and in PostgreSQL
 
@@ -116,7 +130,15 @@ Every successful stored package records:
 
 Use **Verified stored locations** or the deployment result to inspect them. These records describe the last successful verification; out-of-band file deletion or replacement still needs investigation. Do not edit the JSON/SQLite receipt to declare an unverified copy valid.
 
+## Read the dated Windows storage evidence
+
+The [December 8 Windows acceptance](../deploy/stored-models-acceptance-2026-12-08.md) records a provider seed, a direct PC01-to-PC02 private HTTPS copy, and a separate repeat provider download. Each copy contained eight files totaling **1,166,733,480 bytes**, pinned to Granite commit `5c755096c2bda47ca448794fb842f758dd959a58` and recipe SHA-256 `350b03a2110a36804c6e4c6dc97f24fac6fdfee13cf3bcfc015b53b55ad36420`. Independent PowerShell checks verified all 24 file lengths and SHA-256 hashes against that recipe and matched local/PostgreSQL receipts.
+
+That report covers two temporary Windows Server 2025 VMs on one Azure private subnet, running workers as SYSTEM. It did not verify standard-account startup, Wi-Fi client isolation, a second physical drive, cross-site VPN transport, or inference. The later [human UX acceptance](../deploy/human-ux-acceptance-2026-12-08.md#limits-and-remaining-acceptance) confirms the temporary group was deleted after its original TTL. No new live acceptance was performed for this documentation update.
+
 ## Make the downloaded model serveable
+
+Package transfer copies approved, verified files independently of workload. It does not install a runtime or configure text, image, speech, or video inference. Stored-library copies and native managed model installs are separate operations.
 
 For native GGUF inference, follow [llama.cpp registration/install/activation](workers/llama-cpp.md). llama-server loads the explicit GGUF and exposes its exact identity through `/v1/models`; it does not scan the storage library as a catalog.
 

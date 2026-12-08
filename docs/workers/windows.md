@@ -7,7 +7,7 @@ This guide installs the Forest worker under a dedicated standard Windows account
 | Requirement | Existing automation |
 | --- | --- |
 | Verify and install the Forest worker binary | `deploy/windows/setup-worker.ps1`, using a preinstalled verifier and a separately trusted public key |
-| Create worker folders, enrollment credential, and launchers | `9r worker init`, called by setup |
+| Create worker folders and launchers; protect the administrator-provided enrollment token | `9r worker init`, called by setup |
 | Protect the credential for the worker account | DPAPI CurrentUser and private ACLs |
 | Register startup and restart after crashes | `-InstallService` or `9r worker install-service` |
 | Start the registered task immediately | Separate `Start-ScheduledTask` command below |
@@ -36,7 +36,7 @@ Before setup, obtain:
 - A unique worker ID, such as `pc-office-01`.
 - The master's full control URL: `wss://forest.example.com/ws/v1/workers`.
 - A fresh enrollment token from **Cluster → Fleet**. Enter it only at the setup prompt; do not put it in a command argument.
-- A trusted local Ed25519 SPKI PEM public key and its SHA-256 fingerprint from an independent trusted channel.
+- A trusted local Ed25519 SPKI PEM public key and its SHA-256 fingerprint from an independent trusted channel. This key must verify both the release and the master's signed operations; coordinate the master's deployment signer accordingly.
 - A versioned release directory that serves `release.json`, `release.json.sig`, and `9r-windows-x64.exe` directly over HTTPS with HTTP 200 and no redirects.
 
 GitHub release asset links normally redirect, including tag-specific and `latest/download` links. They cannot be used directly as the bootstrap/update release directory. Use a reviewed static object-storage/CDN directory containing the signed release files. See the [release contract](../../deploy/windows/README.md).
@@ -60,9 +60,11 @@ $ExpectedKeySha256 = '<independently trusted 64-character SHA-256 fingerprint>'
   -InstallService
 ```
 
-Setup verifies the detached release signature and binary size/hash before executing it. It creates private folders, prompts for the enrollment token, initializes DPAPI protection, copies `9r` into `bin`, and installs the pinned key.
+Required named inputs prompt when omitted: worker ID, control URL, release directory, public-key path, and fingerprint. `Root` defaults to `%LOCALAPPDATA%\AI-Cluster`; the explicit `-Root` above selects another drive. The script's normal preflight rejects an administrator-group identity, checks trusted curl and the Ed25519 key, queries `nvidia-smi`, and tests outbound TCP to the control host with a 10-second timeout. It does not test WSS authentication. OpenSSL 3 is the supported prerequisite; the script checks key parsing and signature verification rather than enforcing an OpenSSL version number.
 
-`-InstallService` prompts for credentials for **the same account**. The password is passed to Windows Task Scheduler in memory, not saved in a Forest file or command argument. Windows retains the task's logon credential. This is a credential-backed startup task, not a passwordless/S4U mechanism. Setup does not silently choose a different account or logon mode if registration fails.
+Setup verifies the detached release signature and binary size/hash before executing it. It creates private folders, prompts for the enrollment token, stores the administrator-provided enrollment token with DPAPI protection, copies `9r` into `bin`, and installs the pinned key. `init` prepares local enrollment state; the first `worker run` performs network AUTH/REGISTER. Successful setup alone does not mean the master has enrolled or connected the worker.
+
+`-InstallService` prompts for credentials for **the same account**. The password is passed to Windows Task Scheduler in memory, not saved in a Forest file or command argument. Windows retains the task's logon credential. This is a credential-backed startup task, not a passwordless/S4U mechanism. Setup does not silently choose a different account or logon mode if registration fails. The reported numeric exception HResult describes the registration stage, not the scheduled task's `LastTaskResult`. Diagnose that stage under the host's account policy before retrying.
 
 `-ValidateOnly` checks the ID, paths, URLs, and pinned key fingerprint without installing anything. It does not verify installed prerequisites, download a release, register a task, connect to the master, or prove runtime readiness.
 
@@ -116,7 +118,7 @@ Use the `$WorkerId` and `$Root` from your own setup. If inspecting the known tas
 
 The startup task uses an at-startup trigger with a 45-second delay, Limited privilege, IgnoreNew, no execution time limit, and StartWhenAvailable. It allows battery operation and up to 999 wrapper-failure restarts at one-minute intervals. The wrapper retries the native process after 60 seconds and rotates redacted startup logs at 16 MiB with one archive.
 
-The task runs without an interactive console session. Native runtime commands do not invoke a browser or ComfyUI's browser-launch batch files. Their HTTP services still exist on loopback; an open browser is not needed for inference. A deliberately launched foreground `worker run` will use your current console and is useful for diagnosis.
+The credential-backed startup task is configured to run without interactive sign-in. Verify this configuration with the reboot check below. Native runtime commands do not invoke a browser or ComfyUI's browser-launch batch files. Their HTTP services still exist on loopback; an open browser is not needed for inference. A deliberately launched foreground `worker run` will use your current console and is useful for diagnosis.
 
 ## 6. Install engines and models
 
@@ -126,6 +128,17 @@ The task runs without an interactive console session. Native runtime commands do
 - [Connect a different framework or CPU-only service](../integrations.md).
 
 With a valid active profile, the worker warms one selected runtime after master reconciliation. A signed **Activate model** operation switches the selected model after readiness succeeds. Installing both runtime distributions does not make both native engines run continuously. Do not start a second copy on ports 8081/8188 while Forest owns those ports.
+
+## Fleet rollout order
+
+1. Prepare one trusted runtime distribution and local account policy on a canary. Install drivers, verifiers, and the required runtime dependencies through the host owner's approved provisioning process. Prepare approved values for engine paths, artifact approvals, storage aliases, and optional LAN settings.
+2. Run verified bootstrap for each unique worker ID under its intended account. Retain enrollment identity and key trust. After init creates `config/worker.json`, merge those approved local settings before starting the worker. Register startup after the local policy permits it.
+3. Deliberately start the task. Check a fresh authenticated master session and heartbeat, then perform a logged-out reboot acceptance check on the canary.
+4. From the master, download one seed package and verify its receipt. Explicitly sync the saved recipe from an approved source to each reachable peer. Inspect each destination result.
+5. Configure the exact engine model paths/workflow or endpoint profile. Register the matching signed Forest model, perform any required native managed install, then activate and verify a real request for each enabled workload. A stored-library copy alone does not complete this step.
+6. Apply signed binary updates to a canary first. Verify its replacement session, runtime, and recovery before extending the rollout.
+
+This combines existing automation with trusted local preparation. It does not provide an unattended installer for the full stack. The [dated Windows storage acceptance](../../deploy/stored-models-acceptance-2026-12-08.md) proves specific SYSTEM-task storage and update operations; it does not establish standard-account bootstrap or native GPU inference acceptance.
 
 ## 7. Reboot, stop, repair, and update
 
