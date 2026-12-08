@@ -66,6 +66,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn human_lists_are_bounded_paginated_and_project_only_summary_fields() {
+        for route in ["nodes", "models", "jobs"] {
+            let records = (0..13).map(|i|json!({"id":format!("actual-{i}"),"model_id":format!("model-{i}"),"version":"1","model_version":"1","status":"offline","workload":"text","runtime":"llama.cpp","manifest_json":{"secret":"never-show"},"request_json":{"prompt":"private prompt"}})).collect::<Vec<_>>();
+            let view = ReadView::parse(&format!("r:{route}:0")).unwrap();
+            let (text, menu) = list_reply(&view, &records);
+            assert!(text.contains("page 1/4"));
+            assert!(text.contains(if route == "models" {
+                "model-0"
+            } else {
+                "actual-0"
+            }));
+            assert!(!text.contains("never-show"));
+            assert!(!text.contains("private prompt"));
+            assert!(!text.contains(if route == "models" {
+                "model-4"
+            } else {
+                "actual-4"
+            }));
+            assert!(text.chars().count() < 3500);
+            assert!(menu.to_string().contains(&format!("r:{route}:1")));
+            let last = ReadView::parse(&format!("r:{route}:999999")).unwrap();
+            assert!(list_reply(&last, &records).0.contains("page 4/4"));
+            assert!(list_reply(&view, &[]).0.contains("No "));
+        }
+    }
+
+    #[test]
+    fn menu_namespace_is_strict_and_never_accepts_mutations_or_nonce_tokens() {
+        for data in [
+            "r:status:0",
+            "r:help:0",
+            "r:nodes:1",
+            "r:models:2",
+            "r:jobs:0",
+            "r:node:PC01",
+        ] {
+            assert!(ReadView::parse(data).is_ok(), "{data}");
+        }
+        for data in [
+            "r:deploy:0",
+            "r:node:../PC01",
+            "r:status:1",
+            "r:jobs:-1",
+            "r:jobs:9999999",
+            "r:nodes:0:extra",
+            "r:node:",
+            "f:abc",
+            "c:abc",
+        ] {
+            assert!(ReadView::parse(data).is_err(), "{data}");
+        }
+        for row in main_menu() {
+            for button in row.as_array().unwrap() {
+                let data = button["callback_data"].as_str().unwrap();
+                assert!(data.len() <= 64);
+                assert!(ReadView::parse(data).is_ok());
+            }
+        }
+        assert_eq!(
+            command_text("/status@forest_fixture_bot").unwrap(),
+            "/status"
+        );
+        assert_eq!(
+            command_text("/drain@forest_fixture_bot PC01").unwrap(),
+            "/drain PC01"
+        );
+        assert!(command_text("/status@bad!").is_err());
+        let text = confirmation_text(&deployment("/deploy PC01 actual-model 7").unwrap());
+        for expected in ["Install model", "PC01", "actual-model @ 7", "two minutes"] {
+            assert!(text.contains(expected));
+        }
+        let commands = slash_commands();
+        for command in commands.as_array().unwrap() {
+            assert!(command["description"].as_str().unwrap().len() <= 256);
+        }
+        assert!(
+            denial(&anyhow::anyhow!("fresh MFA required")).contains("/cluster/security#telegram")
+        );
+    }
+
+    #[test]
     fn lifecycle_commands_match_the_shared_request_contract() {
         for (command, action) in [
             ("/deploy", "INSTALL_MODEL"),
@@ -211,6 +292,298 @@ fn deployment(text: &str) -> Result<DeploymentRequest> {
     )?)
 }
 
+const RECOVERY: &str = "Open /cluster/security#telegram in your dashboard, verify MFA, authorize your own Telegram ID, then send the command again.";
+const HELP: &str = "Forest cluster
+/status — master readiness
+/nodes — workers
+/node WORKER — one worker (example: /node PC01)
+/models — registered models
+/jobs — your visible recent jobs
+
+Operations:
+/deploy WORKER|all MODEL VERSION
+/switch WORKER|all MODEL VERSION
+/delete WORKER|all MODEL VERSION
+/drain WORKER|all
+/resume WORKER|all
+/restart WORKER|all
+Example: /deploy PC01 my-model 1
+Changes need fresh dashboard MFA authorization and a single-use confirmation. Operations: /cluster/deployments. Telegram access: /cluster/security#telegram.";
+
+pub(super) fn slash_commands() -> Value {
+    json!([
+        {"command":"start","description":"Open the Forest menu"},
+        {"command":"help","description":"Command syntax and access help"},
+        {"command":"status","description":"Check master readiness"},
+        {"command":"nodes","description":"List workers and health"},
+        {"command":"node","description":"Inspect a worker: /node PC01"},
+        {"command":"models","description":"List registered models"},
+        {"command":"jobs","description":"List your visible recent jobs"},
+        {"command":"deploy","description":"Install: /deploy PC01 MODEL VERSION"},
+        {"command":"switch","description":"Switch: /switch PC01 MODEL VERSION"},
+        {"command":"delete","description":"Delete: /delete PC01 MODEL VERSION"},
+        {"command":"drain","description":"Drain a worker: /drain PC01"},
+        {"command":"resume","description":"Resume a worker: /resume PC01"},
+        {"command":"restart","description":"Restart an agent: /restart PC01"}
+    ])
+}
+
+fn command_text(text: &str) -> Result<String> {
+    ensure!(text.len() <= 1024, "command too large");
+    let mut parts = text.split_whitespace();
+    let command = parts.next().context("invalid command")?;
+    let command = if let Some((command, bot)) = command.split_once('@') {
+        ensure!(
+            (5..=64).contains(&bot.len())
+                && bot.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "invalid command"
+        );
+        command
+    } else {
+        command
+    };
+    Ok(std::iter::once(command)
+        .chain(parts)
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+#[derive(Debug, PartialEq)]
+struct ReadView {
+    route: String,
+    page: usize,
+    worker: Option<String>,
+}
+impl ReadView {
+    fn parse(data: &str) -> Result<Self> {
+        ensure!(data.len() <= 64, "invalid menu");
+        let parts: Vec<_> = data.split(':').collect();
+        ensure!(parts.len() == 3 && parts[0] == "r", "invalid menu");
+        let route = parts[1];
+        ensure!(
+            ["status", "nodes", "node", "models", "jobs", "help"].contains(&route),
+            "invalid menu"
+        );
+        let (page, worker) = if route == "node" {
+            crate::worker::config::validate_worker_id(parts[2])?;
+            (0, Some(parts[2].to_owned()))
+        } else {
+            ensure!(
+                !parts[2].is_empty()
+                    && parts[2].len() <= 6
+                    && parts[2].bytes().all(|b| b.is_ascii_digit()),
+                "invalid menu"
+            );
+            let page = parts[2].parse()?;
+            ensure!(
+                matches!(route, "nodes" | "models" | "jobs") || page == 0,
+                "invalid menu"
+            );
+            (page, None)
+        };
+        Ok(Self {
+            route: route.to_owned(),
+            page,
+            worker,
+        })
+    }
+    fn command(text: &str) -> Option<Self> {
+        let parts: Vec<_> = text.split_whitespace().collect();
+        let route = match parts.as_slice() {
+            ["/start"] | ["/help"] => "help",
+            ["/status"] => "status",
+            ["/nodes"] => "nodes",
+            ["/models"] => "models",
+            ["/jobs"] => "jobs",
+            ["/node", _] => "node",
+            _ => return None,
+        };
+        Some(Self {
+            route: route.into(),
+            page: 0,
+            worker: (route == "node").then(|| parts[1].to_owned()),
+        })
+    }
+    fn data(&self, page: usize) -> String {
+        format!(
+            "r:{}:{}",
+            self.route,
+            self.worker
+                .as_deref()
+                .map(str::to_owned)
+                .unwrap_or_else(|| page.to_string())
+        )
+    }
+}
+
+// Plain text only: explicitly project public operational fields, never payloads or manifests.
+fn field(record: &Value, name: &str) -> String {
+    record[name]
+        .as_str()
+        .unwrap_or("unknown")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(128)
+        .collect()
+}
+fn record_line(route: &str, record: &Value) -> String {
+    match route {
+        "nodes" | "node" => format!(
+            "{} — {}{}; runtime {}\nVRAM free/total: {}/{} MiB; disk free: {} bytes",
+            field(record, "id"),
+            field(record, "status"),
+            if record["drained"] == true {
+                "; drained"
+            } else {
+                ""
+            },
+            if record["runtime_healthy"] == true {
+                "healthy"
+            } else {
+                "not healthy"
+            },
+            record["vram_free_mb"]
+                .as_i64()
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+            record["vram_total_mb"]
+                .as_i64()
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+            record["disk_free_bytes"]
+                .as_i64()
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "unknown".into())
+        ),
+        "models" => format!(
+            "{} @ {} — {} / {}{}",
+            field(record, "model_id"),
+            field(record, "version"),
+            field(record, "workload"),
+            field(record, "runtime"),
+            if record["deprecated"] == true {
+                "; deprecated"
+            } else {
+                ""
+            }
+        ),
+        "jobs" => format!(
+            "{} — {}\n{} @ {} ({})",
+            field(record, "id"),
+            field(record, "status"),
+            field(record, "model_id"),
+            field(record, "model_version"),
+            field(record, "workload")
+        ),
+        _ => unreachable!(),
+    }
+}
+fn main_menu() -> Vec<Value> {
+    vec![
+        json!([{"text":"Status","callback_data":"r:status:0"},{"text":"Workers","callback_data":"r:nodes:0"}]),
+        json!([{"text":"Models","callback_data":"r:models:0"},{"text":"Jobs","callback_data":"r:jobs:0"}]),
+        json!([{"text":"Help / main menu","callback_data":"r:help:0"}]),
+    ]
+}
+fn list_reply(view: &ReadView, records: &[Value]) -> (String, Value) {
+    let pages = records.len().div_ceil(4).max(1);
+    let page = view.page.min(pages - 1);
+    let title = match view.route.as_str() {
+        "nodes" => "Workers",
+        "node" => "Worker",
+        "models" => "Registered models",
+        "jobs" => "Recent jobs (up to 100 visible)",
+        _ => unreachable!(),
+    };
+    let mut text = format!("{title} — page {}/{}", page + 1, pages);
+    if records.is_empty() {
+        text.push_str(match view.route.as_str() {
+            "nodes" => "\nNo workers enrolled. Open /cluster/workers to enroll a worker.",
+            "node" => "\nWorker not found. Use /nodes to see actual worker IDs.",
+            "models" => "\nNo models registered. Open /cluster/models to register a signed model.",
+            _ => "\nNo jobs visible to your account.",
+        });
+    } else {
+        for record in records.iter().skip(page * 4).take(4) {
+            text.push_str("\n\n");
+            text.push_str(&record_line(&view.route, record));
+        }
+        if matches!(view.route.as_str(), "nodes" | "node") {
+            text.push_str("\n\nOffline/unhealthy? Check the worker connection and runtime in /cluster/workers. Use /node WORKER for one worker.");
+        }
+    }
+    let mut keyboard = main_menu();
+    let mut navigation = Vec::new();
+    if page > 0 {
+        navigation.push(json!({"text":"Previous","callback_data":view.data(page-1)}));
+    }
+    navigation.push(json!({"text":"Refresh","callback_data":view.data(page)}));
+    if page + 1 < pages {
+        navigation.push(json!({"text":"Next","callback_data":view.data(page+1)}));
+    }
+    if view.route == "node" {
+        navigation.push(json!({"text":"Back to workers","callback_data":"r:nodes:0"}));
+    }
+    // A maximal 64-byte worker ID remains usable by slash command, without emitting an oversized callback.
+    navigation.retain(|button| {
+        button["callback_data"]
+            .as_str()
+            .is_some_and(|data| data.len() <= 64)
+    });
+    keyboard.push(json!(navigation));
+    (text, json!({"inline_keyboard":keyboard}))
+}
+fn confirmation_text(request: &DeploymentRequest) -> String {
+    let action = match serde_json::to_value(request)
+        .ok()
+        .and_then(|value| value["action"].as_str().map(str::to_owned))
+        .as_deref()
+    {
+        Some("INSTALL_MODEL") => "Install model",
+        Some("SWITCH_MODEL") => "Switch model",
+        Some("DELETE_MODEL") => "Delete model",
+        Some("DRAIN") => "Drain workers",
+        Some("RESUME") => "Resume workers",
+        Some("RESTART_AGENT") => "Restart worker agent",
+        _ => "Fleet operation",
+    };
+    let targets = if request.all {
+        "all enrolled workers".to_owned()
+    } else {
+        request.workers.join(", ")
+    };
+    let model = request
+        .model_id
+        .as_ref()
+        .map(|model| {
+            format!(
+                "\nModel: {model} @ {}",
+                request.version.as_deref().unwrap_or("unknown")
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "{action}\nTargets: {targets}{model}\nConfirm or cancel within two minutes. Operations: /cluster/deployments."
+    )
+}
+
+fn denial(error: &anyhow::Error) -> String {
+    let reason = error.to_string();
+    if reason.contains("already used") {
+        return "This confirmation was already used. Check Operations at /cluster/deployments before issuing another command.".into();
+    }
+    if reason.contains("expired") {
+        return format!("Confirmation expired. {RECOVERY}");
+    }
+    if reason.contains("callback") || reason.contains("menu") {
+        return "Invalid or unavailable button. Send /help to open a new menu.".into();
+    }
+    if reason.contains("command") || reason.contains("arguments") || reason.contains("Worker ID") {
+        return format!("Unknown command or invalid arguments.\n{HELP}");
+    }
+    format!("Operation denied. Check your role and fresh authorization. {RECOVERY}")
+}
+
 impl Cluster {
     pub(crate) async fn recover_telegram_updates(&self) -> Result<()> {
         let connection = self.pool()?.acquire().await?;
@@ -274,9 +647,22 @@ impl Cluster {
             }
             tx.execute("INSERT INTO audit_log(actor_user_id,actor_json,target,action,outcome,correlation_id) VALUES($1,jsonb_build_object('id',$1::text,'telegram_user_id',$2::bigint),$3,'telegram.command','denied',$4)", &[&user,&actor,&format!("telegram:{id}"),&protocol::identifier()]).await?;
             if let Some(callback) = update.get("callback_query") {
-                alerts::enqueue(&tx,"telegram.callback",&format!("telegram-ack:{id}"),json!({"callback_query_id":callback["id"],"text":"Command denied","show_alert":true})).await?;
+                alerts::enqueue(&tx,"telegram.callback",&format!("telegram-ack:{id}"),json!({"callback_query_id":callback["id"],"text":denial(error).chars().take(200).collect::<String>(),"show_alert":true})).await?;
+                alerts::enqueue(
+                    &tx,
+                    "telegram.message",
+                    &format!("telegram-error:{id}"),
+                    json!({"chat_id":chat,"text":denial(error)}),
+                )
+                .await?;
             } else {
-                alerts::enqueue(&tx,"telegram.message",&format!("telegram-error:{id}"),json!({"chat_id":chat,"text":"Command denied. Check role, fresh dashboard MFA authorization and command arguments."})).await?;
+                alerts::enqueue(
+                    &tx,
+                    "telegram.message",
+                    &format!("telegram-error:{id}"),
+                    json!({"chat_id":chat,"text":denial(error)}),
+                )
+                .await?;
             }
         }
         tx.execute(
@@ -298,34 +684,12 @@ impl Cluster {
         session: Option<&str>,
         text: &str,
     ) -> Result<()> {
-        ensure!(text.len() <= 1024, "command too large");
-        let parts: Vec<_> = text.split_whitespace().collect();
-        let result = match parts.as_slice() {
-            ["/start"] | ["/help"] => Some(json!({"help":"Forest cluster: /status, /nodes, /node WORKER, /models, /jobs. Changes require your own fresh dashboard MFA authorization and single-use confirmation. Access is managed by your administrator in Cluster > Security > Telegram."})),
-            ["/status"] => Some(json!({"ready":self.is_ready()})),
-            ["/nodes"] => Some(json!({"workers":self.workers(None).await?})),
-            ["/node", worker] => {
-                crate::worker::config::validate_worker_id(worker)?;
-                Some(json!({"workers":self.workers(Some(worker)).await?}))
-            }
-            ["/models"] => Some(json!({"models":self.manifests().await?})),
-            ["/jobs"] => Some(json!({"jobs":self.jobs(user).await?})),
-            _ => None,
-        };
-        if let Some(result) = result {
-            let text = result.to_string();
-            let bounded: String = text.chars().take(3500).collect();
-            alerts::enqueue(
-                tx,
-                "telegram.message",
-                &format!("telegram-read:{id}"),
-                json!({"chat_id":chat,"text":bounded}),
-            )
-            .await?;
-            store::audit(tx, user, &format!("telegram:{id}"), "telegram.read").await?;
+        let text = command_text(text)?;
+        if let Some(view) = ReadView::command(&text) {
+            self.telegram_read(tx, id, chat, user, &view).await?;
             return Ok(());
         }
-        let request = deployment(text)?;
+        let request = deployment(&text)?;
         let session =
             session.context("authorize Telegram from a freshly verified dashboard session")?;
         let principal = security::session_principal(self.pool()?, user, session)?;
@@ -336,7 +700,7 @@ impl Cluster {
         let nonce = protocol::identifier();
         let hash = protocol::token_hash(&nonce);
         tx.execute("INSERT INTO telegram_nonces(nonce_hash,telegram_user_id,chat_id,action,payload_json,expires_at,session_hash) VALUES($1,$2,$3,'deployment',$4::text::jsonb,now()+interval '2 minutes',$5)", &[&hash,&telegram,&chat,&serde_json::to_string(&request)?,&session]).await?;
-        alerts::enqueue(tx,"telegram.message",&format!("telegram-confirm:{id}"),json!({"chat_id":chat,"text":"Confirm the requested fleet operation (expires in two minutes)","reply_markup":{"inline_keyboard":[[{"text":"Confirm","callback_data":format!("f:{nonce}")}]]}})).await?;
+        alerts::enqueue(tx,"telegram.message",&format!("telegram-confirm:{id}"),json!({"chat_id":chat,"text":confirmation_text(&request),"reply_markup":{"inline_keyboard":[[{"text":"Confirm","callback_data":format!("f:{nonce}")},{"text":"Cancel","callback_data":format!("c:{nonce}")}]]}})).await?;
         store::audit(
             tx,
             user,
@@ -344,6 +708,55 @@ impl Cluster {
             "telegram.confirm.issue",
         )
         .await?;
+        Ok(())
+    }
+
+    async fn telegram_read(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        id: i64,
+        chat: i64,
+        user: &str,
+        view: &ReadView,
+    ) -> Result<()> {
+        let (text, markup) = match view.route.as_str() {
+            "help" => (HELP.to_owned(), json!({"inline_keyboard":main_menu()})),
+            "status" => {
+                let workers = self.workers(None).await?;
+                let online = workers.iter().filter(|w| w["status"] == "online").count();
+                (
+                    format!(
+                        "Forest master: {}\nWorkers: {} enrolled; {} online; {} in other states.\nUse Workers to inspect connections and runtime health. Operations: /cluster/deployments.",
+                        if self.is_ready() {
+                            "ready"
+                        } else {
+                            "not ready — check database and scheduler"
+                        },
+                        workers.len(),
+                        online,
+                        workers.len() - online
+                    ),
+                    json!({"inline_keyboard": ([main_menu(),vec![json!({"text":"Refresh","callback_data":"r:status:0"})]].concat())}),
+                )
+            }
+            "nodes" => list_reply(view, &self.workers(None).await?),
+            "node" => {
+                let worker = view.worker.as_deref().context("invalid menu")?;
+                crate::worker::config::validate_worker_id(worker)?;
+                list_reply(view, &self.workers(Some(worker)).await?)
+            }
+            "models" => list_reply(view, &self.manifests().await?),
+            "jobs" => list_reply(view, &self.jobs(user).await?),
+            _ => anyhow::bail!("invalid menu"),
+        };
+        alerts::enqueue(
+            tx,
+            "telegram.message",
+            &format!("telegram-read:{id}"),
+            json!({"chat_id":chat,"text":text,"reply_markup":markup}),
+        )
+        .await?;
+        store::audit(tx, user, &format!("telegram:{id}"), "telegram.read").await?;
         Ok(())
     }
 
@@ -360,27 +773,75 @@ impl Cluster {
             .as_str()
             .filter(|data| data.len() <= 64)
             .context("invalid callback")?;
+        if data.starts_with("r:") {
+            let view = ReadView::parse(data)?;
+            self.telegram_read(tx, id, chat, user, &view).await?;
+            alerts::enqueue(
+                tx,
+                "telegram.callback",
+                &format!("telegram-ack:{id}"),
+                json!({"callback_query_id":callback["id"],"text":"Updated"}),
+            )
+            .await?;
+            return Ok(());
+        }
+        let cancel = data.starts_with("c:");
         let nonce = data
-            .strip_prefix("f:")
+            .strip_prefix(if cancel { "c:" } else { "f:" })
             .filter(|nonce| nonce.len() == 48 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .context("invalid callback")?;
         let hash = protocol::token_hash(nonce);
         let row=tx.query_opt("SELECT n.payload_json::text,n.session_hash,n.expires_at>now(),n.consumed_at IS NULL FROM telegram_nonces n JOIN telegram_admins a ON a.telegram_user_id=n.telegram_user_id WHERE n.nonce_hash=$1 AND n.telegram_user_id=$2 AND n.chat_id=$3 AND a.user_id=$4 AND a.active AND n.action='deployment' FOR UPDATE OF n", &[&hash,&telegram,&chat,&user]).await?.context("unknown callback")?;
         ensure!(row.get::<_, bool>(3), "callback already used");
+        if cancel {
+            ensure!(
+                tx.query_opt(
+                    "SELECT id FROM deployments WHERE source_key=$1",
+                    &[&format!("telegram:{hash}")]
+                )
+                .await?
+                .is_none(),
+                "callback already used"
+            );
+            ensure!(row.get::<_, bool>(2), "callback expired");
+            tx.execute(
+                "UPDATE telegram_nonces SET consumed_at=now() WHERE nonce_hash=$1",
+                &[&hash],
+            )
+            .await?;
+            alerts::enqueue(
+                tx,
+                "telegram.callback",
+                &format!("telegram-ack:{id}"),
+                json!({"callback_query_id":callback["id"],"text":"Operation cancelled"}),
+            )
+            .await?;
+            alerts::enqueue(tx,"telegram.message",&format!("telegram-cancel:{id}"),json!({"chat_id":chat,"text":"Cancelled. No deployment was created by this cancellation. Send /help to open the menu."})).await?;
+            store::audit(tx, user, &format!("telegram:{hash}"), "telegram.cancel").await?;
+            return Ok(());
+        }
         let source = format!("telegram:{hash}");
         let completed = tx
             .query_opt("SELECT id FROM deployments WHERE source_key=$1", &[&source])
             .await?;
-        if completed.is_none() {
+        let deployment_id = if let Some(row) = completed {
+            row.get::<_, String>(0)
+        } else {
             ensure!(row.get::<_, bool>(2), "callback expired");
             let session: Option<String> = row.get(1);
             let session = session.context("MFA session required")?;
             let principal = security::session_principal(self.pool()?, user, &session)?;
             let actor = LifecycleActor::from_principal(&principal)?;
             let request: DeploymentRequest = serde_json::from_str(row.get(0))?;
-            self.create_deployment_once(&actor, request, Some(&source))
+            let deployment = self
+                .create_deployment_once(&actor, request, Some(&source))
                 .await?;
-        }
+            deployment["id"]
+                .as_str()
+                .context("deployment receipt unavailable")?
+                .to_owned()
+        };
+        alerts::enqueue(tx,"telegram.message",&format!("telegram-receipt:{id}"),json!({"chat_id":chat,"text":format!("Operation accepted. Deployment: {deployment_id}\nTrack it in Operations: /cluster/deployments (find this deployment ID)."),"reply_markup":{"inline_keyboard":main_menu()}})).await?;
         tx.execute(
             "UPDATE telegram_nonces SET consumed_at=now() WHERE nonce_hash=$1",
             &[&hash],

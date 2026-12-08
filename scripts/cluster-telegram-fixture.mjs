@@ -4,6 +4,7 @@ import http from "node:http";
 export async function startTelegramFixture({ secret, webhookUrl }) {
   const calls = [];
   let registered = false;
+  let commands = [];
   const server = http.createServer(async (request, response) => {
     const chunks = [];
     let size = 0;
@@ -27,7 +28,13 @@ export async function startTelegramFixture({ secret, webhookUrl }) {
         response.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: false })); return;
       }
       registered = true; result = true;
-    } else if (method === "sendMessage" || method === "answerCallbackQuery") result = true;
+    } else if (method === "setMyCommands") {
+      if (body.scope?.type !== "all_private_chats" || !Array.isArray(body.commands) || body.commands.length < 1 || body.commands.length > 100 || body.commands.some(command => !/^[a-z0-9_]{1,32}$/.test(command.command) || typeof command.description !== "string" || command.description.length < 1 || command.description.length > 256)) {
+        response.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: false })); return;
+      }
+      commands = structuredClone(body.commands); result = true;
+    } else if (method === "getMyCommands") result = commands;
+    else if (method === "sendMessage" || method === "answerCallbackQuery") result = true;
     else { response.writeHead(404).end(); return; }
     response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true, result }));
   });

@@ -120,8 +120,15 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
 }
 
 // Both the dashboard route and the historical link route use this admission path.
-pub(super) async fn link(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
-    let actor = match admin(&state, &headers) { Ok(actor) => actor, Err(error) => return error };
+pub(super) async fn link(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let actor = match admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(error) => return error,
+    };
     response(async {
         let user = body["user_id"].as_str().filter(|v| !v.is_empty() && v.len() <= 256).context("account required")?;
         let id = body["telegram_user_id"].as_i64().filter(|id| *id > 0 && *id <= 9_007_199_254_740_991).context("numeric Telegram ID required")?;
@@ -137,8 +144,15 @@ pub(super) async fn link(State(state): State<AppState>, headers: HeaderMap, Json
     }.await)
 }
 
-async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Response {
-    let actor = match admin(&state, &headers) { Ok(actor) => actor, Err(error) => return error };
+async fn revoke(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let actor = match admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(error) => return error,
+    };
     response(async {
         ensure!(id > 0, "numeric Telegram ID required");
         let pool = security::pool(&state.db)?; let mut connection = pool.acquire().await?; let tx = connection.client_mut().transaction().await?;
@@ -222,6 +236,10 @@ async fn register_webhook(State(state): State<AppState>, headers: HeaderMap) -> 
                     == true,
                 "Telegram webhook registration rejected"
             );
+            ensure!(
+                alerts::bot_request("setMyCommands", &json!({"commands":telegram::slash_commands(),"scope":{"type":"all_private_chats"}})).await? == true,
+                "Telegram slash-command menu registration rejected; retry registration"
+            );
             let mut connection = pool.acquire().await?;
             let tx = connection.client_mut().transaction().await?;
             store::audit(
@@ -232,7 +250,7 @@ async fn register_webhook(State(state): State<AppState>, headers: HeaderMap) -> 
             )
             .await?;
             tx.commit().await?;
-            Ok(json!({"registered":true}))
+            Ok(json!({"registered":true,"commands_registered":true}))
         }
         .await,
     )

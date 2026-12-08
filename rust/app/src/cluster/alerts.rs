@@ -103,7 +103,7 @@ impl Cluster {
                 for chat in recipients {
                     calls.push((
                         "sendMessage",
-                        json!({"chat_id":chat,"text":payload.to_string()}),
+                        json!({"chat_id":chat,"text":alert_text(&topic, &payload)}),
                     ));
                 }
             } else if topic == "telegram.callback" {
@@ -143,6 +143,41 @@ impl Cluster {
             processed += 1;
         }
         Ok(processed)
+    }
+}
+
+fn alert_text(topic: &str, payload: &Value) -> String {
+    let id = |name: &str| {
+        payload[name]
+            .as_str()
+            .unwrap_or("unknown")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(128)
+            .collect::<String>()
+    };
+    match topic {
+        "alert.worker_offline" => format!(
+            "Worker {} is offline or stale. Check its power, network and worker service. Inspect /cluster/workers before retrying work.",
+            id("worker_id")
+        ),
+        "alert.gpu" => format!(
+            "Worker {} has an unhealthy runtime or GPU. Check its runtime health and GPU on the worker, then inspect /cluster/workers.",
+            id("worker_id")
+        ),
+        "alert.disk" => format!(
+            "Worker {} has less than 1 GiB of free disk space. Free space safely on the worker and check /cluster/workers before deploying models.",
+            id("worker_id")
+        ),
+        "alert.runtime" => format!(
+            "A job attempt on worker {} failed with a GPU, memory or disk error. Inspect /cluster/jobs and worker health in /cluster/workers before retrying.",
+            id("worker_id")
+        ),
+        "alert.deployment" => format!(
+            "Deployment {} failed, paused or expired. Inspect its targets in Operations: /cluster/deployments and resolve the failure before resuming.",
+            id("deployment_id")
+        ),
+        _ => "Forest alert. Inspect worker health and Operations: /cluster/deployments.".into(),
     }
 }
 
@@ -193,7 +228,10 @@ pub(super) fn transport() -> Result<Option<(String, Option<String>)>> {
 // they can contain the private token embedded in the Telegram URL.
 pub(super) async fn bot_request(method: &str, body: &Value) -> Result<Value> {
     ensure!(
-        matches!(method, "getMe" | "getWebhookInfo" | "setWebhook"),
+        matches!(
+            method,
+            "getMe" | "getWebhookInfo" | "setWebhook" | "setMyCommands"
+        ),
         "invalid Telegram method"
     );
     let (endpoint, _) =
@@ -263,6 +301,24 @@ fn production_endpoint(token: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alerts_are_readable_and_do_not_serialize_private_payloads() {
+        for (topic, key, id) in [
+            ("alert.worker_offline", "worker_id", "PC01"),
+            ("alert.gpu", "worker_id", "PC02"),
+            ("alert.disk", "worker_id", "PC03"),
+            ("alert.runtime", "worker_id", "PC04"),
+            ("alert.deployment", "deployment_id", "deployment-actual"),
+        ] {
+            let text = alert_text(topic, &json!({key:id,"private":"must-not-leak"}));
+            assert!(text.contains(id));
+            assert!(text.contains("/cluster/"));
+            assert!(!text.contains("must-not-leak"));
+            assert!(!text.starts_with('{'));
+            assert!(text.len() < 600);
+        }
+    }
 
     #[test]
     fn production_transport_uses_fixed_https_origin_and_validates_private_token_shape() {
