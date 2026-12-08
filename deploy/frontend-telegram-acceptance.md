@@ -62,16 +62,18 @@ Empty env ID lists leave access entirely to the dashboard; configured lists
 further restrict it. Setting env values alone does not register the webhook.
 
 1. In **Cluster > Security**, verify your authenticator code.
-2. Under **Telegram**, check the actual bot connection and username.
+2. Under **Telegram administration**, select **Check bot identity and registration** and inspect the username.
 3. Add each person's numeric Telegram ID and select their active admin/operator
-   account. Revoke access here when needed; authorization and pending command
+   account, then select **Allow Telegram ID**. Revoke access here when needed; authorization and pending command
    confirmations are invalidated too. Ownership cannot be silently reassigned.
 4. Each allowed person opens the bot's private chat and sends `/start`.
-5. Register the configured webhook and queue a test message to your own ID.
+5. Select **Register webhook and command menu** to provision the webhook and all 13 private-chat slash commands. Select **Send me a test message** for your own active ID.
    Confirm actual receipt; an outbox queue acknowledgement is not delivery.
 6. Send `/status`, `/nodes`, `/models`, and `/jobs`. Mutating commands require
    that person's own freshly verified session and a two-minute single-use
    confirmation. Adding another person never lends them the admin's session.
+
+For paginated menus, offline telemetry, exact confirmation/cancel replies, and operation receipt tracking, use the current [Telegram operator guide](../docs/access-and-telegram.md#use-commands-and-confirmations). A real human bot conversation remains outside the [December 8 storage acceptance](stored-models-acceptance-2026-12-08.md#remaining-limits).
 
 ## Verification and lifecycle
 

@@ -1,3 +1,5 @@
+> **Historical 9Router gateway material.** This page is retained for the old gateway tooling and is not a Forest cluster deployment guide. Forest uses one Rust master with PostgreSQL and native workers. Start with the [Forest documentation](README.md) and [master deployment](../deploy/master-deployment.md).
+
 # Cloudflare "extreme" persistence profile
 
 Why: on Workers, every proxied request used to cost metered storage operations

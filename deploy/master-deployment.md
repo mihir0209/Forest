@@ -5,6 +5,10 @@ dashboard is embedded in the binary and does not need a separate Node service.
 See [cluster security configuration](cluster-security.md) for the full environment
 contract and secret settings.
 
+Start with the [Forest documentation index](../docs/README.md) and
+[configuration guide](../docs/configuration.md) for the private environment,
+signing keys, local browser settings and complete first-worker sequence.
+
 ## Set the master environment
 
 Set `HOST=0.0.0.0`, `PORT=20127`, `STANDALONE=1`, and a persistent `DATA_DIR`.
@@ -153,7 +157,8 @@ master:
 5. PostgreSQL rejects a connection with an invalid certificate or wrong DNS
    hostname, and the master does not become ready with that database URL.
 
-Physical PC01–PC14, pre-login, DPAPI, GPU, worker TLS, and production storage
-acceptance remains unverified. Follow the
+This deployment guide does not establish target-machine pre-login, DPAPI, GPU,
+worker TLS or production storage acceptance. Verify the actual fleet, not an
+assumed fourteen-machine count. Follow the
 [cluster gateway acceptance checks](cluster-gateway-acceptance.md) and the
 [Task 9 cluster acceptance runbook](cluster-acceptance.md) on the target fleet.
