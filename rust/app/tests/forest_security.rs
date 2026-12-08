@@ -1387,6 +1387,32 @@ fn telegram_exact_dedup_private_numeric_binding_and_fresh_mfa_callbacks() {
                 "{text}"
             );
         }
+        // Browsing uses its own allowlisted callback namespace and preserves the identity gate.
+        assert_eq!(telegram(&router,callback(240,1234,"r:nodes:0"),"fixture_webhook_secret").await.0,StatusCode::OK);
+        let read: Value = serde_json::from_str(pool.query("SELECT payload_json::text FROM outbox WHERE dedup_key='telegram-read:240'".into(),vec![]).unwrap()[0].get(0)).unwrap();
+        assert!(read["text"].as_str().unwrap().contains("PC01"));
+        assert!(!read["text"].as_str().unwrap().starts_with('{'));
+        assert_eq!(pool.query("SELECT count(*) FROM outbox WHERE dedup_key='telegram-ack:240' AND topic='telegram.callback'".into(),vec![]).unwrap()[0].get::<_,i64>(0),1);
+        for (offset,data) in ["r:deploy:0","r:node:../PC01","r:jobs:-1","r:nodes:0:extra"].iter().enumerate() {
+            assert_eq!(telegram(&router,callback(241+offset as i64,1234,data),"fixture_webhook_secret").await.0,StatusCode::FORBIDDEN);
+        }
+        assert_eq!(telegram(&router,callback(245,9999,"r:status:0"),"fixture_webhook_secret").await.0,StatusCode::FORBIDDEN);
+        assert_eq!(telegram(&router,message(246,1234,"/status@forest_fixture_bot"),"fixture_webhook_secret").await.0,StatusCode::OK);
+        assert_eq!(telegram(&router,message(247,1234,"/drain PC01"),"fixture_webhook_secret").await.0,StatusCode::OK);
+        let prompt: Value = serde_json::from_str(pool.query("SELECT payload_json::text FROM outbox WHERE dedup_key='telegram-confirm:247'".into(),vec![]).unwrap()[0].get(0)).unwrap();
+        assert!(prompt["text"].as_str().unwrap().contains("Drain workers"));
+        assert!(prompt["text"].as_str().unwrap().contains("PC01"));
+        let cancel = prompt["reply_markup"]["inline_keyboard"][0][1]["callback_data"].as_str().unwrap();
+        assert!(cancel.starts_with("c:"));
+        assert_eq!(telegram(&router,callback(248,1234,cancel),"fixture_webhook_secret").await.0,StatusCode::OK);
+        let confirm = prompt["reply_markup"]["inline_keyboard"][0][0]["callback_data"].as_str().unwrap();
+        assert_eq!(telegram(&router,callback(249,1234,confirm),"fixture_webhook_secret").await.0,StatusCode::FORBIDDEN);
+        assert_eq!(telegram(&router,callback(250,1234,cancel),"fixture_webhook_secret").await.0,StatusCode::FORBIDDEN);
+        assert_eq!(pool.query("SELECT count(*) FROM deployments".into(),vec![]).unwrap()[0].get::<_,i64>(0),1,"cancel and replay create no deployment");
+        let receipt: Value = serde_json::from_str(pool.query("SELECT payload_json::text FROM outbox WHERE dedup_key='telegram-receipt:106'".into(),vec![]).unwrap()[0].get(0)).unwrap();
+        let deployment_id: String = pool.query("SELECT id FROM deployments LIMIT 1".into(),vec![]).unwrap()[0].get(0);
+        assert!(receipt["text"].as_str().unwrap().contains(&deployment_id));
+        assert!(receipt["text"].as_str().unwrap().contains("/cluster/deployments"));
         pool.execute(
         "UPDATE cluster_sessions SET mfa_verified_at=now()-interval '6 minutes' WHERE user_id=$1"
             .into(),
@@ -1403,6 +1429,23 @@ fn telegram_exact_dedup_private_numeric_binding_and_fresh_mfa_callbacks() {
             .0,
             StatusCode::FORBIDDEN
         );
+        assert_eq!(telegram(&router,callback(251,1234,"r:status:0"),"fixture_webhook_secret").await.0,StatusCode::OK,"read-only menu does not require mutation MFA");
+        // Bot API requires every inline_keyboard row to be an array, including status Refresh.
+        for update_id in [100, 200, 201, 202, 203, 204, 240, 246, 251] {
+            let reply: Value = serde_json::from_str(pool.query("SELECT payload_json::text FROM outbox WHERE dedup_key=$1".into(),vec![format!("telegram-read:{update_id}").into()]).unwrap()[0].get(0)).unwrap();
+            let rows = reply["reply_markup"]["inline_keyboard"].as_array().expect("inline keyboard array");
+            assert!(!rows.is_empty());
+            for row in rows {
+                let buttons = row.as_array().unwrap_or_else(|| panic!("keyboard row is not an array for update {update_id}"));
+                assert!(!buttons.is_empty());
+                for button in buttons {
+                    assert!(button["text"].as_str().is_some_and(|text| !text.is_empty()));
+                    assert!(button["callback_data"].as_str().is_some_and(|data| !data.is_empty() && data.len() <= 64));
+                }
+            }
+        }
+        let error: Value = serde_json::from_str(pool.query("SELECT payload_json::text FROM outbox WHERE dedup_key='telegram-error:210'".into(),vec![]).unwrap()[0].get(0)).unwrap();
+        assert!(error["text"].as_str().unwrap().contains("/cluster/security#telegram"));
         pool.execute(
             "UPDATE telegram_updates SET state='pending',completed_at=NULL WHERE update_id=210"
                 .into(),
@@ -2320,6 +2363,9 @@ fn telegram_setup_keeps_secrets_server_side_and_requires_current_admin_assurance
                         3 => return (StatusCode::TEMPORARY_REDIRECT, [("location", "/should-not-follow")]).into_response(),
                         _ => {}
                     }
+                    if mode.load(std::sync::atomic::Ordering::SeqCst) == 4 && method == "setMyCommands" {
+                        return axum::Json(json!({"ok":false})).into_response();
+                    }
                     let result = match method.as_str() {
                         "getMe" => json!({"id":11223344,"is_bot":true,"username":"forest_fixture_bot"}),
                         "getWebhookInfo" => json!({"url":"https://forest.example.com/telegram/webhook","pending_update_count":0}),
@@ -2371,6 +2417,14 @@ fn telegram_setup_keeps_secrets_server_side_and_requires_current_admin_assurance
         assert_eq!(registration["secret_token"],"private_fixture_secret");
         assert_eq!(registration["allowed_updates"],json!(["message","callback_query"]));
         assert_eq!(registration["drop_pending_updates"],false);
+        let commands = calls.lock().unwrap().iter().find(|(method,_)|method=="setMyCommands").unwrap().1.clone();
+        assert_eq!(commands["scope"]["type"],"all_private_chats");
+        assert!(commands["commands"].as_array().unwrap().iter().any(|command|command["command"]=="nodes"));
+        mode.store(4,std::sync::atomic::Ordering::SeqCst);
+        let (failed,_,failure) = call(&router,"POST",&format!("{route}/webhook"),Some(token),json!({})).await;
+        assert_eq!(failed,StatusCode::BAD_REQUEST);
+        assert_ne!(failure["registered"],true,"menu failure must not claim completed provisioning");
+        mode.store(0,std::sync::atomic::Ordering::SeqCst);
         for invalid in [0,-1,9999,2345] {
             assert_eq!(call(&router,"POST",&format!("{route}/test"),Some(token),json!({"telegram_user_id":invalid})).await.0,StatusCode::BAD_REQUEST);
         }

@@ -16,7 +16,7 @@ test("complete UI swaps only after validation; failed staging retains the last c
     fs.writeFileSync(full, content);
   };
   for (const script of ["build-embedded-ui.mjs", "verify-embedded-ui.mjs", "embedded-app-files.mjs"]) write(`scripts/${script}`, fs.readFileSync(path.join(root, "scripts", script)));
-  const routes = ["cluster", ...["chat", "jobs", "security", "models", "deployments", "users", "audit"].map((route) => `cluster/${route}`), ...Array.from({ length: 14 }, (_, index) => `cluster/workers/PC${String(index + 1).padStart(2, "0")}`)];
+  const routes = ["cluster", ...["chat", "jobs", "security", "models", "deployments", "users", "audit", "worker"].map((route) => `cluster/${route}`)];
   for (const route of routes) {
     write(`.next/server/app/${route}.html`, '<html><script src="/_next/static/app.js"></script><link href="/_next/static/app.css" rel="stylesheet"></html>');
     write(`.next/server/app/${route}.rsc`, "route fixture");

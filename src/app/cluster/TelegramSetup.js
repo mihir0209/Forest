@@ -34,9 +34,10 @@ export default function TelegramSetup() {
   const linked = data?.bindings?.find((binding) => String(binding.telegram_user_id) === telegramId);
   const disabled = Boolean(busy);
 
-  return <section aria-labelledby="telegram-setup-title" className="space-y-4">
+  return <section id="telegram" aria-labelledby="telegram-setup-title" className="space-y-4">
     <h2 id="telegram-setup-title" className="text-2xl font-semibold">Telegram administration</h2>
     <p className="text-sm text-text-muted">Allow specific people to use the bot by linking their numeric Telegram IDs to active administrator or operator accounts. Bot credentials stay in the master environment.</p>
+    <ol className="list-decimal pl-5 space-y-1 text-sm"><li>Configure the bot and a reachable public HTTPS callback, then check its registration.</li><li>Verify your authenticator and link your numeric Telegram ID to your Forest account.</li><li>Open the bot in a private chat, send /start, then authorize commands and test delivery.</li></ol>
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
     {resource.error && <p role="alert">{resource.error} <button onClick={resource.refresh}>Retry Telegram status</button></p>}
@@ -50,9 +51,9 @@ export default function TelegramSetup() {
         </ul>
         {data.webhook_url && <p className="mt-3 break-all text-sm">Configured callback: <code>{data.webhook_url}</code></p>}
         <p className="mt-3 text-sm">Set these values in the master’s private environment file and restart <code>9r serve</code>. A loopback dashboard can be tested locally; receiving Telegram updates requires a public HTTPS master callback.</p>
-        <div className="mt-4"><Button disabled={disabled || !data.configured.transport} onClick={() => run("probe", async () => {
-          const result = await request(`${endpoint}/probe`, session, {}); setProbe(result); return "Bot connection checked.";
-        })}>{busy === "probe" ? "Checking…" : "Check bot connection"}</Button></div>
+        <p className="mt-3 text-sm">Configured values and a registered webhook do not prove this callback is reachable or that messages are being delivered.</p>{!data.configured.transport && <p className="mt-2 text-sm">Configure the bot token and transport before checking registration.</p>}<div className="mt-4"><Button disabled={disabled || !data.configured.transport} onClick={() => run("probe", async () => {
+          const result = await request(`${endpoint}/probe`, session, {}); setProbe(result); return "Bot identity and webhook registration checked. Confirm message delivery separately below.";
+        })}>{busy === "probe" ? "Checking…" : "Check bot identity and registration"}</Button></div>
         {probe && <div className="mt-4 space-y-1 text-sm" aria-label="Bot connection status">
           <p>Bot: <a className="underline" href={`https://t.me/${probe.bot.username}`} target="_blank" rel="noopener noreferrer">@{probe.bot.username}</a></p>
           <p>Webhook: {probe.webhook.registered ? (probe.webhook.matches_configured ? "registered to configured callback" : "registered to a different callback") : "not registered"}</p>
@@ -62,7 +63,7 @@ export default function TelegramSetup() {
       </Card>
       <Card title="2. People allowed to use the bot">
         <p className="mb-4 text-sm">Add each person’s positive numeric Telegram user ID and choose their Forest account. Usernames and group IDs are not accepted. Only people on this list can use the bot; environment allowlists, when set, restrict it further. An ID in the environment still needs this account link. Fresh MFA is required to add or revoke access.</p>
-        <form className="space-y-4" onSubmit={(event) => {
+        {!data.mfa_fresh && <p className="mb-3 text-sm">Adding or revoking access is locked. <a className="underline" href="#authenticator">Verify your authenticator</a> first.</p>}<form className="space-y-4" onSubmit={(event) => {
           event.preventDefault(); run("link", async () => {
             await request(`${endpoint}/bindings`, session, { user_id: accountId, telegram_user_id: numericId() });
             return "Telegram access added. That person must open the bot and send /start.";
@@ -79,6 +80,8 @@ export default function TelegramSetup() {
       </Card>
       <Card title="3. Authorize and verify delivery">
         <p className="mb-4 text-sm">{data.mfa_fresh ? "Your current MFA verification is fresh." : "Verify MFA above to enable these actions."} Select one of your own active IDs above. Each person authorizes only their own session; adding another person does not grant them your authority. Telegram commands that change the cluster require a fresh admin session (up to five minutes) and a single-use confirmation that expires after two minutes. Read commands include <code>/status</code>, <code>/nodes</code>, <code>/models</code>, and <code>/jobs</code>.</p>
+        {!(linked?.allowed && linked?.active && linked?.own) && <p className="mb-3 text-sm">To authorize commands or send a test, select an active, allowed Telegram ID linked to your own Forest account in step 2.</p>}
+        {(!data.configured.transport || !data.configured.webhook_url || !data.configured.webhook_secret) && <p className="mb-3 text-sm">Webhook registration is locked until the bot transport, callback URL and webhook secret are configured in step 1.</p>}
         <div className="flex flex-wrap items-start gap-3">
           <Button disabled={disabled || !data.mfa_fresh || !(linked?.allowed && linked?.active && linked?.own)} onClick={() => run("authorize", async () => {
             await request("/api/cluster/auth/telegram/authorize", session, { telegram_user_id: numericId() });
@@ -86,8 +89,8 @@ export default function TelegramSetup() {
           })}>{busy === "authorize" ? "Authorizing…" : "Authorize my Telegram commands"}</Button>
           <Button disabled={disabled || !data.mfa_fresh || !data.configured.transport || !data.configured.webhook_url || !data.configured.webhook_secret} onClick={() => run("webhook", async () => {
             await request(`${endpoint}/webhook`, session, {});
-            setProbe(null); return "Webhook registered. Check bot connection again to inspect Telegram’s current delivery status.";
-          })}>{busy === "webhook" ? "Registering…" : "Register configured webhook"}</Button>
+            setProbe(null); return "Webhook registered. Check bot identity and registration again to inspect Telegram’s current delivery status.";
+          })}>{busy === "webhook" ? "Registering…" : "Register webhook and command menu"}</Button>
           <Button disabled={disabled || !data.mfa_fresh || !data.configured.transport || !(linked?.allowed && linked?.active && linked?.own)} onClick={() => run("test", async () => {
             const result = await request(`${endpoint}/test`, session, { telegram_user_id: numericId() });
             return `Test message queued (outbox ${result.outbox_id}). Check your private bot chat; the master retries failed delivery.`;

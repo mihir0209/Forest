@@ -27,27 +27,32 @@ export async function request(path, session, body, method = "POST", signal, extr
 
 export function useResource(path, interval = 0) {
   const session = useSession();
-  const [data, setData] = useState(null);
+  const [loaded, setLoaded] = useState(null);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     if (!session || !path) return;
     const controller = new AbortController();
-    setData(null);
-    const load = () => request(path, session, undefined, undefined, controller.signal)
-      .then((value) => { setData(value); setError(""); })
-      .catch((failure) => { if (!controller.signal.aborted) setError(failure.message); });
+    let pending = false;
+    const load = async () => {
+      if (pending) return;
+      pending = true; setLoading(true);
+      try {
+        const value = await request(path, session, undefined, undefined, controller.signal);
+        if (!controller.signal.aborted) { setLoaded({ path, value }); setError(""); }
+      } catch (failure) { if (!controller.signal.aborted) setError(failure.message); }
+      finally { pending = false; if (!controller.signal.aborted) setLoading(false); }
+    };
     load();
     const timer = interval ? setInterval(load, interval) : null;
     return () => { controller.abort(); clearInterval(timer); };
   }, [path, session, interval, revision]);
-  return { data, error, refresh: () => setRevision((value) => value + 1) };
+  return { data: loaded?.path === path ? loaded.value : null, error, loading, refresh: () => setRevision((value) => value + 1) };
 }
 
 export function Resource({ resource, children }) {
-  if (resource.error) return <p role="alert">{resource.error} <button onClick={resource.refresh}>Retry</button></p>;
-  if (!resource.data) return <p role="status">Loading…</p>;
-  return children(resource.data);
+  return <>{resource.error && <p role="alert" className="rounded border border-border p-3 text-sm">{resource.loading ? "Retrying this information…" : "Could not refresh this information."} {resource.data ? "Showing the last successful response. Your input is preserved. " : ""}{resource.error} <button type="button" className="underline" onClick={resource.refresh}>Retry</button></p>}{resource.data ? children(resource.data) : !resource.error && <p role="status">Loading information…</p>}</>;
 }
 
 export function JsonView({ value }) {
@@ -57,11 +62,12 @@ export function JsonView({ value }) {
 export function Action({ label, run, onDone }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
   return <span className="inline-flex flex-col gap-2"><Button disabled={busy} onClick={async () => {
-    setBusy(true); setError("");
-    try { const result = await run(); onDone?.(result); } catch (failure) { setError(failure.message); }
+    setBusy(true); setError(""); setDone(false);
+    try { const result = await run(); onDone?.(result); setDone(true); } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
-  }}>{busy ? "Working…" : label}</Button>{error && <span role="alert">{error}</span>}</span>;
+  }}>{busy ? "Working…" : label}</Button>{error && <span role="alert">{error}</span>}{done && <span role="status" className="text-sm">{label.startsWith("Refresh") ? "Refresh requested." : `${label} completed.`}</span>}</span>;
 }
 
 export default function ClusterShell({ children }) {
@@ -90,7 +96,25 @@ export default function ClusterShell({ children }) {
   if (!session) return <main className="p-10" role="status">Checking session…</main>;
   const fleet = session.role !== "user";
   const denied = (!fleet && ["/cluster", "/cluster/models", "/cluster/deployments", "/cluster/worker"].includes(pathname)) || (!fleet && pathname.startsWith("/cluster/workers/")) || (session.role !== "admin" && ["/cluster/users", "/cluster/audit"].includes(pathname));
-  const links = [...(fleet ? [["Fleet", "/cluster"], ["Models", "/cluster/models"], ["Deployments", "/cluster/deployments"]] : []), ["Chat", "/cluster/chat"], ["Jobs", "/cluster/jobs"], ["Security", "/cluster/security"], ...(session.role === "admin" ? [["Users", "/cluster/users"], ["Audit", "/cluster/audit"]] : [])];
-  const content = <div className="space-y-6 text-text-main"><header className="border-b border-border pb-4 space-y-3"><div className="flex flex-wrap gap-4 items-center"><strong className="text-lg">9Router Cluster</strong><span className="text-sm text-text-muted">{session.role}</span>{session.role === "admin" && <Link className="text-sm underline" href="/dashboard">Gateway dashboard</Link>}{session.role !== "admin" && <Action label="Sign out" run={() => request("/api/cluster/auth/session", session, {}, "DELETE")} onDone={() => window.location.assign("/login")} />}</div><nav aria-label="Cluster" className="flex flex-wrap gap-2">{links.map(([label, path]) => <Link key={path} href={path} prefetch={false} className={`rounded-lg px-3 py-2 text-sm ${pathname === path ? "bg-primary/10 text-primary font-semibold" : "text-text-muted hover:bg-surface-2"}`} aria-current={pathname === path ? "page" : undefined}>{label}</Link>)}</nav></header>{denied ? <Card><p role="alert">Permission denied for this page.</p><Link href={landing(session)}>Return to your dashboard</Link></Card> : children}</div>;
+  const links = [...(fleet ? [["Fleet", "/cluster"], ["Models & storage", "/cluster/models"], ["Operations", "/cluster/deployments"]] : []), ["Chat", "/cluster/chat"], ["Jobs", "/cluster/jobs"], ["Security", "/cluster/security"], ...(session.role === "admin" ? [["Telegram", "/cluster/security#telegram"], ["Users", "/cluster/users"], ["Audit", "/cluster/audit"]] : [])];
+  const content = <div className="cluster-workspace min-w-0 space-y-6 text-text-main"><header className="border-b border-border pb-4 space-y-3"><div className="flex flex-wrap gap-4 items-center"><strong className="text-lg">9Router Cluster</strong><span className="text-sm text-text-muted">{session.role}</span>{session.role === "admin" && <Link className="text-sm underline" href="/dashboard">Gateway dashboard</Link>}{session.role !== "admin" && <Action label="Sign out" run={() => request("/api/cluster/auth/session", session, {}, "DELETE")} onDone={() => window.location.assign("/login")} />}</div><nav aria-label="Cluster" className="flex flex-wrap gap-2">{links.map(([label, path]) => { const active = pathname === path || (path === "/cluster" && pathname === "/cluster/worker"); return <Link key={path} href={path} prefetch={false} className={`rounded-lg px-3 py-2 text-sm ${active ? "bg-primary/10 text-primary font-semibold" : "text-text-muted hover:bg-surface-2"}`} aria-current={active ? "page" : undefined}>{label}</Link>; })}</nav></header>{denied ? <Card><p role="alert">Permission denied for this page.</p><Link href={landing(session)}>Return to your dashboard</Link></Card> : children}</div>;
   return <Session.Provider value={{ ...session, refreshSession }}>{session.role === "admin" ? <DashboardLayout>{content}</DashboardLayout> : <main className="min-h-screen bg-bg p-6"><div className="max-w-7xl mx-auto">{content}</div></main>}</Session.Provider>;
+}
+
+export function formatDate(value) {
+  if (!value) return "Not recorded";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "Unknown date" : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+export function formatBytes(value) {
+  if (value == null || !Number.isFinite(Number(value)) || Number(value) < 0) return "Unavailable";
+  const bytes = Number(value);
+  if (!bytes) return "0 B";
+  const unit = Math.min(4, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / 1024 ** unit).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${["B", "KiB", "MiB", "GiB", "TiB"][unit]}`;
+}
+
+export function readableStatus(value) {
+  return String(value || "Unknown").toLowerCase().replaceAll("_", " ").replace(/^./, char => char.toUpperCase());
 }

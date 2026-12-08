@@ -4,14 +4,15 @@ import { useEffect, useId, useReducer, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Button, Card, Input } from "@/shared/components";
-import { Action, JsonView, Resource, request, useResource, useSession } from "./client";
+import { Action, JsonView, Resource, request, useResource, useSession, formatBytes, formatDate, readableStatus } from "./client";
 import { readJobEvents, reduceJobEvent } from "./events.mjs";
 import AccountSecurity from "./AccountSecurity";
 import StoredPackages from "./StoredPackages";
 import DeploymentWorkspace from "./DeploymentWorkspace";
 import ModelRegistration, { availabilityText, ModelProvenance } from "./ModelRegistration";
 
-const quotas = ["rpm", "tpm", "daily_jobs", "max_concurrent", "daily_media_bytes", "max_context_tokens", "max_output_tokens"];
+const quotaLabels = { rpm: "Requests per minute", tpm: "Tokens per minute", daily_jobs: "Jobs per day", max_concurrent: "Concurrent jobs", daily_media_bytes: "Media bytes per day", max_context_tokens: "Context tokens per request", max_output_tokens: "Output tokens per request" };
+const quotas = Object.keys(quotaLabels);
 
 function Form({ title, children, onSubmit, submit = "Save", disabled = false }) {
   const [busy, setBusy] = useState(false);
@@ -41,24 +42,26 @@ function jsonForm(form, name) {
 function Notice({ children }) { return <p role="status" className="text-sm text-text-muted">{children}</p>; }
 
 export function ModelsPage() {
+  const [query, setQuery] = useState("");
   const session = useSession();
   const resource = useResource("/v1/admin/models");
   const catalogue = useResource("/api/cluster/models", 5000);
   const refresh = () => { resource.refresh(); catalogue.refresh(); };
   return <><h1 className="text-3xl font-semibold">Models and integrations</h1>
     <p>Each cluster alias names an immutable signed version. Worker verification, current capacity, and media storage determine whether it can accept a job.</p>
-    {catalogue.error && <p role="alert">{catalogue.error}</p>}
-    <Resource resource={resource}>{({ models }) => <div className="space-y-4">{models.length ? models.map((model) => {
+    <nav aria-label="Model tasks" className="flex flex-wrap gap-3 text-sm"><a className="underline" href="#catalogue">Browse catalogue</a>{session.role === "admin" && <><a className="underline" href="#model-storage" onClick={() => { document.getElementById("model-storage").open = true; }}>Store or sync files</a><a className="underline" href="#model-registration" onClick={() => { document.getElementById("model-registration").open = true; }}>Register an integration</a><a className="underline" href="#model-import" onClick={() => { document.getElementById("model-import").open = true; }}>Import signed manifest</a></>}</nav>
+    {catalogue.error && <p role="alert">Live availability could not be refreshed. {catalogue.error}</p>}
+    <section id="catalogue" className="space-y-4"><h2 className="text-xl font-semibold">Signed model catalogue</h2><Input id="model-search" label="Find a model" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Alias, version, workload or runtime" />
+    <Resource resource={resource}>{({ models }) => <div className="space-y-3"><p className="text-sm text-text-muted">{models.length} signed versions · {catalogue.data?.models?.filter(model => model.available).length ?? "Checking"} available for jobs</p>{models.length ? models.filter(model => `${model.model_id} ${model.version} ${model.workload} ${model.runtime}`.toLowerCase().includes(query.toLowerCase())).map((model) => {
       const live = catalogue.data?.models?.find(entry => entry.model_id === model.model_id && entry.version === model.version);
       const provenance = live || { ...model, upstream_model: model.manifest_json?.endpoint_profile?.upstream_model, availability_reason: model.deprecated ? "deprecated" : undefined };
       return <Card key={`${model.model_id}@${model.version}`} title={`cluster/${model.model_id}@${model.version}`}>
         <p className="mb-3">{model.workload} · {model.deprecated ? "deprecated" : live?.available ? "available" : "unavailable"}</p>
-        <ModelProvenance model={provenance} />
-        <p className="mt-3 text-xs">Minimum resources: {model.min_vram_mb} MiB VRAM · {model.min_disk_bytes} bytes disk</p>
-        <details className="mt-3"><summary className="cursor-pointer">Signed manifest and exact identifiers</summary><p className="break-all text-xs">SHA-256 {model.manifest_sha256}</p><JsonView value={model.manifest_json} /></details>
+        <p className="text-sm">{live ? availabilityText(live) : model.deprecated ? "This version is deprecated." : "Live availability has not been confirmed."}</p>
+        <details className="mt-3"><summary className="cursor-pointer">Integration, resources and signed manifest</summary><ModelProvenance model={provenance} /><p className="mt-3 text-sm">Minimum resources: {model.min_vram_mb} MiB VRAM · {formatBytes(model.min_disk_bytes)} disk</p><p className="break-all text-xs">SHA-256 {model.manifest_sha256}</p><JsonView value={model.manifest_json} /></details>
       </Card>;
-    }) : <Notice>No signed models are registered.</Notice>}</div>}</Resource>
-    {session.role === "admin" && <><StoredPackages /><ModelRegistration onRegistered={refresh} /><details><summary className="cursor-pointer">Advanced: import an externally signed manifest</summary><Form title="Import signed manifest" submit="Verify and import" onSubmit={async (form) => {
+    }) : <Notice>No signed models are registered.</Notice>}{models.length > 0 && !models.some(model => `${model.model_id} ${model.version} ${model.workload} ${model.runtime}`.toLowerCase().includes(query.toLowerCase())) && <Notice>No models match your search.</Notice>}</div>}</Resource></section>
+    {session.role === "admin" && <><details id="model-storage"><summary className="font-semibold text-lg">Store and sync model files</summary><StoredPackages /></details><details id="model-registration"><summary className="font-semibold text-lg">Register a model or API integration</summary><ModelRegistration onRegistered={refresh} /></details><details id="model-import"><summary className="cursor-pointer">Advanced: import an externally signed manifest</summary><Form title="Import signed manifest" submit="Verify and import" onSubmit={async (form) => {
       const result = await request("/v1/admin/models", session, { manifest: jsonForm(form, "manifest"), signature_b64: String(form.get("signature_b64")) });
       refresh(); return `Registered ${result.model_id}@${result.version}.`;
     }}><JsonField label="Manifest JSON" name="manifest" initial="" /><Field label="Ed25519 signature (base64)" name="signature_b64" required /></Form></details></>}
@@ -123,7 +126,7 @@ function JobDetail({ id }) {
     const candidate = result?.choices?.[0]?.message?.content ?? result?.text ?? result?.output_text;
     const output = typeof candidate === "string" ? candidate : "";
     const active = ["QUEUED", "RESERVED", "RUNNING", "INTERRUPTED"].includes(job.status);
-    return <div className="space-y-4"><Card title={`Job ${job.id} · ${job.status}`}><p>{job.workload} · {job.model_id}@{job.model_version}</p>{output && <p aria-label="Model output" className="whitespace-pre-wrap break-words rounded border border-border bg-surface-2 p-4">{output}</p>}{job.error_json && <p role="alert">{jobFailure(job)}</p>}<details><summary className="cursor-pointer">Job technical details</summary><JsonView value={{ attempts: job.attempts || [], request: job.request_json, result: result, error: job.error_json }} /></details><div className="flex flex-wrap gap-2"><Action label="Refresh job" run={async () => { resource.refresh(); }} />{active && <Action label="Cancel job" run={() => request(`/v1/jobs/${encodeURIComponent(id)}/cancel`, session, {})} onDone={resource.refresh} />}</div><JobMedia value={result || job} /></Card><AttemptMeasurements attempts={job.attempts} /><JobTimeline key={id} jobId={id} output={output} status={job.status} /></div>;
+    return <div className="space-y-4"><Card title={`Job · ${readableStatus(job.status)}`}><p className="text-sm text-text-muted">Created {formatDate(job.created_at)}{job.completed_at ? ` · Finished ${formatDate(job.completed_at)}` : ""}</p><p className="break-all text-xs">{job.id}</p><p>{job.workload} · {job.model_id}@{job.model_version}</p>{output && <p aria-label="Model output" className="whitespace-pre-wrap break-words rounded border border-border bg-surface-2 p-4">{output}</p>}{job.error_json && <p role="alert">{jobFailure(job)}</p>}<details><summary className="cursor-pointer">Job technical details</summary><JsonView value={{ attempts: job.attempts || [], request: job.request_json, result: result, error: job.error_json }} /></details><div className="flex flex-wrap gap-2"><Action label="Refresh job" run={async () => { resource.refresh(); }} />{active && <Action label="Cancel job" run={() => request(`/v1/jobs/${encodeURIComponent(id)}/cancel`, session, {})} onDone={resource.refresh} />}</div><JobMedia value={result || job} /></Card><AttemptMeasurements attempts={job.attempts} /><JobTimeline key={id} jobId={id} output={output} status={job.status} /></div>;
   }}</Resource>;
 }
 
@@ -131,7 +134,7 @@ function JobsContent() {
   const search = useSearchParams();
   const id = search.get("id");
   const resource = useResource("/v1/jobs", 5000);
-  return <><h1 className="text-3xl font-semibold">Jobs and measured attempts</h1>{id ? <JobDetail id={id} /> : <Resource resource={resource}>{({ jobs }) => <div className="space-y-3">{jobs.length ? jobs.map((job) => <Card key={job.id}><Link className="font-semibold underline" href={`/cluster/jobs?id=${encodeURIComponent(job.id)}`}>{job.id}</Link><p>{job.status} · {job.workload} · {job.model_id}@{job.model_version}</p></Card>) : <Notice>No jobs have been submitted.</Notice>}</div>}</Resource>}</>;
+  return <><h1 className="text-3xl font-semibold">Job history</h1>{id ? <><Link className="underline" href="/cluster/jobs">All jobs</Link><JobDetail id={id} /></> : <Resource resource={resource}>{({ jobs }) => <div className="space-y-3">{jobs.length ? jobs.map((job) => <Card key={job.id}><Link className="font-semibold underline" href={`/cluster/jobs?id=${encodeURIComponent(job.id)}`}>{job.id}</Link><p><strong>{readableStatus(job.status)}</strong> · {job.workload} · {job.model_id}@{job.model_version}</p><p className="text-sm text-text-muted">Created {formatDate(job.created_at)}{job.completed_at ? ` · Finished ${formatDate(job.completed_at)}` : ""}</p>{job.error_json && <p role="alert" className="text-sm">{jobFailure(job)}</p>}</Card>) : <Notice>No jobs have been submitted.</Notice>}</div>}</Resource>}</>;
 }
 
 export function JobsPage() {
@@ -155,13 +158,13 @@ export function ChatPage() {
     const result = await request("/v1/jobs", session, { workload, model_id: selected.model_id, model_version: selected.version, input, deadline_seconds: 300 }, "POST", undefined, { "Idempotency-Key": crypto.randomUUID() });
     setJobId(result.id);
     return `Accepted job ${result.id}.`;
-  }}><label>Workload<select name="workload" className="block w-full rounded border bg-surface-2 p-2" value={workload} onChange={(event) => { setWorkload(event.target.value); setModelIdentity(""); }}><option value="text">Text</option><option value="image">Image</option><option value="video">Video</option></select></label><label>Catalogue selector<select className="block w-full rounded border bg-surface-2 p-2" required value={modelIdentity} onChange={(event) => setModelIdentity(event.target.value)}><option value="">Choose exact version</option>{available.map((model) => <option key={model.id} value={model.id} disabled={!model.available}>{model.id}{model.available ? " · available" : ` · ${availabilityText(model)}`}</option>)}</select></label>{selected && <ModelProvenance model={selected} />}<label className="block space-y-1"><span>{workload === "text" ? "Message" : `${workload} prompt`}</span><textarea name="prompt" className="w-full rounded border border-border bg-surface-2 p-3" rows={6} required maxLength={8000} /></label></Form>}</Resource>{jobId && <Card title="Submitted job"><Link className="underline" href={`/cluster/jobs?id=${encodeURIComponent(jobId)}`}>Open job {jobId}</Link><JobDetail id={jobId} /></Card>}</>;
+  }}>{!available.some(model => model.available) && <div className="rounded border border-border p-3 space-y-2" role="status"><p>{available.length ? `No ${workload} model is ready for a job.` : `No ${workload} models are registered.`} A worker must be connected, verify this exact model version, and have a healthy runtime with capacity.</p>{session.role !== "user" ? <p><Link className="underline" href="/cluster">Check worker connections</Link> · <Link className="underline" href="/cluster/models">Inspect models and integrations</Link></p> : <p>Ask your cluster administrator to check worker connections and model integrations.</p>}</div>}<label>Workload<select name="workload" className="block w-full rounded border bg-surface-2 p-2" value={workload} onChange={(event) => { setWorkload(event.target.value); setModelIdentity(""); }}><option value="text">Text</option><option value="image">Image</option><option value="video">Video</option></select></label><label>Model version<select className="block w-full rounded border bg-surface-2 p-2" required value={modelIdentity} onChange={(event) => setModelIdentity(event.target.value)}><option value="">Choose exact version</option>{available.map((model) => <option key={model.id} value={model.id} disabled={!model.available}>{model.id}{model.available ? " · available" : ` · ${availabilityText(model)}`}</option>)}</select></label>{selected && <ModelProvenance model={selected} />}<label className="block space-y-1"><span>{workload === "text" ? "Message" : `${workload} prompt`}</span><textarea name="prompt" className="w-full rounded border border-border bg-surface-2 p-3" rows={6} required maxLength={8000} /></label>{!selected?.available && <p className="text-sm" role="status">{selected ? availabilityText(selected) : "Choose an available model version to enable submission."}</p>}</Form>}</Resource>{jobId && <Card title="Submitted job"><Link className="underline" href={`/cluster/jobs?id=${encodeURIComponent(jobId)}`}>Open job {jobId}</Link><JobDetail id={jobId} /></Card>}</>;
 }
 
 function QuotaFields({ initial = {} }) {
   const prefix = useId();
   const [value, setValue] = useState(Object.fromEntries(quotas.map((name) => [name, initial?.[name] ?? ""])));
-  return <fieldset className="grid gap-3 md:grid-cols-2"><legend>Per-user quota overrides (blank uses default)</legend>{quotas.map((name) => <Field key={name} id={`${prefix}-${name}`} label={name} name={`quota-${name}`} type="number" min="0" value={value[name]} onChange={(event) => setValue({ ...value, [name]: event.target.value })} />)}</fieldset>;
+  return <fieldset className="grid gap-3 md:grid-cols-2"><legend>Per-user quota overrides (blank uses default)</legend>{quotas.map((name) => <Field key={name} id={`${prefix}-${name}`} label={quotaLabels[name]} name={`quota-${name}`} type="number" min="0" value={value[name]} onChange={(event) => setValue({ ...value, [name]: event.target.value })} />)}</fieldset>;
 }
 
 function quotaForm(form) {
@@ -199,5 +202,5 @@ export function SecurityPage() {
 
 export function AuditPage() {
   const resource = useResource("/api/cluster/admin/audit", 10000);
-  return <><h1 className="text-3xl font-semibold">Security audit</h1><Resource resource={resource}>{({ events }) => <div className="space-y-3">{events.length ? events.map((event, index) => <Card key={event.id || `${event.created_at}-${index}`}><JsonView value={event} /></Card>) : <Notice>No audit events.</Notice>}</div>}</Resource></>;
+  return <><h1 className="text-3xl font-semibold">Security audit</h1><Resource resource={resource}>{({ events }) => <div className="space-y-3">{events.length ? events.map((event, index) => <Card key={event.id || `${event.created_at}-${index}`}><p className="font-medium">{readableStatus(event.action || event.event_type || event.event || "Audit event")} · {readableStatus(event.outcome || event.status || "Recorded")}</p><p className="text-sm text-text-muted">{formatDate(event.created_at)}{event.target ? ` · ${typeof event.target === "string" ? event.target : JSON.stringify(event.target)}` : ""}</p><details><summary>Actor and technical details</summary><JsonView value={event} /></details></Card>) : <Notice>No audit events.</Notice>}</div>}</Resource></>;
 }
