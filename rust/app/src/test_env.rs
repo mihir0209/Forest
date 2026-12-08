@@ -15,10 +15,16 @@ pub(crate) fn var(key: &str) -> Result<String, std::env::VarError> {
 }
 
 fn values(entries: &[(&str, Option<OsString>)]) -> HashMap<String, Option<OsString>> {
-    entries.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect()
+    entries
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), value.clone()))
+        .collect()
 }
 
-pub(crate) async fn scope<T>(entries: &[(&str, Option<OsString>)], future: impl Future<Output = T>) -> T {
+pub(crate) async fn scope<T>(
+    entries: &[(&str, Option<OsString>)],
+    future: impl Future<Output = T>,
+) -> T {
     OVERRIDES.scope(values(entries), future).await
 }
 
@@ -28,10 +34,16 @@ pub(crate) fn sync_scope<T>(entries: &[(&str, Option<OsString>)], run: impl FnOn
 
 pub(crate) fn admin_token(key: &str, token: &str) -> Vec<(&'static str, Option<OsString>)> {
     [
-        "ADMIN_API_TOKEN", "ADMIN_KEY", "ROUTER_API_KEY",
-        "NINEROUTER_API_KEY", "NINE_ROUTER_API_KEY", "INTERNAL_API_TOKEN",
+        "ADMIN_API_TOKEN",
+        "ADMIN_KEY",
+        "ROUTER_API_KEY",
+        "NINEROUTER_API_KEY",
+        "NINE_ROUTER_API_KEY",
+        "INTERNAL_API_TOKEN",
     ]
-        .into_iter().map(|name| (name, (name == key).then(|| token.into()))).collect()
+    .into_iter()
+    .map(|name| (name, (name == key).then(|| token.into())))
+    .collect()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -46,11 +58,17 @@ async fn scoped_values_are_parallel_and_restore_after_await_and_panic() {
                 barrier.wait().await;
                 tokio::task::yield_now().await;
                 assert_eq!(crate::auth::resolve_configured_admin_token(), token);
-                assert!(std::panic::catch_unwind(|| {
-                    sync_scope(&admin_token("ADMIN_API_TOKEN", "nested"), || panic!("restore scope"))
-                }).is_err());
+                assert!(
+                    std::panic::catch_unwind(|| {
+                        sync_scope(&admin_token("ADMIN_API_TOKEN", "nested"), || {
+                            panic!("restore scope")
+                        })
+                    })
+                    .is_err()
+                );
                 assert_eq!(crate::auth::resolve_configured_admin_token(), token);
-            }).await;
+            })
+            .await;
         }));
     }
     for task in tasks {

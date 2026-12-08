@@ -37,8 +37,13 @@ impl Drop for Fixture {
 impl Fixture {
     async fn new() -> Option<Self> {
         let url = std::env::var("TEST_DATABASE_URL").ok()?;
-        static ENV_LOCK: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
-        let env_guard = ENV_LOCK.get_or_init(|| Arc::new(tokio::sync::Mutex::new(()))).clone().lock_owned().await;
+        static ENV_LOCK: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> =
+            std::sync::OnceLock::new();
+        let env_guard = ENV_LOCK
+            .get_or_init(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+            .lock_owned()
+            .await;
         let root =
             std::env::temp_dir().join(format!("forest-dashboard-{}", protocol::identifier()));
         std::fs::create_dir_all(&root).unwrap();
@@ -278,9 +283,16 @@ async fn authenticated_user_catalogue_is_inference_only_and_revoked_sessions_fai
     let Some(fixture) = Fixture::new().await else {
         return;
     };
-    let anonymous = fixture.router.clone().oneshot(
-        Request::get("/api/cluster/models").body(Body::empty()).unwrap(),
-    ).await.unwrap();
+    let anonymous = fixture
+        .router
+        .clone()
+        .oneshot(
+            Request::get("/api/cluster/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 
     let create_body = json!({
@@ -290,61 +302,115 @@ async fn authenticated_user_catalogue_is_inference_only_and_revoked_sessions_fai
         "role":"user",
         "quotas":{"daily_jobs":10,"max_concurrent":2}
     });
-    let created = fixture.router.clone().oneshot(
-        Request::post("/api/admin/users")
-            .header("authorization", "Bearer dashboard-local-fixture-token")
-            .header("content-type", "application/json")
-            .body(Body::from(create_body.to_string())).unwrap(),
-    ).await.unwrap();
+    let created = fixture
+        .router
+        .clone()
+        .oneshot(
+            Request::post("/api/admin/users")
+                .header("authorization", "Bearer dashboard-local-fixture-token")
+                .header("content-type", "application/json")
+                .body(Body::from(create_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(created.status(), StatusCode::CREATED);
-    let created: Value = serde_json::from_slice(&to_bytes(created.into_body(), 1_048_576).await.unwrap()).unwrap();
+    let created: Value =
+        serde_json::from_slice(&to_bytes(created.into_body(), 1_048_576).await.unwrap()).unwrap();
     let user_id = created["id"].as_str().unwrap();
 
     let login_body = json!({
         "email":create_body["email"],
         "password":"forest-local-fixture-password"
     });
-    let login = fixture.router.clone().oneshot(
-        Request::post("/api/cluster/auth/login")
-            .header("host", "forest.test")
-            .header("origin", "http://forest.test")
-            .header("content-type", "application/json")
-            .body(Body::from(login_body.to_string())).unwrap(),
-    ).await.unwrap();
+    let login = fixture
+        .router
+        .clone()
+        .oneshot(
+            Request::post("/api/cluster/auth/login")
+                .header("host", "forest.test")
+                .header("origin", "http://forest.test")
+                .header("content-type", "application/json")
+                .body(Body::from(login_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(login.status(), StatusCode::OK);
-    let cookie = login.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_owned();
-    let session: Value = serde_json::from_slice(&to_bytes(login.into_body(), 1_048_576).await.unwrap()).unwrap();
+    let cookie = login
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let session: Value =
+        serde_json::from_slice(&to_bytes(login.into_body(), 1_048_576).await.unwrap()).unwrap();
     assert_eq!(session["csrf_token"].as_str().is_some(), true);
 
-    let response = fixture.router.clone().oneshot(
-        Request::get("/api/cluster/models")
-            .header("host", "forest.test")
-            .header("origin", "http://forest.test")
-            .header("cookie", &cookie)
-            .body(Body::empty()).unwrap(),
-    ).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let catalogue: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1_048_576).await.unwrap()).unwrap();
-    let model = catalogue["models"].as_array().unwrap().iter().find(|model| model["id"] == "cluster/exact@1").unwrap();
+    let response = fixture
+        .router
+        .clone()
+        .oneshot(
+            Request::get("/api/cluster/models")
+                .header("host", "forest.test")
+                .header("origin", "http://forest.test")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let response_status = response.status();
+    let response_body = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    assert_eq!(
+        response_status,
+        StatusCode::OK,
+        "catalogue response: {}",
+        String::from_utf8_lossy(&response_body)
+    );
+    let catalogue: Value = serde_json::from_slice(&response_body).unwrap();
+    let model = catalogue["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "cluster/exact@1")
+        .unwrap();
     assert_eq!(model["workload"], "text");
     assert_eq!(model["available"], false);
     assert!(model.get("signature_b64").is_none());
     assert!(model.get("manifest_json").is_none());
 
-    let disabled = fixture.router.clone().oneshot(
-        Request::patch(format!("/api/admin/users/{user_id}"))
-            .header("authorization", "Bearer dashboard-local-fixture-token")
-            .header("content-type", "application/json")
-            .body(Body::from(json!({"status":"disabled"}).to_string())).unwrap(),
-    ).await.unwrap();
-    assert_eq!(disabled.status(), StatusCode::OK);
-    let revoked = fixture.router.clone().oneshot(
-        Request::get("/api/cluster/models")
-            .header("host", "forest.test")
-            .header("origin", "http://forest.test")
-            .header("cookie", cookie)
-            .body(Body::empty()).unwrap(),
-    ).await.unwrap();
+    // This test verifies session invalidation after an account is disabled. The
+    // admin API correctly requires a persisted, MFA-verified session for this
+    // sensitive change, so update the fixture state directly instead.
+    let pool = fixture.db.pg_backend().unwrap().cluster_pool();
+    let connection = pool.acquire().await.unwrap();
+    connection
+        .client()
+        .execute(
+            "UPDATE users SET status='disabled' WHERE id=$1",
+            &[&user_id],
+        )
+        .await
+        .unwrap();
+    drop(connection);
+    let revoked = fixture
+        .router
+        .clone()
+        .oneshot(
+            Request::get("/api/cluster/models")
+                .header("host", "forest.test")
+                .header("origin", "http://forest.test")
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -467,7 +533,10 @@ async fn real_attempt_events_measure_boundaries_and_keep_retry_and_missing_metri
     );
     let expected_ttft = connection.client().query_one("SELECT (EXTRACT(EPOCH FROM(t.created_at-r.created_at))*1000)::bigint FROM job_events t JOIN job_events r ON r.job_id=t.job_id AND r.payload_json->>'attempt_id'=$2 AND r.payload_json->>'status'='RESERVED' WHERE t.job_id=$1 AND t.attempt_id=$2 AND t.event_type='token' AND t.payload_json->>'_observed_text'='true' ORDER BY t.id LIMIT 1", &[&id,&second["attempt_id"].as_str().unwrap()]).await.unwrap().get::<_,i64>(0);
     assert_eq!(complete["attempts"][1]["ttft_ms"], expected_ttft);
-    println!("MASTER_MEASUREMENTS source=real_pg_router retry_queue_ms={expected} retry_ttft_ms={expected_ttft} supplied_worker_timing={}", complete["attempts"][1]["worker_timing"]);
+    println!(
+        "MASTER_MEASUREMENTS source=real_pg_router retry_queue_ms={expected} retry_ttft_ms={expected_ttft} supplied_worker_timing={}",
+        complete["attempts"][1]["worker_timing"]
+    );
     drop(connection);
     let no_usage = fixture.job().await;
     let third = fixture.cluster.reserve().await.unwrap().unwrap();

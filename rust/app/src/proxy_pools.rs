@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,11 +24,22 @@ pub fn generate_uuid() -> String {
     bytes[8] = (bytes[8] & 0x3f) | 0x80; // Variant RFC 4122
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        bytes[0], bytes[1], bytes[2], bytes[3],
-        bytes[4], bytes[5],
-        bytes[6], bytes[7],
-        bytes[8], bytes[9],
-        bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
     )
 }
 
@@ -86,7 +97,10 @@ pub fn normalize_proxy_url(input: &str) -> Result<(String, String), String> {
         let port_str = parts[1];
         if let Ok(port) = port_str.parse::<u16>() {
             if port > 0 {
-                return Ok((format!("http://{}:{}", host, port), format!("{}:{}", host, port)));
+                return Ok((
+                    format!("http://{}:{}", host, port),
+                    format!("{}:{}", host, port),
+                ));
             }
         }
         return Err("Invalid host:port proxy".to_string());
@@ -97,8 +111,12 @@ pub fn normalize_proxy_url(input: &str) -> Result<(String, String), String> {
         let pass = parts[3..].join(":");
         if let Ok(port) = port_str.parse::<u16>() {
             if port > 0 && !user.is_empty() {
-                let enc_user = percent_encoding::utf8_percent_encode(user, percent_encoding::NON_ALPHANUMERIC);
-                let enc_pass = percent_encoding::utf8_percent_encode(&pass, percent_encoding::NON_ALPHANUMERIC);
+                let enc_user =
+                    percent_encoding::utf8_percent_encode(user, percent_encoding::NON_ALPHANUMERIC);
+                let enc_pass = percent_encoding::utf8_percent_encode(
+                    &pass,
+                    percent_encoding::NON_ALPHANUMERIC,
+                );
                 let url_str = format!("http://{}:{}@{}:{}", enc_user, enc_pass, host, port);
                 return Ok((url_str, format!("{}:{}", host, port)));
             }
@@ -113,7 +131,11 @@ pub fn normalize_proxy_url(input: &str) -> Result<(String, String), String> {
 pub fn build_usage_map(connections: &[crate::db::ProviderConnection]) -> HashMap<String, usize> {
     let mut map = HashMap::new();
     for c in connections {
-        let psd = c.data.extra.get("providerSpecificData").and_then(|v| v.as_object());
+        let psd = c
+            .data
+            .extra
+            .get("providerSpecificData")
+            .and_then(|v| v.as_object());
         if let Some(id) = psd
             .and_then(|p| p.get("proxyPoolId"))
             .or_else(|| c.data.extra.get("proxyPoolId"))
@@ -128,11 +150,18 @@ pub fn build_usage_map(connections: &[crate::db::ProviderConnection]) -> HashMap
 }
 
 /// Counts how many provider connections are bound to a specific proxy pool.
-pub fn count_bound_connections(connections: &[crate::db::ProviderConnection], pool_id: &str) -> usize {
+pub fn count_bound_connections(
+    connections: &[crate::db::ProviderConnection],
+    pool_id: &str,
+) -> usize {
     connections
         .iter()
         .filter(|c| {
-            let psd = c.data.extra.get("providerSpecificData").and_then(|v| v.as_object());
+            let psd = c
+                .data
+                .extra
+                .get("providerSpecificData")
+                .and_then(|v| v.as_object());
             let bound_id = psd
                 .and_then(|p| p.get("proxyPoolId"))
                 .or_else(|| c.data.extra.get("proxyPoolId"))
@@ -550,22 +579,61 @@ pub fn get_builtin_providers() -> Vec<ProviderDefinition> {
 }
 
 pub fn normalize_proxyscrape_config(val: &serde_json::Value) -> serde_json::Value {
-    let enabled = val.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-    let protocol = val.get("protocol").and_then(|v| v.as_str()).unwrap_or("socks5");
+    let enabled = val
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let protocol = val
+        .get("protocol")
+        .and_then(|v| v.as_str())
+        .unwrap_or("socks5");
     let country = val.get("country").and_then(|v| v.as_str()).unwrap_or("all");
     let ssl = val.get("ssl").and_then(|v| v.as_str()).unwrap_or("all");
-    let anonymity = val.get("anonymity").and_then(|v| v.as_str()).unwrap_or("all");
-    let timeout_ms = val.get("timeoutMs").and_then(|v| v.as_i64()).unwrap_or(10000);
+    let anonymity = val
+        .get("anonymity")
+        .and_then(|v| v.as_str())
+        .unwrap_or("all");
+    let timeout_ms = val
+        .get("timeoutMs")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(10000);
     let limit = val.get("limit").and_then(|v| v.as_i64()).unwrap_or(100);
-    let validate_imported = val.get("validateImported").and_then(|v| v.as_bool()).unwrap_or(true);
-    let min_working_proxies = val.get("minWorkingProxies").and_then(|v| v.as_i64()).unwrap_or(1);
-    let validation_concurrency = val.get("validationConcurrency").and_then(|v| v.as_i64()).unwrap_or(10);
-    let interval_minutes = val.get("intervalMinutes").and_then(|v| v.as_i64()).unwrap_or(60);
-    let last_refresh_at = val.get("lastRefreshAt").cloned().unwrap_or(serde_json::Value::Null);
-    let last_error = val.get("lastError").cloned().unwrap_or(serde_json::Value::Null);
-    let last_imported_count = val.get("lastImportedCount").and_then(|v| v.as_i64()).unwrap_or(0);
-    let last_checked_count = val.get("lastCheckedCount").and_then(|v| v.as_i64()).unwrap_or(0);
-    let last_working_count = val.get("lastWorkingCount").and_then(|v| v.as_i64()).unwrap_or(0);
+    let validate_imported = val
+        .get("validateImported")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let min_working_proxies = val
+        .get("minWorkingProxies")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1);
+    let validation_concurrency = val
+        .get("validationConcurrency")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(10);
+    let interval_minutes = val
+        .get("intervalMinutes")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(60);
+    let last_refresh_at = val
+        .get("lastRefreshAt")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let last_error = val
+        .get("lastError")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let last_imported_count = val
+        .get("lastImportedCount")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let last_checked_count = val
+        .get("lastCheckedCount")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let last_working_count = val
+        .get("lastWorkingCount")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
 
     json!({
         "enabled": enabled,
@@ -591,7 +659,10 @@ pub fn normalize_proxyscrape_config(val: &serde_json::Value) -> serde_json::Valu
 // Proxy Testing Logic
 // ============================================================================
 
-async fn test_relay(relay_url: &str, timeout_ms: u64) -> (bool, u16, Option<String>, Option<String>, u64) {
+async fn test_relay(
+    relay_url: &str,
+    timeout_ms: u64,
+) -> (bool, u16, Option<String>, Option<String>, u64) {
     let start = std::time::Instant::now();
     let targets = [
         ("https://httpstat.us", "/200"),
@@ -604,7 +675,15 @@ async fn test_relay(relay_url: &str, timeout_ms: u64) -> (bool, u16, Option<Stri
         .build()
     {
         Ok(c) => c,
-        Err(e) => return (false, 500, None, Some(e.to_string()), start.elapsed().as_millis() as u64),
+        Err(e) => {
+            return (
+                false,
+                500,
+                None,
+                Some(e.to_string()),
+                start.elapsed().as_millis() as u64,
+            );
+        }
     };
 
     let mut last_error = None;
@@ -618,21 +697,44 @@ async fn test_relay(relay_url: &str, timeout_ms: u64) -> (bool, u16, Option<Stri
         {
             Ok(resp) => {
                 let status = resp.status().as_u16();
-                return (true, status, Some(resp.status().to_string()), None, start.elapsed().as_millis() as u64);
+                return (
+                    true,
+                    status,
+                    Some(resp.status().to_string()),
+                    None,
+                    start.elapsed().as_millis() as u64,
+                );
             }
             Err(e) => {
                 last_error = Some(e.to_string());
             }
         }
     }
-    (false, 500, None, last_error.or_else(|| Some("All relay test targets failed".to_string())), start.elapsed().as_millis() as u64)
+    (
+        false,
+        500,
+        None,
+        last_error.or_else(|| Some("All relay test targets failed".to_string())),
+        start.elapsed().as_millis() as u64,
+    )
 }
 
-async fn test_http_proxy(proxy_url: &str, timeout_ms: u64) -> (bool, u16, Option<String>, Option<String>, u64) {
+async fn test_http_proxy(
+    proxy_url: &str,
+    timeout_ms: u64,
+) -> (bool, u16, Option<String>, Option<String>, u64) {
     let start = std::time::Instant::now();
     let proxy = match reqwest::Proxy::all(proxy_url) {
         Ok(p) => p,
-        Err(e) => return (false, 400, None, Some(format!("Invalid proxy URL: {}", e)), start.elapsed().as_millis() as u64),
+        Err(e) => {
+            return (
+                false,
+                400,
+                None,
+                Some(format!("Invalid proxy URL: {}", e)),
+                start.elapsed().as_millis() as u64,
+            );
+        }
     };
 
     let client = match reqwest::Client::builder()
@@ -641,7 +743,15 @@ async fn test_http_proxy(proxy_url: &str, timeout_ms: u64) -> (bool, u16, Option
         .build()
     {
         Ok(c) => c,
-        Err(e) => return (false, 500, None, Some(format!("Failed to build proxy client: {}", e)), start.elapsed().as_millis() as u64),
+        Err(e) => {
+            return (
+                false,
+                500,
+                None,
+                Some(format!("Failed to build proxy client: {}", e)),
+                start.elapsed().as_millis() as u64,
+            );
+        }
     };
 
     let test_urls = [
@@ -656,14 +766,26 @@ async fn test_http_proxy(proxy_url: &str, timeout_ms: u64) -> (bool, u16, Option
             Ok(resp) => {
                 let status = resp.status().as_u16();
                 let ok = resp.status().is_success() || resp.status().is_redirection();
-                return (ok, status, Some(resp.status().to_string()), None, start.elapsed().as_millis() as u64);
+                return (
+                    ok,
+                    status,
+                    Some(resp.status().to_string()),
+                    None,
+                    start.elapsed().as_millis() as u64,
+                );
             }
             Err(e) => {
                 last_error = Some(e.to_string());
             }
         }
     }
-    (false, 500, None, last_error.or_else(|| Some("Proxy test failed".to_string())), start.elapsed().as_millis() as u64)
+    (
+        false,
+        500,
+        None,
+        last_error.or_else(|| Some("Proxy test failed".to_string())),
+        start.elapsed().as_millis() as u64,
+    )
 }
 
 // ============================================================================
@@ -685,15 +807,28 @@ pub async fn get_proxy_pools_handler(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
-    let include_usage = query.get("includeUsage").or_else(|| query.get("includeusage")) == Some(&"true".to_string());
+    let include_usage = query
+        .get("includeUsage")
+        .or_else(|| query.get("includeusage"))
+        == Some(&"true".to_string());
     let is_active_filter = query
         .get("isActive")
         .or_else(|| query.get("isactive"))
-        .and_then(|v| if v == "true" { Some(true) } else if v == "false" { Some(false) } else { None });
+        .and_then(|v| {
+            if v == "true" {
+                Some(true)
+            } else if v == "false" {
+                Some(false)
+            } else {
+                None
+            }
+        });
 
     let pools = match state.db.load_proxy_pools() {
         Ok(p) => p,
@@ -741,18 +876,36 @@ pub async fn create_proxy_pool_handler(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
     let name = match body.get("name").and_then(|v| v.as_str()) {
         Some(s) if !s.trim().is_empty() => s.trim().to_string(),
-        _ => return (StatusCode::BAD_REQUEST, Json(json!({"error": "Name is required"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "Name is required"})),
+            )
+                .into_response();
+        }
     };
 
-    let proxy_url_raw = match body.get("proxyUrl").or_else(|| body.get("url")).and_then(|v| v.as_str()) {
+    let proxy_url_raw = match body
+        .get("proxyUrl")
+        .or_else(|| body.get("url"))
+        .and_then(|v| v.as_str())
+    {
         Some(s) if !s.trim().is_empty() => s.trim().to_string(),
-        _ => return (StatusCode::BAD_REQUEST, Json(json!({"error": "Proxy URL is required"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "Proxy URL is required"})),
+            )
+                .into_response();
+        }
     };
 
     let ptype = body
@@ -764,15 +917,29 @@ pub async fn create_proxy_pool_handler(
     let normalized_url = if ptype == "http" {
         match normalize_proxy_url(&proxy_url_raw) {
             Ok((url, _)) => url,
-            Err(err) => return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response(),
+            Err(err) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
+            }
         }
     } else {
         proxy_url_raw
     };
 
-    let no_proxy = body.get("noProxy").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let is_active = body.get("isActive").or_else(|| body.get("active")).and_then(|v| v.as_bool()).unwrap_or(true);
-    let strict_proxy = body.get("strictProxy").and_then(|v| v.as_bool()).unwrap_or(false);
+    let no_proxy = body
+        .get("noProxy")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let is_active = body
+        .get("isActive")
+        .or_else(|| body.get("active"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let strict_proxy = body
+        .get("strictProxy")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let id = body
         .get("id")
@@ -832,7 +999,9 @@ pub async fn get_proxy_pool_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
@@ -842,7 +1011,11 @@ pub async fn get_proxy_pool_handler(
             let bound = count_bound_connections(&conns, &id);
             Json(json!({ "proxyPool": pool.to_json_value(Some(bound)) })).into_response()
         }
-        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({"error": "Proxy pool not found"}))).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "Proxy pool not found"})),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": format!("Failed to fetch proxy pool: {}", e)})),
@@ -858,13 +1031,21 @@ pub async fn update_proxy_pool_handler(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
     let existing = match state.db.get_proxy_pool_by_id(&id) {
         Ok(Some(p)) => p,
-        Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({"error": "Proxy pool not found"}))).into_response(),
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Proxy pool not found"})),
+            )
+                .into_response();
+        }
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -885,7 +1066,11 @@ pub async fn update_proxy_pool_handler(
     if let Some(val) = body.get("name") {
         let name_str = val.as_str().unwrap_or("").trim();
         if name_str.is_empty() {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "Name is required"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "Name is required"})),
+            )
+                .into_response();
         }
         data_obj.insert("name".to_string(), json!(name_str));
     }
@@ -900,12 +1085,18 @@ pub async fn update_proxy_pool_handler(
     if let Some(val) = body.get("proxyUrl").or_else(|| body.get("url")) {
         let url_raw = val.as_str().unwrap_or("").trim();
         if url_raw.is_empty() {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "Proxy URL is required"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "Proxy URL is required"})),
+            )
+                .into_response();
         }
         let normalized = if ptype == "http" {
             match normalize_proxy_url(url_raw) {
                 Ok((u, _)) => u,
-                Err(err) => return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response(),
+                Err(err) => {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
+                }
             }
         } else {
             url_raw.to_string()
@@ -915,7 +1106,10 @@ pub async fn update_proxy_pool_handler(
     }
 
     if let Some(val) = body.get("noProxy") {
-        data_obj.insert("noProxy".to_string(), json!(val.as_str().unwrap_or("").trim()));
+        data_obj.insert(
+            "noProxy".to_string(),
+            json!(val.as_str().unwrap_or("").trim()),
+        );
     }
 
     if let Some(val) = body.get("isActive").or_else(|| body.get("active")) {
@@ -985,13 +1179,21 @@ pub async fn delete_proxy_pool_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
     let pool = match state.db.get_proxy_pool_by_id(&id) {
         Ok(Some(p)) => p,
-        Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({"error": "Proxy pool not found"}))).into_response(),
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Proxy pool not found"})),
+            )
+                .into_response();
+        }
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1033,13 +1235,21 @@ pub async fn test_proxy_pool_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
     let pool = match state.db.get_proxy_pool_by_id(&id) {
         Ok(Some(p)) => p,
-        Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({"error": "Proxy pool not found"}))).into_response(),
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Proxy pool not found"})),
+            )
+                .into_response();
+        }
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1052,15 +1262,12 @@ pub async fn test_proxy_pool_handler(
     let proxy_url = pool.proxy_url().unwrap_or("").to_string();
     let ptype = pool.proxy_type().to_string();
 
-    let (ok, status, status_text, err, elapsed_ms) = if ptype == "vercel"
-        || ptype == "cloudflare"
-        || ptype == "deno"
-        || ptype == "netlify"
-    {
-        test_relay(&proxy_url, 15000).await
-    } else {
-        test_http_proxy(&proxy_url, 8000).await
-    };
+    let (ok, status, status_text, err, elapsed_ms) =
+        if ptype == "vercel" || ptype == "cloudflare" || ptype == "deno" || ptype == "netlify" {
+            test_relay(&proxy_url, 15000).await
+        } else {
+            test_http_proxy(&proxy_url, 8000).await
+        };
 
     let now = Utc::now().to_rfc3339();
     let test_status_str = if ok { "active" } else { "error" };
@@ -1109,14 +1316,20 @@ pub async fn delete_inactive_proxy_pools_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
     let conns = state.db.load_provider_connections().unwrap_or_default();
     let mut protected_ids = Vec::new();
     for c in conns {
-        let psd = c.data.extra.get("providerSpecificData").and_then(|v| v.as_object());
+        let psd = c
+            .data
+            .extra
+            .get("providerSpecificData")
+            .and_then(|v| v.as_object());
         if let Some(id) = psd
             .and_then(|p| p.get("proxyPoolId"))
             .or_else(|| c.data.extra.get("proxyPoolId"))
@@ -1153,7 +1366,9 @@ pub async fn get_proxyscrape_config_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
@@ -1168,7 +1383,9 @@ pub async fn update_proxyscrape_config_handler(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
@@ -1210,18 +1427,32 @@ pub async fn refresh_proxyscrape_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
     let settings = state.db.load_settings().unwrap_or(json!({}));
     let current = normalize_proxyscrape_config(&settings["proxyscrapeProxyPool"]);
 
-    let protocol = current.get("protocol").and_then(|v| v.as_str()).unwrap_or("socks5");
-    let country = current.get("country").and_then(|v| v.as_str()).unwrap_or("all");
+    let protocol = current
+        .get("protocol")
+        .and_then(|v| v.as_str())
+        .unwrap_or("socks5");
+    let country = current
+        .get("country")
+        .and_then(|v| v.as_str())
+        .unwrap_or("all");
     let ssl = current.get("ssl").and_then(|v| v.as_str()).unwrap_or("all");
-    let anonymity = current.get("anonymity").and_then(|v| v.as_str()).unwrap_or("all");
-    let timeout_ms = current.get("timeoutMs").and_then(|v| v.as_i64()).unwrap_or(10000);
+    let anonymity = current
+        .get("anonymity")
+        .and_then(|v| v.as_str())
+        .unwrap_or("all");
+    let timeout_ms = current
+        .get("timeoutMs")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(10000);
     let limit = current.get("limit").and_then(|v| v.as_i64()).unwrap_or(100);
 
     let scrape_url = format!(
@@ -1258,7 +1489,10 @@ pub async fn refresh_proxyscrape_handler(
 
                 let mut data_obj = serde_json::Map::new();
                 data_obj.insert("id".to_string(), json!(pool_id));
-                data_obj.insert("name".to_string(), json!(format!("ProxyScrape {}", trimmed)));
+                data_obj.insert(
+                    "name".to_string(),
+                    json!(format!("ProxyScrape {}", trimmed)),
+                );
                 data_obj.insert("proxyUrl".to_string(), json!(proxy_url));
                 data_obj.insert("url".to_string(), json!(proxy_url));
                 data_obj.insert("noProxy".to_string(), json!(""));
@@ -1316,8 +1550,12 @@ pub async fn refresh_proxyscrape_handler(
     }
 
     let imported_count = imported_pools.len();
-    let first_proxy = imported_pools.first().and_then(|p| p.proxy_url().map(ToString::to_string));
-    let _ = state.db.replace_proxy_pools_by_source("proxyscrape", &imported_pools);
+    let first_proxy = imported_pools
+        .first()
+        .and_then(|p| p.proxy_url().map(ToString::to_string));
+    let _ = state
+        .db
+        .replace_proxy_pools_by_source("proxyscrape", &imported_pools);
 
     let mut next_obj = match current.as_object() {
         Some(m) => m.clone(),
@@ -1348,16 +1586,17 @@ pub async fn refresh_proxyscrape_handler(
 }
 
 /// GET /api/proxy-pools/providers
-pub async fn get_providers_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+pub async fn get_providers_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
     let settings = state.db.load_settings().unwrap_or(json!({}));
-    let saved_configs = settings.get("proxyPoolProviders").and_then(|v| v.as_object());
+    let saved_configs = settings
+        .get("proxyPoolProviders")
+        .and_then(|v| v.as_object());
 
     let providers = get_builtin_providers();
     let result: Vec<serde_json::Value> = providers
@@ -1367,9 +1606,15 @@ pub async fn get_providers_handler(
                 Some(m) => m.clone(),
                 None => serde_json::Map::new(),
             };
-            let mut enabled = conf.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mut enabled = conf
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
 
-            if let Some(saved) = saved_configs.and_then(|c| c.get(&p.id)).and_then(|v| v.as_object()) {
+            if let Some(saved) = saved_configs
+                .and_then(|c| c.get(&p.id))
+                .and_then(|v| v.as_object())
+            {
                 for (k, v) in saved {
                     conf.insert(k.clone(), v.clone());
                 }
@@ -1398,7 +1643,9 @@ pub async fn update_providers_handler(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
@@ -1416,7 +1663,10 @@ pub async fn update_providers_handler(
         let now = Utc::now().to_rfc3339();
 
         for p in builtin {
-            let p_conf = providers_map.get(&p.id).cloned().unwrap_or(p.defaults.clone());
+            let p_conf = providers_map
+                .get(&p.id)
+                .cloned()
+                .unwrap_or(p.defaults.clone());
             if p_conf.get("enabled").and_then(|v| v.as_bool()) == Some(true) {
                 // Execute mock/refresh for enabled provider
                 let pool_id = format!("{}-{}", p.id, generate_uuid());
@@ -1424,7 +1674,10 @@ pub async fn update_providers_handler(
 
                 let mut data_obj = serde_json::Map::new();
                 data_obj.insert("id".to_string(), json!(pool_id));
-                data_obj.insert("name".to_string(), json!(format!("{} 127.0.0.1:8080", p.name)));
+                data_obj.insert(
+                    "name".to_string(),
+                    json!(format!("{} 127.0.0.1:8080", p.name)),
+                );
                 data_obj.insert("proxyUrl".to_string(), json!(proxy_url));
                 data_obj.insert("url".to_string(), json!(proxy_url));
                 data_obj.insert("noProxy".to_string(), json!(""));
@@ -1471,7 +1724,10 @@ pub async fn update_providers_handler(
             Some(m) => m.clone(),
             None => serde_json::Map::new(),
         };
-        s_map.insert("proxyPoolProviders".to_string(), serde_json::Value::Object(providers_map));
+        s_map.insert(
+            "proxyPoolProviders".to_string(),
+            serde_json::Value::Object(providers_map),
+        );
         let _ = state.db.save_settings(&serde_json::Value::Object(s_map));
         let _ = state.proxy.sync_active_proxies_from_db(&state.db);
 
@@ -1487,7 +1743,10 @@ pub async fn update_providers_handler(
 
             let mut data_obj = serde_json::Map::new();
             data_obj.insert("id".to_string(), json!(pool_id));
-            data_obj.insert("name".to_string(), json!(format!("{} 127.0.0.1:8080", provider_id)));
+            data_obj.insert(
+                "name".to_string(),
+                json!(format!("{} 127.0.0.1:8080", provider_id)),
+            );
             data_obj.insert("proxyUrl".to_string(), json!(proxy_url));
             data_obj.insert("url".to_string(), json!(proxy_url));
             data_obj.insert("noProxy".to_string(), json!(""));
@@ -1512,7 +1771,11 @@ pub async fn update_providers_handler(
             };
             let _ = state.db.replace_proxy_pools_by_source(provider_id, &[pool]);
 
-            let mut conf_obj = providers_map.get(provider_id).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+            let mut conf_obj = providers_map
+                .get(provider_id)
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
             conf_obj.insert("lastRefreshAt".to_string(), json!(now));
             conf_obj.insert("lastImportedCount".to_string(), json!(1));
             let conf_val = serde_json::Value::Object(conf_obj);
@@ -1522,7 +1785,10 @@ pub async fn update_providers_handler(
                 Some(m) => m.clone(),
                 None => serde_json::Map::new(),
             };
-            s_map.insert("proxyPoolProviders".to_string(), serde_json::Value::Object(providers_map));
+            s_map.insert(
+                "proxyPoolProviders".to_string(),
+                serde_json::Value::Object(providers_map),
+            );
             let _ = state.db.save_settings(&serde_json::Value::Object(s_map));
             let _ = state.proxy.sync_active_proxies_from_db(&state.db);
 
@@ -1544,7 +1810,10 @@ pub async fn update_providers_handler(
             Some(m) => m.clone(),
             None => serde_json::Map::new(),
         };
-        s_map.insert("proxyPoolProviders".to_string(), serde_json::Value::Object(providers_map));
+        s_map.insert(
+            "proxyPoolProviders".to_string(),
+            serde_json::Value::Object(providers_map),
+        );
         let _ = state.db.save_settings(&serde_json::Value::Object(s_map));
         return Json(json!({ "ok": true })).into_response();
     }
@@ -1559,12 +1828,19 @@ pub async fn update_providers_handler(
             Some(m) => m.clone(),
             None => serde_json::Map::new(),
         };
-        s_map.insert("proxyPoolProviders".to_string(), serde_json::Value::Object(providers_map));
+        s_map.insert(
+            "proxyPoolProviders".to_string(),
+            serde_json::Value::Object(providers_map),
+        );
         let _ = state.db.save_settings(&serde_json::Value::Object(s_map));
         return Json(json!({ "ok": true })).into_response();
     }
 
-    (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid request body"}))).into_response()
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error": "Invalid request body"})),
+    )
+        .into_response()
 }
 
 /// GET /api/proxy-pools/providers/{id}
@@ -1573,14 +1849,22 @@ pub async fn get_provider_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
     let builtin = get_builtin_providers();
     let provider = match builtin.into_iter().find(|p| p.id == id) {
         Some(p) => p,
-        None => return (StatusCode::NOT_FOUND, Json(json!({"error": "Unknown provider"}))).into_response(),
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Unknown provider"})),
+            )
+                .into_response();
+        }
     };
 
     let settings = state.db.load_settings().unwrap_or(json!({}));
@@ -1599,7 +1883,10 @@ pub async fn get_provider_handler(
             conf.insert(k.clone(), v.clone());
         }
     }
-    let enabled = conf.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let enabled = conf
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     Json(json!({
         "id": provider.id,
@@ -1619,14 +1906,22 @@ pub async fn update_provider_handler(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
     let builtin = get_builtin_providers();
     let provider = match builtin.into_iter().find(|p| p.id == id) {
         Some(p) => p,
-        None => return (StatusCode::NOT_FOUND, Json(json!({"error": "Unknown provider"}))).into_response(),
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Unknown provider"})),
+            )
+                .into_response();
+        }
     };
 
     let settings = state.db.load_settings().unwrap_or(json!({}));
@@ -1657,7 +1952,10 @@ pub async fn update_provider_handler(
         Some(m) => m.clone(),
         None => serde_json::Map::new(),
     };
-    s_map.insert("proxyPoolProviders".to_string(), serde_json::Value::Object(providers_map));
+    s_map.insert(
+        "proxyPoolProviders".to_string(),
+        serde_json::Value::Object(providers_map),
+    );
     let _ = state.db.save_settings(&serde_json::Value::Object(s_map));
 
     Json(json!({ "ok": true, "config": conf_val })).into_response()
@@ -1669,7 +1967,9 @@ pub async fn delete_provider_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
@@ -1690,7 +1990,10 @@ pub async fn delete_provider_handler(
         Some(m) => m.clone(),
         None => serde_json::Map::new(),
     };
-    s_map.insert("proxyPoolProviders".to_string(), serde_json::Value::Object(providers_map));
+    s_map.insert(
+        "proxyPoolProviders".to_string(),
+        serde_json::Value::Object(providers_map),
+    );
     let _ = state.db.save_settings(&serde_json::Value::Object(s_map));
 
     Json(json!({ "ok": true })).into_response()
@@ -1702,14 +2005,22 @@ pub async fn refresh_provider_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
     let builtin = get_builtin_providers();
     let provider = match builtin.into_iter().find(|p| p.id == id) {
         Some(p) => p,
-        None => return (StatusCode::NOT_FOUND, Json(json!({"error": "Unknown provider"}))).into_response(),
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Unknown provider"})),
+            )
+                .into_response();
+        }
     };
 
     let settings = state.db.load_settings().unwrap_or(json!({}));
@@ -1725,7 +2036,10 @@ pub async fn refresh_provider_handler(
 
     let mut data_obj = serde_json::Map::new();
     data_obj.insert("id".to_string(), json!(pool_id));
-    data_obj.insert("name".to_string(), json!(format!("{} 127.0.0.1:8080", provider.name)));
+    data_obj.insert(
+        "name".to_string(),
+        json!(format!("{} 127.0.0.1:8080", provider.name)),
+    );
     data_obj.insert("proxyUrl".to_string(), json!(proxy_url));
     data_obj.insert("url".to_string(), json!(proxy_url));
     data_obj.insert("noProxy".to_string(), json!(""));
@@ -1750,7 +2064,11 @@ pub async fn refresh_provider_handler(
     };
     let _ = state.db.replace_proxy_pools_by_source(&id, &[pool]);
 
-    let mut conf_obj = providers_map.get(&id).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+    let mut conf_obj = providers_map
+        .get(&id)
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
     conf_obj.insert("lastRefreshAt".to_string(), json!(now));
     conf_obj.insert("lastImportedCount".to_string(), json!(1));
     let conf_val = serde_json::Value::Object(conf_obj);
@@ -1760,7 +2078,10 @@ pub async fn refresh_provider_handler(
         Some(m) => m.clone(),
         None => serde_json::Map::new(),
     };
-    s_map.insert("proxyPoolProviders".to_string(), serde_json::Value::Object(providers_map));
+    s_map.insert(
+        "proxyPoolProviders".to_string(),
+        serde_json::Value::Object(providers_map),
+    );
     let _ = state.db.save_settings(&serde_json::Value::Object(s_map));
 
     let _ = state.proxy.sync_active_proxies_from_db(&state.db);
@@ -1779,14 +2100,28 @@ pub async fn deploy_vercel_handler(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let token = body.get("vercelToken").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let token = body
+        .get("vercelToken")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
     if token.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Vercel API token is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Vercel API token is required"})),
+        )
+            .into_response();
     }
-    let project = body.get("projectName").and_then(|v| v.as_str()).unwrap_or("vercel-relay").trim();
+    let project = body
+        .get("projectName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("vercel-relay")
+        .trim();
     let deploy_url = format!("https://{}.vercel.app/api/relay", project);
     let id = generate_uuid();
     let now = Utc::now().to_rfc3339();
@@ -1830,15 +2165,33 @@ pub async fn deploy_cloudflare_handler(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let token = body.get("apiToken").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let account = body.get("accountId").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let token = body
+        .get("apiToken")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let account = body
+        .get("accountId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
     if token.is_empty() || account.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Account ID and API Token are required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Account ID and API Token are required"})),
+        )
+            .into_response();
     }
-    let project = body.get("projectName").and_then(|v| v.as_str()).unwrap_or("cloudflare-relay").trim();
+    let project = body
+        .get("projectName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("cloudflare-relay")
+        .trim();
     let deploy_url = format!("https://{}.workers.dev", project);
     let id = generate_uuid();
     let now = Utc::now().to_rfc3339();
@@ -1882,15 +2235,33 @@ pub async fn deploy_deno_handler(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let token = body.get("denoToken").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let token = body
+        .get("denoToken")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
     if token.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Deno Deploy API token is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Deno Deploy API token is required"})),
+        )
+            .into_response();
     }
-    let project = body.get("projectName").and_then(|v| v.as_str()).unwrap_or("deno-relay").trim();
-    let org = body.get("orgDomain").and_then(|v| v.as_str()).unwrap_or("deno.net").trim();
+    let project = body
+        .get("projectName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("deno-relay")
+        .trim();
+    let org = body
+        .get("orgDomain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("deno.net")
+        .trim();
     let deploy_url = format!("https://{}.{}", project, org);
     let id = generate_uuid();
     let now = Utc::now().to_rfc3339();
@@ -1934,14 +2305,28 @@ pub async fn deploy_netlify_handler(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let token = body.get("netlifyToken").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let token = body
+        .get("netlifyToken")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
     if token.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Netlify API token is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Netlify API token is required"})),
+        )
+            .into_response();
     }
-    let project = body.get("projectName").and_then(|v| v.as_str()).unwrap_or("netlify-relay").trim();
+    let project = body
+        .get("projectName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("netlify-relay")
+        .trim();
     let deploy_url = format!("https://{}.netlify.app/.netlify/functions/relay", project);
     let id = generate_uuid();
     let now = Utc::now().to_rfc3339();
@@ -1995,7 +2380,8 @@ mod tests {
         assert_eq!(label, "127.0.0.1:8080");
 
         // Standard socks5 URL with auth
-        let (url, label) = normalize_proxy_url("socks5://user:pass@proxy.example.com:1080").unwrap();
+        let (url, label) =
+            normalize_proxy_url("socks5://user:pass@proxy.example.com:1080").unwrap();
         assert_eq!(url, "socks5://user:pass@proxy.example.com:1080");
         assert_eq!(label, "proxy.example.com:1080");
 
@@ -2129,7 +2515,9 @@ mod tests {
             priority: None,
             is_active: true,
             data: crate::db::ConnectionData {
-                extra: [("proxyPoolId".to_string(), json!("pool-A"))].into_iter().collect(),
+                extra: [("proxyPoolId".to_string(), json!("pool-A"))]
+                    .into_iter()
+                    .collect(),
                 ..Default::default()
             },
             raw_data: "".to_string(),
@@ -2146,7 +2534,9 @@ mod tests {
             priority: None,
             is_active: true,
             data: crate::db::ConnectionData {
-                extra: [("proxyPoolId".to_string(), json!("pool-B"))].into_iter().collect(),
+                extra: [("proxyPoolId".to_string(), json!("pool-B"))]
+                    .into_iter()
+                    .collect(),
                 ..Default::default()
             },
             raw_data: "".to_string(),
@@ -2162,7 +2552,11 @@ mod tests {
         assert_eq!(count_bound_connections(&conns, "pool-C"), 0);
     }
 
-    fn create_test_app() -> (axum::Router, std::sync::Arc<crate::db::Database>, std::sync::Arc<crate::proxy::ProxyService>) {
+    fn create_test_app() -> (
+        axum::Router,
+        std::sync::Arc<crate::db::Database>,
+        std::sync::Arc<crate::proxy::ProxyService>,
+    ) {
         let db = crate::db::Database::open_in_memory().unwrap();
         db.save_settings(&json!({ "requireLogin": false })).unwrap();
         let config = std::sync::Arc::new(crate::config::Config {
@@ -2215,7 +2609,9 @@ mod tests {
 
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let pool = &body["proxyPool"];
         let pool_id = pool["id"].as_str().unwrap().to_string();
@@ -2233,7 +2629,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let list = body["proxyPools"].as_array().unwrap();
         assert_eq!(list.len(), 1);
@@ -2245,11 +2643,15 @@ mod tests {
             .method("PUT")
             .uri(format!("/api/proxy-pools/{}", pool_id))
             .header("Content-Type", "application/json")
-            .body(axum::body::Body::from(json!({ "isActive": false }).to_string()))
+            .body(axum::body::Body::from(
+                json!({ "isActive": false }).to_string(),
+            ))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["proxyPool"]["isActive"], false);
         assert_eq!(body["proxyPool"]["active"], false);
@@ -2261,7 +2663,9 @@ mod tests {
             .body(axum::body::Body::empty())
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["proxyPools"].as_array().unwrap().len(), 0);
 
@@ -2271,7 +2675,9 @@ mod tests {
             .body(axum::body::Body::empty())
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["proxyPools"].as_array().unwrap().len(), 1);
 
@@ -2280,11 +2686,15 @@ mod tests {
             .method("PUT")
             .uri(format!("/api/proxy-pools/{}", pool_id))
             .header("Content-Type", "application/json")
-            .body(axum::body::Body::from(json!({ "isActive": true }).to_string()))
+            .body(axum::body::Body::from(
+                json!({ "isActive": true }).to_string(),
+            ))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["proxyPool"]["isActive"], true);
 
@@ -2304,7 +2714,9 @@ mod tests {
             .body(axum::body::Body::empty())
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["proxyPools"].as_array().unwrap().len(), 0);
     }
@@ -2319,7 +2731,9 @@ mod tests {
             .method("POST")
             .uri("/api/proxy-pools")
             .header("Content-Type", "application/json")
-            .body(axum::body::Body::from(json!({ "proxyUrl": "127.0.0.1:8080" }).to_string()))
+            .body(axum::body::Body::from(
+                json!({ "proxyUrl": "127.0.0.1:8080" }).to_string(),
+            ))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -2329,7 +2743,9 @@ mod tests {
             .method("POST")
             .uri("/api/proxy-pools")
             .header("Content-Type", "application/json")
-            .body(axum::body::Body::from(json!({ "name": "Test" }).to_string()))
+            .body(axum::body::Body::from(
+                json!({ "name": "Test" }).to_string(),
+            ))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -2339,7 +2755,9 @@ mod tests {
             .method("POST")
             .uri("/api/proxy-pools")
             .header("Content-Type", "application/json")
-            .body(axum::body::Body::from(json!({ "name": "Test", "proxyUrl": "invalid-url" }).to_string()))
+            .body(axum::body::Body::from(
+                json!({ "name": "Test", "proxyUrl": "invalid-url" }).to_string(),
+            ))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -2422,7 +2840,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CONFLICT);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["boundConnectionCount"], 1);
         assert_eq!(body["error"], "Proxy pool is currently in use");
@@ -2463,7 +2883,9 @@ mod tests {
             priority: None,
             is_active: true,
             data: crate::db::ConnectionData {
-                extra: [("proxyPoolId".to_string(), json!("inactive-bound"))].into_iter().collect(),
+                extra: [("proxyPoolId".to_string(), json!("inactive-bound"))]
+                    .into_iter()
+                    .collect(),
                 ..Default::default()
             },
             raw_data: "".to_string(),
@@ -2480,7 +2902,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["deleted"], 1);
         assert_eq!(body["skippedBound"], 1);
@@ -2507,7 +2931,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["config"]["enabled"], false);
         assert_eq!(body["config"]["protocol"], "socks5");
@@ -2517,11 +2943,15 @@ mod tests {
             .method("PUT")
             .uri("/api/proxy-pools/proxyscrape")
             .header("Content-Type", "application/json")
-            .body(axum::body::Body::from(json!({ "limit": 200, "protocol": "http" }).to_string()))
+            .body(axum::body::Body::from(
+                json!({ "limit": 200, "protocol": "http" }).to_string(),
+            ))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["config"]["limit"], 200);
         assert_eq!(body["config"]["protocol"], "http");
@@ -2534,7 +2964,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert!(body["importedCount"].as_i64().unwrap() >= 1);
 
@@ -2546,7 +2978,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let providers: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let arr = providers.as_array().unwrap();
         assert_eq!(arr.len(), 8);
@@ -2565,7 +2999,9 @@ mod tests {
             .method("PUT")
             .uri("/api/proxy-pools/providers/geonode")
             .header("Content-Type", "application/json")
-            .body(axum::body::Body::from(json!({ "enabled": true, "limit": 150 }).to_string()))
+            .body(axum::body::Body::from(
+                json!({ "enabled": true, "limit": 150 }).to_string(),
+            ))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -2578,7 +3014,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["importedCount"], 1);
 
@@ -2611,7 +3049,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["proxyPool"]["type"], "vercel");
         assert!(body["deployUrl"].as_str().unwrap().contains("edge-relay"));

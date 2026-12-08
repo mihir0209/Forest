@@ -8,19 +8,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::sse::SseParser;
 use crate::translator::{
-    ChatChoice, ChatCompletionChunk, ChatCompletionResponse, ChatResponseMessage,
-    ChunkChoice, ChunkDelta, ClaudeBlock, ClaudeMessageResponse, ClaudeUsage, UsageInfo,
+    ChatChoice, ChatCompletionChunk, ChatCompletionResponse, ChatResponseMessage, ChunkChoice,
+    ChunkDelta, ClaudeBlock, ClaudeMessageResponse, ClaudeUsage, UsageInfo,
 };
 
 pub use crate::translator::{
+    CursorRetryConfig, CursorTurnRetryManager, DEFAULT_CURSOR_EMPTY_TURN_MAX_RETRIES,
+    DEFAULT_CURSOR_EMPTY_TURN_RETRY_DELAY_MS, DEFAULT_CURSOR_TAIL_ONLY_THRESHOLD,
+    DEFAULT_KIRO_TOOL_CALL_REPAIR_BUFFER_MAX_BYTES, KiroToolCallRepairBuffer,
+    STRUCTURED_OUTPUT_MODE_AUTO, STRUCTURED_OUTPUT_MODE_FALLBACK,
+    STRUCTURED_OUTPUT_MODE_PASSTHROUGH, StructuredOutputMode, ToolRepairError,
     build_json_schema_prompt, normalize_openai_strict_schema, resolve_kiro_tool_call_repair,
     resolve_kiro_tool_call_repair_buffer_max_bytes, resolve_structured_output_mode,
-    should_retry_cursor_empty_turn, tail_only_cursor_messages, CursorRetryConfig,
-    CursorTurnRetryManager, KiroToolCallRepairBuffer, StructuredOutputMode, ToolRepairError,
-    DEFAULT_CURSOR_EMPTY_TURN_MAX_RETRIES, DEFAULT_CURSOR_EMPTY_TURN_RETRY_DELAY_MS,
-    DEFAULT_CURSOR_TAIL_ONLY_THRESHOLD, DEFAULT_KIRO_TOOL_CALL_REPAIR_BUFFER_MAX_BYTES,
-    STRUCTURED_OUTPUT_MODE_AUTO, STRUCTURED_OUTPUT_MODE_FALLBACK,
-    STRUCTURED_OUTPUT_MODE_PASSTHROUGH,
+    should_retry_cursor_empty_turn, tail_only_cursor_messages,
 };
 
 pub const TAG_OPENAI_COMPATIBLE: &str = "openai-compatible";
@@ -771,7 +771,10 @@ mod tests {
         });
 
         let extracted = extract_text_by_path(&payload, "PAYLOAD:::RAW:::UTTERANCE");
-        assert_eq!(extracted.as_deref(), Some("Flat Delimited Verified Successfully"));
+        assert_eq!(
+            extracted.as_deref(),
+            Some("Flat Delimited Verified Successfully")
+        );
 
         let tokens = extract_i64_by_path(&payload, "RESOURCE:::OUTBOUND:::QUANTA");
         assert_eq!(tokens, Some(56));
@@ -784,7 +787,11 @@ mod tests {
             200,
             [
                 ["stats", 18, 64],
-                ["content", "text_plain", ["stream_atom", "Positional Tuple AST Verified"]],
+                [
+                    "content",
+                    "text_plain",
+                    ["stream_atom", "Positional Tuple AST Verified"]
+                ],
                 ["digest", "0xdeadbeef"]
             ],
             "EOX"
@@ -805,8 +812,12 @@ mod tests {
             "raw_stringified_blob": "{\"target_utterance\":{\"text_block\":\"Double Serialized Escaped String Verified\"},\"inbound_units\":18,\"outbound_units\":64}"
         });
 
-        let extracted = extract_text_by_path(&payload, "raw_stringified_blob.target_utterance.text_block");
-        assert_eq!(extracted.as_deref(), Some("Double Serialized Escaped String Verified"));
+        let extracted =
+            extract_text_by_path(&payload, "raw_stringified_blob.target_utterance.text_block");
+        assert_eq!(
+            extracted.as_deref(),
+            Some("Double Serialized Escaped String Verified")
+        );
 
         let tokens = extract_i64_by_path(&payload, "raw_stringified_blob.outbound_units");
         assert_eq!(tokens, Some(64));
@@ -879,9 +890,13 @@ mod tests {
         // Passthrough preserves the raw response schema verbatim without normalizing strict fields
         let res = transform_custom_to_openai_response(&payload, &mapping, "model-custom").unwrap();
         assert_eq!(res.response_schema, Some(raw_schema.clone()));
-        assert_eq!(res.response_schema.unwrap().get("additionalProperties"), None);
+        assert_eq!(
+            res.response_schema.unwrap().get("additionalProperties"),
+            None
+        );
 
-        let claude_res = transform_custom_to_claude_response(&payload, &mapping, "model-custom").unwrap();
+        let claude_res =
+            transform_custom_to_claude_response(&payload, &mapping, "model-custom").unwrap();
         assert_eq!(claude_res.response_schema, Some(raw_schema));
     }
 
@@ -919,7 +934,8 @@ mod tests {
             structured_output_mode: Some("fallback".to_string()),
             ..Default::default()
         };
-        let res_fallback = transform_custom_to_openai_response(&payload, &mapping_fallback, "m").unwrap();
+        let res_fallback =
+            transform_custom_to_openai_response(&payload, &mapping_fallback, "m").unwrap();
         let schema_fallback = res_fallback.response_schema.unwrap();
         assert_eq!(schema_fallback["additionalProperties"], false);
     }
@@ -931,7 +947,11 @@ mod tests {
 
         // Feed fragmented tool arguments
         buffer
-            .append_tool_fragment("tool_call_42", Some("execute_command"), "{\"command\": \"ca")
+            .append_tool_fragment(
+                "tool_call_42",
+                Some("execute_command"),
+                "{\"command\": \"ca",
+            )
             .unwrap();
         buffer
             .append_tool_fragment("tool_call_42", None, "rgo test\", \"timeout\": 30")
@@ -966,7 +986,17 @@ mod tests {
         let tail = manager.prepare_retry_messages(&messages);
         assert_eq!(tail[0].role, "system");
         assert_eq!(tail[0].content.as_ref().unwrap().as_text(), "instructions");
-        assert!(tail[1].content.as_ref().unwrap().as_text().contains("messages trimmed"));
-        assert_eq!(tail.last().unwrap().content.as_ref().unwrap().as_text(), "latest query");
+        assert!(
+            tail[1]
+                .content
+                .as_ref()
+                .unwrap()
+                .as_text()
+                .contains("messages trimmed")
+        );
+        assert_eq!(
+            tail.last().unwrap().content.as_ref().unwrap().as_text(),
+            "latest query"
+        );
     }
 }

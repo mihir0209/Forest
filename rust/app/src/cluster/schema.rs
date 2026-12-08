@@ -1,4 +1,4 @@
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 15;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -87,8 +87,19 @@ CREATE TABLE IF NOT EXISTS job_events (
     payload_json JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     FOREIGN KEY(job_id,attempt_id) REFERENCES job_attempts(job_id,attempt_id)
 );
+CREATE TABLE IF NOT EXISTS model_packages (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, revision TEXT NOT NULL, source TEXT NOT NULL,
+    recipe_json JSONB NOT NULL, recipe_sha256 TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL REFERENCES users(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(name,revision)
+);
+CREATE TABLE IF NOT EXISTS model_locations (
+    id TEXT PRIMARY KEY, package_sha256 TEXT NOT NULL, worker_id TEXT NOT NULL REFERENCES workers(id),
+    storage_root TEXT NOT NULL, relative_path TEXT NOT NULL, resolved_path TEXT NOT NULL,
+    source_worker_id TEXT, transferred_bytes BIGINT NOT NULL DEFAULT 0, receipt_json JSONB NOT NULL,
+    verified_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(worker_id,package_sha256,storage_root,relative_path)
+);
 CREATE TABLE IF NOT EXISTS deployments (
-    id TEXT PRIMARY KEY, parent_op_id TEXT, action TEXT NOT NULL CONSTRAINT deployments_action_v12 CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','GET_STATUS','EXECUTE_COMMAND')),
+    id TEXT PRIMARY KEY, parent_op_id TEXT, action TEXT NOT NULL CONSTRAINT deployments_action_v15 CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','UPDATE_AGENT','GET_STATUS','EXECUTE_COMMAND','FETCH_PACKAGE','SYNC_PACKAGE')),
     model_id TEXT, version TEXT, target_selector_json JSONB NOT NULL, canary_worker_id TEXT REFERENCES workers(id),
     batch_size INTEGER NOT NULL DEFAULT 2 CHECK(batch_size BETWEEN 1 AND 256),
     status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','CANARY','RUNNING','PAUSED','SUCCEEDED','FAILED','CANCELLED','EXPIRED')),
@@ -276,10 +287,10 @@ DO $$ DECLARE legacy RECORD; BEGIN
     FOR legacy IN SELECT conname FROM pg_constraint
         WHERE conrelid='deployments'::regclass AND contype='c'
           AND conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='deployments'::regclass AND attname='action')]
-          AND conname<>'deployments_action_v12'
+          AND conname<>'deployments_action_v15'
     LOOP EXECUTE format('ALTER TABLE deployments DROP CONSTRAINT %I',legacy.conname); END LOOP;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='deployments'::regclass AND conname='deployments_action_v12') THEN
-        ALTER TABLE deployments ADD CONSTRAINT deployments_action_v12 CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','GET_STATUS','EXECUTE_COMMAND'));
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='deployments'::regclass AND conname='deployments_action_v15') THEN
+        ALTER TABLE deployments ADD CONSTRAINT deployments_action_v15 CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','UPDATE_AGENT','GET_STATUS','EXECUTE_COMMAND','FETCH_PACKAGE','SYNC_PACKAGE'));
     END IF;
 END $$;
 DO $$ DECLARE target TEXT; column_name TEXT; old RECORD; BEGIN
@@ -301,7 +312,13 @@ DO $$ DECLARE target TEXT; column_name TEXT; old RECORD; BEGIN
         END LOOP;
     END LOOP;
 END $$;
-INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','13') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+DO $$ DECLARE legacy RECORD; BEGIN
+    FOR legacy IN SELECT conname FROM pg_constraint WHERE conrelid='deployments'::regclass AND contype='c' AND conname <> 'deployments_action_v15' LOOP EXECUTE format('ALTER TABLE deployments DROP CONSTRAINT %I', legacy.conname); END LOOP;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='deployments'::regclass AND conname='deployments_action_v15') THEN
+        ALTER TABLE deployments ADD CONSTRAINT deployments_action_v15 CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','UPDATE_AGENT','GET_STATUS','EXECUTE_COMMAND','FETCH_PACKAGE','SYNC_PACKAGE'));
+    END IF;
+END $$;
+INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','15') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
 "#;
 
 pub async fn migrate(client: &mut tokio_postgres::Client) -> anyhow::Result<()> {
@@ -322,7 +339,10 @@ mod migration_tests {
             eprintln!("TEST_DATABASE_URL absent; schema migration integration skipped");
             return;
         };
-        let root = std::env::temp_dir().join(format!("forest-schema-{}", crate::cluster::protocol::identifier()));
+        let root = std::env::temp_dir().join(format!(
+            "forest-schema-{}",
+            crate::cluster::protocol::identifier()
+        ));
         let root_text = root.to_string_lossy().to_string();
         let config = PgConfig::new(&url, Some(&root_text), false, Some(4)).unwrap();
         let schema_name = config.schema.clone().unwrap();
@@ -330,16 +350,42 @@ mod migration_tests {
         let pool = backend.cluster_pool();
         {
             let mut connection = pool.acquire().await.unwrap();
-            connection.client().execute("INSERT INTO workers(id,hostname) VALUES('PC01','preserve-me')", &[]).await.unwrap();
+            connection
+                .client()
+                .execute(
+                    "INSERT INTO workers(id,hostname) VALUES('PC01','preserve-me')",
+                    &[],
+                )
+                .await
+                .unwrap();
             connection.client().batch_execute("ALTER TABLE workers DROP CONSTRAINT workers_portable_id_check; ALTER TABLE workers ADD CHECK(id ~ '^PC(0[1-9]|1[0-4])$')").await.unwrap();
+            connection.client().batch_execute("ALTER TABLE deployments DROP CONSTRAINT deployments_action_v15; ALTER TABLE deployments ADD CONSTRAINT deployments_action_v13 CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','GET_STATUS','EXECUTE_COMMAND'))").await.unwrap();
             migrate(connection.client_mut()).await.unwrap();
-            connection.client().execute("INSERT INTO workers(id,hostname) VALUES('worker_15','new-fleet')", &[]).await.unwrap();
-            let hostname: String = connection.client().query_one("SELECT hostname FROM workers WHERE id='PC01'", &[]).await.unwrap().get(0);
+            connection
+                .client()
+                .execute(
+                    "INSERT INTO workers(id,hostname) VALUES('worker_15','new-fleet')",
+                    &[],
+                )
+                .await
+                .unwrap();
+            let hostname: String = connection
+                .client()
+                .query_one("SELECT hostname FROM workers WHERE id='PC01'", &[])
+                .await
+                .unwrap()
+                .get(0);
             assert_eq!(hostname, "preserve-me");
+            let action_check: String = connection.client().query_one("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='deployments'::regclass AND conname='deployments_action_v15'", &[]).await.unwrap().get(0);
+            assert!(action_check.contains("UPDATE_AGENT"));
         }
         drop(backend);
         let cleanup = pool.acquire().await.unwrap();
-        cleanup.client().batch_execute(&format!("DROP SCHEMA \"{schema_name}\" CASCADE")).await.unwrap();
+        cleanup
+            .client()
+            .batch_execute(&format!("DROP SCHEMA \"{schema_name}\" CASCADE"))
+            .await
+            .unwrap();
         drop(cleanup);
         drop(pool);
         let _ = std::fs::remove_dir_all(root);

@@ -1,7 +1,9 @@
 pub mod filters;
 
+use crate::translator::{
+    ChatCompletionRequest, ClaudeBlock, ClaudeContent, ClaudeMessageRequest, MessageContent,
+};
 use filters::{filter_build_output, filter_find, filter_git_diff, filter_grep, filter_ls};
-use crate::translator::{ChatCompletionRequest, ClaudeBlock, ClaudeContent, ClaudeMessageRequest, MessageContent};
 
 pub const MIN_COMPRESS_SIZE: usize = 100;
 pub const MAX_COMPRESS_SIZE: usize = 10 * 1024 * 1024; // 10 MB
@@ -24,29 +26,43 @@ pub fn autodetect_filter(text: &str) -> DetectedFilter {
         return DetectedFilter::GitDiff;
     }
 
-    if head.contains("Compiling ") || head.contains("npm ERR!") || head.contains("BUILD SUCCESS") || head.contains("error[E") {
+    if head.contains("Compiling ")
+        || head.contains("npm ERR!")
+        || head.contains("BUILD SUCCESS")
+        || head.contains("error[E")
+    {
         return DetectedFilter::BuildOutput;
     }
 
-    if head.starts_with("total ") || head.lines().take(5).any(|l| {
-        let t = l.trim();
-        (t.starts_with("-r") || t.starts_with("dr")) && t.len() > 15
-    }) {
+    if head.starts_with("total ")
+        || head.lines().take(5).any(|l| {
+            let t = l.trim();
+            (t.starts_with("-r") || t.starts_with("dr")) && t.len() > 15
+        })
+    {
         return DetectedFilter::Ls;
     }
 
     // Grep check: look for "path:123:content"
-    let grep_matches = head.lines().take(5).filter(|l| {
-        let parts: Vec<&str> = l.splitn(3, ':').collect();
-        parts.len() == 3 && parts[1].parse::<usize>().is_ok()
-    }).count();
+    let grep_matches = head
+        .lines()
+        .take(5)
+        .filter(|l| {
+            let parts: Vec<&str> = l.splitn(3, ':').collect();
+            parts.len() == 3 && parts[1].parse::<usize>().is_ok()
+        })
+        .count();
     if grep_matches > 0 {
         return DetectedFilter::Grep;
     }
 
     // Find check: path-like lines without colons
     let lines: Vec<&str> = head.lines().filter(|l| !l.trim().is_empty()).collect();
-    if lines.len() >= 3 && lines.iter().all(|l| (l.contains('/') || l.contains('\\')) && !l.contains(':')) {
+    if lines.len() >= 3
+        && lines
+            .iter()
+            .all(|l| (l.contains('/') || l.contains('\\')) && !l.contains(':'))
+    {
         return DetectedFilter::Find;
     }
 
@@ -118,7 +134,10 @@ pub fn compress_claude_request(req: &mut ClaudeMessageRequest) -> usize {
     for msg in &mut req.messages {
         if let ClaudeContent::Blocks(ref mut blocks) = msg.content {
             for block in blocks {
-                if let ClaudeBlock::ToolResult { content, is_error, .. } = block {
+                if let ClaudeBlock::ToolResult {
+                    content, is_error, ..
+                } = block
+                {
                     if is_error != &Some(true) {
                         if let Some(val) = content {
                             if let Some(s) = val.as_str() {
@@ -130,10 +149,13 @@ pub fn compress_claude_request(req: &mut ClaudeMessageRequest) -> usize {
                             } else if let Some(arr) = val.as_array_mut() {
                                 for item in arr {
                                     if item.get("type").and_then(|t| t.as_str()) == Some("text") {
-                                        if let Some(text_str) = item.get("text").and_then(|t| t.as_str()) {
+                                        if let Some(text_str) =
+                                            item.get("text").and_then(|t| t.as_str())
+                                        {
                                             let (compressed, saved) = compress_text(text_str);
                                             if saved > 0 {
-                                                item["text"] = serde_json::Value::String(compressed);
+                                                item["text"] =
+                                                    serde_json::Value::String(compressed);
                                                 total_saved += saved;
                                             }
                                         }
@@ -184,7 +206,9 @@ index abcdef1..1234567 100644
         let (compressed, saved) = compress_text(&grep_text);
         assert!(saved > 0);
         assert!(compressed.contains("matches in"));
-        assert!(compressed.contains("[file] crates/super_long_nested_path/src/deeply/nested/module/subsystem.rs"));
+        assert!(compressed.contains(
+            "[file] crates/super_long_nested_path/src/deeply/nested/module/subsystem.rs"
+        ));
     }
 
     #[test]
@@ -215,14 +239,17 @@ drwxr-xr-x 2 user group 4096 Jan 01 10:02 mydir
                 },
                 ChatMessage {
                     role: "tool".into(),
-                    content: Some(MessageContent::Text(r#"diff --git a/app.rs b/app.rs
+                    content: Some(MessageContent::Text(
+                        r#"diff --git a/app.rs b/app.rs
 --- a/app.rs
 +++ b/app.rs
 @@ -1,3 +1,4 @@
  fn test() {
 +    println!("ok");
  }
-"#.into())),
+"#
+                        .into(),
+                    )),
                     name: None,
                     tool_calls: None,
                     tool_call_id: Some("call_123".into()),
@@ -284,14 +311,34 @@ index abcdef1..1234567 100644
 
         if let ClaudeContent::Blocks(ref blocks) = req.messages[0].content {
             // First block (is_error: true) should be untouched
-            if let ClaudeBlock::ToolResult { content, is_error, .. } = &blocks[0] {
+            if let ClaudeBlock::ToolResult {
+                content, is_error, ..
+            } = &blocks[0]
+            {
                 assert_eq!(is_error, &Some(true));
-                assert!(content.as_ref().unwrap().as_str().unwrap().contains("diff --git"));
+                assert!(
+                    content
+                        .as_ref()
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .contains("diff --git")
+                );
             }
             // Second block should be compressed
-            if let ClaudeBlock::ToolResult { content, is_error, .. } = &blocks[1] {
+            if let ClaudeBlock::ToolResult {
+                content, is_error, ..
+            } = &blocks[1]
+            {
                 assert_eq!(is_error, &None);
-                assert!(!content.as_ref().unwrap().as_str().unwrap().contains("diff --git"));
+                assert!(
+                    !content
+                        .as_ref()
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .contains("diff --git")
+                );
             }
         }
     }

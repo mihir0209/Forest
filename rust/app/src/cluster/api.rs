@@ -19,7 +19,9 @@ pub fn router(state: AppState, cluster: Arc<Cluster>) -> Router {
     Router::new()
         .merge(super::security_api::router())
         .merge(super::telegram::router())
+        .merge(super::telegram_setup::router())
         .merge(super::lifecycle_api::router())
+        .merge(super::packages_api::router())
         .merge(super::media::router())
         .route("/ready", get(ready))
         .route("/api/cluster/models", get(cluster_models))
@@ -44,7 +46,10 @@ async fn cluster_models(
     headers: HeaderMap,
 ) -> Response {
     if state.db.pg_backend().is_none() {
-        return failure(StatusCode::SERVICE_UNAVAILABLE, "cluster catalogue unavailable");
+        return failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "cluster catalogue unavailable",
+        );
     }
     let actor = match super::security::authenticate(&state, &headers) {
         Ok(actor) if actor.session_hash.is_some() => actor,
@@ -52,7 +57,10 @@ async fn cluster_models(
         Err(response) => return response,
     };
     if actor.role != "admin" && actor.role != "operator" && actor.role != "user" {
-        return failure(StatusCode::FORBIDDEN, "cluster catalogue permission required");
+        return failure(
+            StatusCode::FORBIDDEN,
+            "cluster catalogue permission required",
+        );
     }
     match cluster.catalogue().await {
         Ok(models) => Json(json!({"models":models})).into_response(),
@@ -60,16 +68,32 @@ async fn cluster_models(
     }
 }
 
-async fn boundary(State(state): State<AppState>, request: axum::http::Request<Body>, next: Next) -> Response {
+async fn boundary(
+    State(state): State<AppState>,
+    request: axum::http::Request<Body>,
+    next: Next,
+) -> Response {
     if state.db.pg_backend().is_some() {
-        let mutation = !matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-        if super::security::check_request_boundary(&state.db, &state.config.jwt_secret, request.headers(), mutation, request.uri().path()).is_err() {
+        let mutation = !matches!(
+            *request.method(),
+            Method::GET | Method::HEAD | Method::OPTIONS
+        );
+        if super::security::check_request_boundary(
+            &state.db,
+            &state.config.jwt_secret,
+            request.headers(),
+            mutation,
+            request.uri().path(),
+        )
+        .is_err()
+        {
             return failure(StatusCode::FORBIDDEN, "origin or CSRF forbidden");
         }
         return next.run(request).await;
     }
     if let Some(origin) = request.headers().get(header::ORIGIN) {
-        if !super::security::allowed_origin(request.headers(), origin.to_str().unwrap_or_default()) {
+        if !super::security::allowed_origin(request.headers(), origin.to_str().unwrap_or_default())
+        {
             return failure(
                 StatusCode::FORBIDDEN,
                 "cross-origin cluster request forbidden",
@@ -120,8 +144,14 @@ pub(crate) fn failure(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({"error":message}))).into_response()
 }
 pub(crate) fn error(error: anyhow::Error) -> Response {
+    if error.is::<super::store::MediaStorageUnavailable>() {
+        return failure(StatusCode::SERVICE_UNAVAILABLE, "Configure approved media storage before submitting image, video, or speech generation.");
+    }
     if error.is::<super::store::UnsupportedWorkload>() {
-        return failure(StatusCode::BAD_REQUEST, "unsupported model workload or capability");
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "unsupported model workload or capability",
+        );
     }
     if error.is::<tokio_postgres::Error>() {
         return failure(StatusCode::SERVICE_UNAVAILABLE, "cluster unavailable");
@@ -187,7 +217,11 @@ fn dashboard(headers: &HeaderMap, secret: &str) -> bool {
 pub(crate) fn admin(state: &AppState, headers: &HeaderMap) -> Result<String, Response> {
     if state.db.pg_backend().is_some() {
         let actor = super::security::authenticate(state, headers)?;
-        return if actor.is_admin() { Ok(actor.id) } else { Err(failure(StatusCode::FORBIDDEN,"admin required")) };
+        return if actor.is_admin() {
+            Ok(actor.id)
+        } else {
+            Err(failure(StatusCode::FORBIDDEN, "admin required"))
+        };
     }
     if crate::auth::verify_admin_api_token(headers) {
         return Ok("admin:token".into());
@@ -203,7 +237,9 @@ pub(crate) fn admin(state: &AppState, headers: &HeaderMap) -> Result<String, Res
 
 pub(crate) fn actor(state: &AppState, headers: &HeaderMap) -> Result<String, Response> {
     if state.db.pg_backend().is_some() {
-        if let Ok(actor) = super::security::authenticate(state, headers) { return Ok(actor.id); }
+        if let Ok(actor) = super::security::authenticate(state, headers) {
+            return Ok(actor.id);
+        }
     }
     if let Ok(actor) = admin(state, headers) {
         return Ok(actor);
@@ -227,9 +263,18 @@ pub(crate) fn actor(state: &AppState, headers: &HeaderMap) -> Result<String, Res
         .unwrap_or_else(|| format!("api-key:{}", key.id)))
 }
 
-pub(crate) fn fleet_reader(state:&AppState,headers:&HeaderMap)->Result<(),Response> {
-    if state.db.pg_backend().is_none(){return admin(state,headers).map(|_|());}
-    if super::security::authenticate(state,headers)?.can_read_fleet(){Ok(())}else{Err(failure(StatusCode::FORBIDDEN,"fleet read permission required"))}
+pub(crate) fn fleet_reader(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    if state.db.pg_backend().is_none() {
+        return admin(state, headers).map(|_| ());
+    }
+    if super::security::authenticate(state, headers)?.can_read_fleet() {
+        Ok(())
+    } else {
+        Err(failure(
+            StatusCode::FORBIDDEN,
+            "fleet read permission required",
+        ))
+    }
 }
 
 async fn ready(Extension(cluster): Extension<Arc<Cluster>>) -> Response {
@@ -326,12 +371,14 @@ async fn submit(
     State(state): State<AppState>,
     Extension(cluster): Extension<Arc<Cluster>>,
     headers: HeaderMap,
+    storage: Option<Extension<super::media_storage::S3Storage>>,
     Json(request): Json<Value>,
 ) -> Response {
     let (actor, key) = match super::gateway::identity(&state, &headers) {
         Ok(identity) => identity,
         Err(response) => return response,
     };
+    let media_ready = storage.is_some() || super::media_storage::S3Storage::from_env().is_ok();
     let model = format!(
         "cluster/{}@{}",
         request["model_id"].as_str().unwrap_or_default(),
@@ -360,7 +407,7 @@ async fn submit(
         Err(_) => return failure(StatusCode::BAD_REQUEST, "invalid idempotency key"),
     };
     match cluster
-        .submit_guarded(&actor, idempotency, &request, key.as_ref())
+        .submit_guarded(&actor, idempotency, &request, key.as_ref(), media_ready)
         .await
     {
         Ok(job) => (StatusCode::ACCEPTED, Json(job)).into_response(),

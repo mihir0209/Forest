@@ -403,11 +403,7 @@ impl GatewayCoordinator {
         }
 
         // Generate a random lease id
-        let lease_id = format!(
-            "lease-{}-{}",
-            now,
-            active.len() + 1
-        );
+        let lease_id = format!("lease-{}-{}", now, active.len() + 1);
         active.push(RequestLease {
             lease_id: lease_id.clone(),
             expires_at: now + 120_000,
@@ -599,12 +595,18 @@ impl GatewayCoordinator {
 
         let previous = guard.scores.get(&key).cloned();
         let samples = previous.as_ref().map(|p| p.samples).unwrap_or(0) + 1;
-        let successes = previous.as_ref().map(|p| p.successes).unwrap_or(0) + if success { 1 } else { 0 };
-        let failures = previous.as_ref().map(|p| p.failures).unwrap_or(0) + if success { 0 } else { 1 };
+        let successes =
+            previous.as_ref().map(|p| p.successes).unwrap_or(0) + if success { 1 } else { 0 };
+        let failures =
+            previous.as_ref().map(|p| p.failures).unwrap_or(0) + if success { 0 } else { 1 };
         let consecutive_failures = if success {
             0
         } else {
-            previous.as_ref().map(|p| p.consecutive_failures).unwrap_or(0) + 1
+            previous
+                .as_ref()
+                .map(|p| p.consecutive_failures)
+                .unwrap_or(0)
+                + 1
         };
 
         let prior_latency = previous.as_ref().map(|p| p.ewma_latency_ms).unwrap_or(0.0);
@@ -614,7 +616,8 @@ impl GatewayCoordinator {
             prior_latency * 0.7 + latency_ms.max(0.0) * 0.3
         };
 
-        let total_cost_usd = previous.as_ref().map(|p| p.total_cost_usd).unwrap_or(0.0) + cost_usd.max(0.0);
+        let total_cost_usd =
+            previous.as_ref().map(|p| p.total_cost_usd).unwrap_or(0.0) + cost_usd.max(0.0);
 
         let entry = ScoreEntry {
             provider: provider.to_string(),
@@ -644,7 +647,10 @@ impl GatewayCoordinator {
                 continue;
             }
 
-            let key = format!("score:{}:{}:{}", item.provider, item.connection_id, item.model);
+            let key = format!(
+                "score:{}:{}:{}",
+                item.provider, item.connection_id, item.model
+            );
             let previous = guard.scores.get(&key).cloned();
 
             let prior_samples = previous.as_ref().map(|p| p.samples).unwrap_or(0);
@@ -665,7 +671,11 @@ impl GatewayCoordinator {
             };
 
             let consecutive_failures = if item.successes == 0 {
-                previous.as_ref().map(|p| p.consecutive_failures).unwrap_or(0) + item.failures
+                previous
+                    .as_ref()
+                    .map(|p| p.consecutive_failures)
+                    .unwrap_or(0)
+                    + item.failures
             } else {
                 item.tail_failures
             };
@@ -679,7 +689,8 @@ impl GatewayCoordinator {
                 failures: previous.as_ref().map(|p| p.failures).unwrap_or(0) + item.failures,
                 consecutive_failures,
                 ewma_latency_ms,
-                total_cost_usd: previous.as_ref().map(|p| p.total_cost_usd).unwrap_or(0.0) + item.cost_usd.max(0.0),
+                total_cost_usd: previous.as_ref().map(|p| p.total_cost_usd).unwrap_or(0.0)
+                    + item.cost_usd.max(0.0),
                 last_status: item.last_status,
                 updated_at: now,
             };
@@ -739,7 +750,11 @@ impl GatewayCoordinator {
             .collect();
 
         // Idempotent retry for the same request
-        if let Some(existing_amount) = reservations.iter().find(|r| r.request_id == request_id).map(|r| r.amount) {
+        if let Some(existing_amount) = reservations
+            .iter()
+            .find(|r| r.request_id == request_id)
+            .map(|r| r.amount)
+        {
             guard.budgets.insert(key, reservations);
             return ReserveBudgetResult {
                 reserved: true,
@@ -778,12 +793,7 @@ impl GatewayCoordinator {
     }
 
     /// Releases a previously held budget reservation.
-    pub fn release_budget(
-        &self,
-        key_id: &str,
-        request_id: &str,
-        now: u64,
-    ) -> ReleaseBudgetResult {
+    pub fn release_budget(&self, key_id: &str, request_id: &str, now: u64) -> ReleaseBudgetResult {
         let mut guard = self.storage.write().unwrap();
         let key = format!("budget:{}", key_id);
 
@@ -880,12 +890,15 @@ impl GatewayCoordinator {
                 totals.latency_max_ms = totals.latency_max_ms.max(item.latency_max_ms);
             }
 
-            let entry = guard.tenant_totals.entry(tenant.to_string()).or_insert_with(|| TenantTotals {
-                tenant: tenant.to_string(),
-                requests: 0,
-                successes: 0,
-                failures: 0,
-            });
+            let entry = guard
+                .tenant_totals
+                .entry(tenant.to_string())
+                .or_insert_with(|| TenantTotals {
+                    tenant: tenant.to_string(),
+                    requests: 0,
+                    successes: 0,
+                    failures: 0,
+                });
             entry.requests += delta_reqs;
             entry.successes += item.successes;
             entry.failures += item.failures;
@@ -1124,7 +1137,9 @@ impl CoordinatorCoalescer {
         }
 
         if !metrics_to_send.is_empty() {
-            total_sent += self.coordinator.record_metrics_batch(&metrics_to_send, now_ms);
+            total_sent += self
+                .coordinator
+                .record_metrics_batch(&metrics_to_send, now_ms);
         }
 
         total_sent
@@ -1354,10 +1369,8 @@ impl EdgeMemoryAdapter {
             if resident.is_empty() {
                 *resident = rows;
             } else {
-                let known: HashSet<String> = resident
-                    .iter()
-                    .map(|r| primary_key_for(table, r))
-                    .collect();
+                let known: HashSet<String> =
+                    resident.iter().map(|r| primary_key_for(table, r)).collect();
 
                 for row in rows {
                     let pk = primary_key_for(table, &row);
@@ -1384,7 +1397,10 @@ impl EdgeMemoryAdapter {
             let pk = primary_key_for(table, row);
             pk_map.insert(pk, idx);
         }
-        self.pk_index.write().unwrap().insert(table.to_string(), pk_map);
+        self.pk_index
+            .write()
+            .unwrap()
+            .insert(table.to_string(), pk_map);
 
         // 2. Secondary index: apiKeys.key
         if table == "apiKeys" {
@@ -1412,7 +1428,8 @@ impl EdgeMemoryAdapter {
         if table == "providerConnections" {
             let mut prov_map: HashMap<String, Vec<usize>> = HashMap::new();
             for (idx, row) in rows.iter().enumerate() {
-                let is_active = row.get("isActive")
+                let is_active = row
+                    .get("isActive")
                     .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n == 1)))
                     .unwrap_or(true);
                 if is_active {
@@ -1454,7 +1471,10 @@ impl EdgeMemoryAdapter {
             Some(r) => r,
             None => return Vec::new(),
         };
-        indices.iter().filter_map(|&i| rows.get(i).cloned()).collect()
+        indices
+            .iter()
+            .filter_map(|&i| rows.get(i).cloned())
+            .collect()
     }
 
     /// O(1) Fast active provider connection retrieval.
@@ -1469,7 +1489,10 @@ impl EdgeMemoryAdapter {
             Some(r) => r,
             None => return Vec::new(),
         };
-        indices.iter().filter_map(|&i| rows.get(i).cloned()).collect()
+        indices
+            .iter()
+            .filter_map(|&i| rows.get(i).cloned())
+            .collect()
     }
 
     /// Reads all rows resident in a table.
@@ -1502,7 +1525,8 @@ impl EdgeMemoryAdapter {
                     );
                 }
                 DirtyOp::Delete => {
-                    self.queue.enqueue_delete(table.to_string(), row_key.to_string());
+                    self.queue
+                        .enqueue_delete(table.to_string(), row_key.to_string());
                 }
             }
         }
@@ -1552,8 +1576,15 @@ impl EdgeMemoryAdapter {
 /// Operation dispatched to the D1 persistence layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum D1PersistOp {
-    Upsert { table: String, key: String, data: String },
-    Delete { table: String, key: String },
+    Upsert {
+        table: String,
+        key: String,
+        data: String,
+    },
+    Delete {
+        table: String,
+        key: String,
+    },
 }
 
 /// Bounded D1 persistence queue with Cloudflare waitUntil tracking and fail-closed durability.
@@ -1753,7 +1784,8 @@ mod tests {
         let coordinator = GatewayCoordinator::new();
 
         // Observation prior to lock
-        let observed = coordinator.get_active_locks("openai", &["acc-1".to_string()], Some("gpt-5"), 1_000);
+        let observed =
+            coordinator.get_active_locks("openai", &["acc-1".to_string()], Some("gpt-5"), 1_000);
         assert_eq!(observed.locks.len(), 0);
         let base_gen = observed.generation;
 
@@ -1771,29 +1803,22 @@ mod tests {
         assert!(lock_res.generation > base_gen);
 
         // Caller attempts to clear lock with stale generation
-        let stale_clear = coordinator.clear_lock(
-            "openai",
-            "acc-1",
-            Some("gpt-5"),
-            Some(base_gen),
-        );
+        let stale_clear = coordinator.clear_lock("openai", "acc-1", Some("gpt-5"), Some(base_gen));
         assert!(!stale_clear.cleared);
         assert_eq!(stale_clear.reason.as_deref(), Some("newer_lock"));
 
         // Active lock still persists
-        let check = coordinator.get_active_locks("openai", &["acc-1".to_string()], Some("gpt-5"), 2_000);
+        let check =
+            coordinator.get_active_locks("openai", &["acc-1".to_string()], Some("gpt-5"), 2_000);
         assert_eq!(check.locks.len(), 1);
 
         // Clear lock with observed fresh generation succeeds
-        let fresh_clear = coordinator.clear_lock(
-            "openai",
-            "acc-1",
-            Some("gpt-5"),
-            Some(lock_res.generation),
-        );
+        let fresh_clear =
+            coordinator.clear_lock("openai", "acc-1", Some("gpt-5"), Some(lock_res.generation));
         assert!(fresh_clear.cleared);
 
-        let check_cleared = coordinator.get_active_locks("openai", &["acc-1".to_string()], Some("gpt-5"), 2_000);
+        let check_cleared =
+            coordinator.get_active_locks("openai", &["acc-1".to_string()], Some("gpt-5"), 2_000);
         assert_eq!(check_cleared.locks.len(), 0);
     }
 
@@ -1857,7 +1882,15 @@ mod tests {
 
         // Queue metrics
         for _ in 0..12 {
-            coalescer.queue_metrics(Some("tenant-a"), "openai", "conn-1", "gpt-4o", true, 200, Some(100.0));
+            coalescer.queue_metrics(
+                Some("tenant-a"),
+                "openai",
+                "conn-1",
+                "gpt-4o",
+                true,
+                200,
+                Some(100.0),
+            );
         }
 
         let (events, outcomes, metrics) = coalescer.pending_counts();
@@ -1892,8 +1925,20 @@ mod tests {
         assert!(adapter.loaded_tables.read().unwrap().contains("apiKeys"));
 
         // Lazy tables are not loaded at boot
-        assert!(!adapter.loaded_tables.read().unwrap().contains("providerConnections"));
-        assert!(!adapter.loaded_tables.read().unwrap().contains("usageHistory"));
+        assert!(
+            !adapter
+                .loaded_tables
+                .read()
+                .unwrap()
+                .contains("providerConnections")
+        );
+        assert!(
+            !adapter
+                .loaded_tables
+                .read()
+                .unwrap()
+                .contains("usageHistory")
+        );
 
         // ensure_tables hydrates requested lazy tables
         adapter.ensure_tables(&["providerConnections"], |_| {
@@ -1905,7 +1950,13 @@ mod tests {
             map
         });
 
-        assert!(adapter.loaded_tables.read().unwrap().contains("providerConnections"));
+        assert!(
+            adapter
+                .loaded_tables
+                .read()
+                .unwrap()
+                .contains("providerConnections")
+        );
         let rows = adapter.get_table_rows("providerConnections");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["id"], "conn-1");
@@ -2071,7 +2122,10 @@ mod tests {
         // Verify total CPU time taken for all these operations is strictly within 10ms
         tracker.assert_within_budget("edge_request_critical_path");
         let elapsed = tracker.elapsed_micros();
-        println!("Edge critical path execution took {}µs (limit 10,000µs)", elapsed);
+        println!(
+            "Edge critical path execution took {}µs (limit 10,000µs)",
+            elapsed
+        );
         assert!(elapsed < 10_000, "Must be under 10ms (10,000µs)");
     }
 
@@ -2095,7 +2149,11 @@ mod tests {
         // Populate 1,000 KV entries across scopes
         let mut kvs = Vec::with_capacity(1_000);
         for i in 0..1_000 {
-            let scope = if i % 2 == 0 { "modelAliases" } else { "pricing" };
+            let scope = if i % 2 == 0 {
+                "modelAliases"
+            } else {
+                "pricing"
+            };
             kvs.push(serde_json::json!({
                 "scope": scope,
                 "key": format!("model-{}", i),
@@ -2140,7 +2198,9 @@ mod tests {
         let t0 = Instant::now();
         for _ in 0..iterations {
             let rows = adapter.get_table_rows("apiKeys");
-            let found = rows.iter().find(|r| r.get("key").and_then(|v| v.as_str()) == Some(target_key));
+            let found = rows
+                .iter()
+                .find(|r| r.get("key").and_then(|v| v.as_str()) == Some(target_key));
             assert!(found.is_some());
         }
         let linear_duration = t0.elapsed();

@@ -1,14 +1,14 @@
 use axum::{
+    Json,
     body::Bytes,
     extract::{Query, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    Json,
 };
 use base64::Engine;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 
 use crate::db::{ProviderConnection, ProviderNode};
@@ -172,9 +172,7 @@ fn validate_binary_output_format(
     if !crate::media::validation::valid_magic(format, bytes) {
         return Err(ImageGenerationError {
             status: StatusCode::BAD_GATEWAY,
-            message: format!(
-                "Upstream image bytes do not match requested output_format {format}"
-            ),
+            message: format!("Upstream image bytes do not match requested output_format {format}"),
             error_type: "upstream_format_error".to_string(),
         });
     }
@@ -224,7 +222,10 @@ pub fn is_binary_output_requested(
 pub fn parse_size_to_dimensions(size: &str) -> Option<(u32, u32)> {
     let parts: Vec<&str> = size.split('x').collect();
     if parts.len() == 2 {
-        if let (Ok(w), Ok(h)) = (parts[0].trim().parse::<u32>(), parts[1].trim().parse::<u32>()) {
+        if let (Ok(w), Ok(h)) = (
+            parts[0].trim().parse::<u32>(),
+            parts[1].trim().parse::<u32>(),
+        ) {
             return Some((w, h));
         }
     }
@@ -323,7 +324,11 @@ pub fn build_cloudflare_image_payload(req: &ImageGenerationRequest) -> Value {
         }
     }
 
-    if let Some(val) = req.extra.get("image").or_else(|| req.extra.get("image_b64")) {
+    if let Some(val) = req
+        .extra
+        .get("image")
+        .or_else(|| req.extra.get("image_b64"))
+    {
         map.insert("image_b64".to_string(), val.clone());
     }
     if let Some(val) = req
@@ -352,7 +357,9 @@ pub fn build_cloudflare_run_url(
                 return format!("{}/{}", trimmed, model);
             }
             if trimmed.contains("{model}") {
-                return trimmed.replace("{model}", model).replace("{accountId}", acc);
+                return trimmed
+                    .replace("{model}", model)
+                    .replace("{accountId}", acc);
             }
         }
     }
@@ -403,20 +410,25 @@ pub fn normalize_cloudflare_response(val: &Value) -> Result<ImageGenerationRespo
     let result_obj = val.get("result").unwrap_or(val);
 
     // Check for queued responses: result.responses[...].result
-    let effective_result = if let Some(responses) = result_obj.get("responses").and_then(|r| r.as_array()) {
-        responses
-            .iter()
-            .find_map(|item| {
-                if item.get("success").and_then(|s| s.as_bool()).unwrap_or(true) {
-                    item.get("result")
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(result_obj)
-    } else {
-        result_obj
-    };
+    let effective_result =
+        if let Some(responses) = result_obj.get("responses").and_then(|r| r.as_array()) {
+            responses
+                .iter()
+                .find_map(|item| {
+                    if item
+                        .get("success")
+                        .and_then(|s| s.as_bool())
+                        .unwrap_or(true)
+                    {
+                        item.get("result")
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(result_obj)
+        } else {
+            result_obj
+        };
 
     // Extract image string representation
     let img_str_opt = if let Some(s) = effective_result.as_str() {
@@ -533,7 +545,10 @@ pub fn build_openai_image_payload(req: &ImageGenerationRequest, target_model: &s
         map.insert("style".to_string(), Value::String(style.clone()));
     }
     if let Some(ref output_format) = req.output_format {
-        map.insert("output_format".to_string(), Value::String(output_format.clone()));
+        map.insert(
+            "output_format".to_string(),
+            Value::String(output_format.clone()),
+        );
     }
 
     // Copy remaining extra fields
@@ -624,16 +639,14 @@ pub fn resolve_image_target(
             .iter()
             .find(|n| n.prefix == "cfr" || n.prefix == "cf" || n.id == "cloudflare-ai");
 
-        let api_key = cf_conn
-            .and_then(|c| c.data.api_key.clone())
-            .or_else(|| {
-                cf_node.and_then(|n| {
-                    n.data
-                        .get("apiKey")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                })
-            });
+        let api_key = cf_conn.and_then(|c| c.data.api_key.clone()).or_else(|| {
+            cf_node.and_then(|n| {
+                n.data
+                    .get("apiKey")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            })
+        });
 
         let account_id = cf_conn.and_then(|c| {
             c.data
@@ -718,9 +731,11 @@ pub fn resolve_image_target(
     }
 
     // 4. Default OpenAI connection or Cloudflare AI fallback
-    let openai_conn = connections
-        .iter()
-        .find(|c| c.is_active && c.provider.eq_ignore_ascii_case("openai") && c.data.api_key.as_deref().unwrap_or("").starts_with("sk-"));
+    let openai_conn = connections.iter().find(|c| {
+        c.is_active
+            && c.provider.eq_ignore_ascii_case("openai")
+            && c.data.api_key.as_deref().unwrap_or("").starts_with("sk-")
+    });
 
     if openai_conn.is_none() {
         if let Some(cf_conn) = connections
@@ -837,11 +852,7 @@ pub async fn execute_image_generation(
                                     .decode(b64.trim())
                                     .map(|bytes| detect_image_mime_type(&bytes))
                                     .unwrap_or("image/png");
-                                item.url = Some(format!(
-                                    "data:{};base64,{}",
-                                    mime,
-                                    b64
-                                ));
+                                item.url = Some(format!("data:{};base64,{}", mime, b64));
                             }
                         }
                     }
@@ -990,19 +1001,26 @@ pub async fn execute_image_generation(
                 } else if let Some(first_url) =
                     norm_resp.data.first().and_then(|d| d.url.as_deref())
                 {
-                    let img_get = client.get(first_url).send().await.map_err(|e| {
-                        ImageGenerationError {
-                            status: StatusCode::BAD_GATEWAY,
-                            message: format!("Failed to fetch image from URL {}: {}", first_url, e),
-                            error_type: "upstream_error".to_string(),
-                        }
-                    })?;
+                    let img_get =
+                        client
+                            .get(first_url)
+                            .send()
+                            .await
+                            .map_err(|e| ImageGenerationError {
+                                status: StatusCode::BAD_GATEWAY,
+                                message: format!(
+                                    "Failed to fetch image from URL {}: {}",
+                                    first_url, e
+                                ),
+                                error_type: "upstream_error".to_string(),
+                            })?;
                     if img_get.status().is_success() {
-                        let img_bytes = img_get.bytes().await.map_err(|e| ImageGenerationError {
-                            status: StatusCode::BAD_GATEWAY,
-                            message: format!("Failed to read fetched image bytes: {}", e),
-                            error_type: "upstream_error".to_string(),
-                        })?;
+                        let img_bytes =
+                            img_get.bytes().await.map_err(|e| ImageGenerationError {
+                                status: StatusCode::BAD_GATEWAY,
+                                message: format!("Failed to read fetched image bytes: {}", e),
+                                error_type: "upstream_error".to_string(),
+                            })?;
                         let mime = detect_image_mime_type(&img_bytes);
                         return Ok(ImageGenerationExecutionResult::Binary {
                             bytes: img_bytes.to_vec(),
@@ -1190,10 +1208,7 @@ mod tests {
 
         let req: ImageGenerationRequest = serde_json::from_str(json_data).unwrap();
         assert_eq!(req.model.as_deref(), Some("dall-e-3"));
-        assert_eq!(
-            req.prompt,
-            "A serene lake surrounded by mountains at dawn"
-        );
+        assert_eq!(req.prompt, "A serene lake surrounded by mountains at dawn");
         assert_eq!(req.n, Some(1));
         assert_eq!(req.size.as_deref(), Some("1024x1024"));
         assert_eq!(req.quality.as_deref(), Some("hd"));
@@ -1247,7 +1262,10 @@ mod tests {
             detect_image_mime_type(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]),
             "image/jpeg"
         );
-        assert_eq!(detect_image_mime_type(b"GIF89a\x01\x00\x01\x00"), "image/gif");
+        assert_eq!(
+            detect_image_mime_type(b"GIF89a\x01\x00\x01\x00"),
+            "image/gif"
+        );
         assert_eq!(
             detect_image_mime_type(b"RIFF\x20\x00\x00\x00WEBPVP8 ..."),
             "image/webp"
@@ -1300,10 +1318,7 @@ mod tests {
             Some("cfr/stabilityai/sdxl"),
             None
         ));
-        assert!(is_cloudflare_model_or_provider(
-            None,
-            Some("cloudflare-ai")
-        ));
+        assert!(is_cloudflare_model_or_provider(None, Some("cloudflare-ai")));
         assert!(is_cloudflare_model_or_provider(None, Some("cloudflare")));
         assert!(is_cloudflare_model_or_provider(None, Some("cf")));
 
@@ -1381,22 +1396,15 @@ mod tests {
     #[test]
     fn test_build_cloudflare_run_url() {
         // Default account ID
-        let url = build_cloudflare_run_url(
-            None,
-            None,
-            "@cf/black-forest-labs/flux-1-schnell",
-        );
+        let url = build_cloudflare_run_url(None, None, "@cf/black-forest-labs/flux-1-schnell");
         assert_eq!(
             url,
             "https://api.cloudflare.com/client/v4/accounts/1da22c19548115accf1b98ab7c562b2c/ai/run/@cf/black-forest-labs/flux-1-schnell"
         );
 
         // Custom account ID
-        let url_custom = build_cloudflare_run_url(
-            None,
-            Some("my-account-999"),
-            "@cf/stabilityai/sdxl",
-        );
+        let url_custom =
+            build_cloudflare_run_url(None, Some("my-account-999"), "@cf/stabilityai/sdxl");
         assert_eq!(
             url_custom,
             "https://api.cloudflare.com/client/v4/accounts/my-account-999/ai/run/@cf/stabilityai/sdxl"
@@ -1429,7 +1437,9 @@ mod tests {
         assert_eq!(norm.data.len(), 1);
         assert_eq!(
             norm.data[0].b64_json.as_deref(),
-            Some("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+            Some(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            )
         );
         assert_eq!(norm.data[0].url, None);
     }
@@ -1444,7 +1454,9 @@ mod tests {
         assert_eq!(norm.data.len(), 1);
         assert_eq!(
             norm.data[0].b64_json.as_deref(),
-            Some("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+            Some(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            )
         );
     }
 
@@ -1540,8 +1552,12 @@ mod tests {
     async fn local_image_response_server(
         content_type: &'static str,
         body: Vec<u8>,
-    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
-        use axum::{routing::any, Router};
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::{Router, routing::any};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let requests = std::sync::Arc::new(AtomicUsize::new(0));
@@ -1632,12 +1648,12 @@ mod tests {
     #[tokio::test]
     async fn explicit_output_format_validates_inline_base64_for_both_providers() {
         let client = reqwest::Client::new();
-        let png_b64 = base64::engine::general_purpose::STANDARD
-            .encode(b"\x89PNG\r\n\x1a\nsynthetic png");
-        let jpeg_b64 = base64::engine::general_purpose::STANDARD
-            .encode(b"\xff\xd8\xffsynthetic jpeg");
-        let webp_b64 = base64::engine::general_purpose::STANDARD
-            .encode(b"RIFF\0\0\0\0WEBPsynthetic webp");
+        let png_b64 =
+            base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nsynthetic png");
+        let jpeg_b64 =
+            base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xffsynthetic jpeg");
+        let webp_b64 =
+            base64::engine::general_purpose::STANDARD.encode(b"RIFF\0\0\0\0WEBPsynthetic webp");
 
         for cloudflare in [false, true] {
             for (format, encoded, should_succeed) in [
@@ -1675,15 +1691,13 @@ mod tests {
     #[tokio::test]
     async fn cloudflare_url_response_uses_verified_inline_image_mime() {
         let client = reqwest::Client::new();
-        let jpeg = base64::engine::general_purpose::STANDARD
-            .encode(b"\xff\xd8\xffsynthetic jpeg");
-        let webp = base64::engine::general_purpose::STANDARD
-            .encode(b"RIFF\0\0\0\0WEBPsynthetic webp");
+        let jpeg = base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xffsynthetic jpeg");
+        let webp =
+            base64::engine::general_purpose::STANDARD.encode(b"RIFF\0\0\0\0WEBPsynthetic webp");
 
-        for (format, encoded, expected_mime) in [
-            ("jpeg", jpeg, "image/jpeg"),
-            ("webp", webp, "image/webp"),
-        ] {
+        for (format, encoded, expected_mime) in
+            [("jpeg", jpeg, "image/jpeg"), ("webp", webp, "image/webp")]
+        {
             let response = json!({"result": {"image": encoded}});
             let (url, _, server) = local_image_response_server(
                 "application/json",
@@ -1692,14 +1706,10 @@ mod tests {
             .await;
             let mut request = image_request(Some(format));
             request.response_format = Some("url".to_string());
-            let result = execute_image_generation(
-                &client,
-                &local_provider(url, true),
-                &request,
-                false,
-            )
-            .await
-            .unwrap();
+            let result =
+                execute_image_generation(&client, &local_provider(url, true), &request, false)
+                    .await
+                    .unwrap();
 
             match result {
                 ImageGenerationExecutionResult::Json(response) => {
@@ -1736,7 +1746,11 @@ mod tests {
             )
             .await;
             let error = result.unwrap_err();
-            assert!(error.message.contains("Cannot verify requested output_format"));
+            assert!(
+                error
+                    .message
+                    .contains("Cannot verify requested output_format")
+            );
             assert_eq!(requests.load(Ordering::SeqCst), 1);
             server.abort();
         }
@@ -1762,7 +1776,9 @@ mod tests {
         );
         assert_eq!(normalize_image_output_format(None).unwrap(), None);
         assert_eq!(
-            normalize_image_output_format(Some("gif")).unwrap_err().status,
+            normalize_image_output_format(Some("gif"))
+                .unwrap_err()
+                .status,
             StatusCode::BAD_REQUEST
         );
     }
@@ -1802,7 +1818,10 @@ mod tests {
         .await
         .unwrap();
         match result {
-            ImageGenerationExecutionResult::Binary { bytes, content_type } => {
+            ImageGenerationExecutionResult::Binary {
+                bytes,
+                content_type,
+            } => {
                 assert_eq!(bytes, jpeg);
                 assert_eq!(content_type, "image/jpeg");
             }
@@ -1826,22 +1845,33 @@ mod tests {
         };
 
         let payload = build_openai_image_payload(&req, "dall-e-3");
-        assert_eq!(payload.get("model"), Some(&Value::String("dall-e-3".to_string())));
+        assert_eq!(
+            payload.get("model"),
+            Some(&Value::String("dall-e-3".to_string()))
+        );
         assert_eq!(
             payload.get("prompt"),
-            Some(&Value::String("A futuristic city in the clouds".to_string()))
+            Some(&Value::String(
+                "A futuristic city in the clouds".to_string()
+            ))
         );
         assert_eq!(payload.get("n"), Some(&Value::Number(1.into())));
         assert_eq!(
             payload.get("size"),
             Some(&Value::String("1024x1024".to_string()))
         );
-        assert_eq!(payload.get("quality"), Some(&Value::String("hd".to_string())));
+        assert_eq!(
+            payload.get("quality"),
+            Some(&Value::String("hd".to_string()))
+        );
         assert_eq!(
             payload.get("response_format"),
             Some(&Value::String("b64_json".to_string()))
         );
-        assert_eq!(payload.get("style"), Some(&Value::String("vivid".to_string())));
+        assert_eq!(
+            payload.get("style"),
+            Some(&Value::String("vivid".to_string()))
+        );
     }
 
     #[test]
@@ -1854,7 +1884,10 @@ mod tests {
         let request: ImageGenerationRequest = serde_json::from_value(input.clone()).unwrap();
         let mut expected = input;
         expected["model"] = json!("exact-upstream-image");
-        assert_eq!(build_openai_image_payload(&request, "exact-upstream-image"), expected);
+        assert_eq!(
+            build_openai_image_payload(&request, "exact-upstream-image"),
+            expected
+        );
     }
 
     #[test]
@@ -1916,7 +1949,11 @@ mod tests {
         );
 
         match target {
-            ResolvedImageProvider::Cloudflare { url, api_key, model } => {
+            ResolvedImageProvider::Cloudflare {
+                url,
+                api_key,
+                model,
+            } => {
                 assert_eq!(api_key.as_deref(), Some("cf-test-token-123"));
                 assert_eq!(model, "@cf/black-forest-labs/flux-1-schnell");
                 assert!(url.contains("acc-xyz-789"));
@@ -2019,7 +2056,7 @@ mod tests {
     use crate::config::Config;
     use crate::db::ApiKey;
     use crate::proxy::ProxyService;
-    use crate::routes::{create_router, ConsoleLogBuffer};
+    use crate::routes::{ConsoleLogBuffer, create_router};
 
     fn create_test_app_state() -> (AppState, Arc<crate::db::Database>) {
         let config = Arc::new(Config::default());
@@ -2086,10 +2123,12 @@ mod tests {
             .await
             .unwrap();
         let err_json: Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(err_json["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Missing required field: prompt"));
+        assert!(
+            err_json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Missing required field: prompt")
+        );
     }
 
     #[tokio::test]
@@ -2119,10 +2158,12 @@ mod tests {
             .await
             .unwrap();
         let err_json: Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(err_json["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Invalid JSON request body"));
+        assert!(
+            err_json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Invalid JSON request body")
+        );
     }
 
     #[tokio::test]
@@ -2154,10 +2195,12 @@ mod tests {
             .await
             .unwrap();
         let err_json: Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(err_json["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Model not allowed"));
+        assert!(
+            err_json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Model not allowed")
+        );
     }
 
     #[tokio::test]

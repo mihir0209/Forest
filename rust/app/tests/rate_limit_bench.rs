@@ -1,7 +1,7 @@
+use ninerouter::config::{ModelLimitConfig, RateLimitConfig};
+use ninerouter::ratelimit::RateLimiter;
 use std::sync::Arc;
 use std::time::Instant;
-use ninerouter::ratelimit::RateLimiter;
-use ninerouter::config::{ModelLimitConfig, RateLimitConfig};
 
 #[test]
 fn test_rate_limiter_sub_microsecond_overhead_benchmark() {
@@ -56,12 +56,20 @@ fn test_rate_limiter_sub_microsecond_overhead_benchmark() {
     let nanos_per_op = elapsed.as_nanos() as f64 / IP_ITERS as f64;
     let ops_per_sec = (IP_ITERS as f64 / elapsed.as_secs_f64()) as u64;
 
-    let max_allowed = if cfg!(debug_assertions) { 2500.0 } else { 1000.0 };
+    let max_allowed = if cfg!(debug_assertions) {
+        2500.0
+    } else {
+        1000.0
+    };
 
     println!("[Single-Thread] check_ip:");
     println!("  Iterations:      {}", IP_ITERS);
     println!("  Total Time:      {:?}", elapsed);
-    println!("  Latency / Op:    {:.2} ns ({:.4} µs)", nanos_per_op, nanos_per_op / 1000.0);
+    println!(
+        "  Latency / Op:    {:.2} ns ({:.4} µs)",
+        nanos_per_op,
+        nanos_per_op / 1000.0
+    );
     println!("  Throughput:      {} ops/sec", ops_per_sec);
     assert!(
         nanos_per_op < max_allowed,
@@ -86,7 +94,11 @@ fn test_rate_limiter_sub_microsecond_overhead_benchmark() {
     println!("\n[Single-Thread] check_model (RPM + TPM):");
     println!("  Iterations:      {}", MODEL_ITERS);
     println!("  Total Time:      {:?}", elapsed);
-    println!("  Latency / Op:    {:.2} ns ({:.4} µs)", nanos_per_op, nanos_per_op / 1000.0);
+    println!(
+        "  Latency / Op:    {:.2} ns ({:.4} µs)",
+        nanos_per_op,
+        nanos_per_op / 1000.0
+    );
     println!("  Throughput:      {} ops/sec", ops_per_sec);
     assert!(
         nanos_per_op < max_allowed,
@@ -108,7 +120,11 @@ fn test_rate_limiter_sub_microsecond_overhead_benchmark() {
         handles.push(std::thread::spawn(move || {
             for i in 0..OPS_PER_THREAD {
                 let ip = &ips_clone[(t * 32 + (i % 32)) % ips_clone.len()];
-                let model = if i % 2 == 0 { "gpt-4o" } else { "claude-3-7-sonnet" };
+                let model = if i % 2 == 0 {
+                    "gpt-4o"
+                } else {
+                    "claude-3-7-sonnet"
+                };
                 let _ = lim.check_ip(ip);
                 let _ = lim.check_model(model, 10);
             }
@@ -124,9 +140,16 @@ fn test_rate_limiter_sub_microsecond_overhead_benchmark() {
     let concurrent_nanos = elapsed.as_nanos() as f64 / total_operations as f64;
     let concurrent_ops_per_sec = (total_operations as f64 / elapsed.as_secs_f64()) as u64;
 
-    println!("\n[Multi-Thread Concurrency] ({} threads, {} total ops):", THREADS, total_operations);
+    println!(
+        "\n[Multi-Thread Concurrency] ({} threads, {} total ops):",
+        THREADS, total_operations
+    );
     println!("  Total Time:      {:?}", elapsed);
-    println!("  Latency / Op:    {:.2} ns ({:.4} µs)", concurrent_nanos, concurrent_nanos / 1000.0);
+    println!(
+        "  Latency / Op:    {:.2} ns ({:.4} µs)",
+        concurrent_nanos,
+        concurrent_nanos / 1000.0
+    );
     println!("  Throughput:      {} ops/sec", concurrent_ops_per_sec);
     println!("========================================================\n");
 

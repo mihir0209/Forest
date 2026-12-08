@@ -1,6 +1,6 @@
+use serde::Deserialize;
 use std::fs;
 use std::path::Path;
-use serde::Deserialize;
 
 const GITHUB_REPO: &str = "mihir0209/9router";
 
@@ -73,8 +73,12 @@ pub fn is_newer_version(latest_tag: &str, current_version: &str) -> bool {
             (l_maj, l_min, l_pat) > (c_maj, c_min, c_pat)
         }
         _ => {
-            let l = latest_tag.trim().trim_start_matches(|c| c == 'v' || c == 'V');
-            let c = current_version.trim().trim_start_matches(|c| c == 'v' || c == 'V');
+            let l = latest_tag
+                .trim()
+                .trim_start_matches(|c| c == 'v' || c == 'V');
+            let c = current_version
+                .trim()
+                .trim_start_matches(|c| c == 'v' || c == 'V');
             l != c
         }
     }
@@ -89,7 +93,11 @@ pub fn target_asset_names() -> Result<Vec<&'static str>, String> {
         ("linux", "x86_64") => Ok(vec!["9r-linux-x64", "9router-linux-x64"]),
         ("linux", "aarch64") => Ok(vec!["9r-linux-arm64", "9router-linux-arm64"]),
         ("macos", "x86_64") => Ok(vec!["9r-darwin-x64", "9router-darwin-x64", "9r-macos-x64"]),
-        ("macos", "aarch64") => Ok(vec!["9r-darwin-arm64", "9router-darwin-arm64", "9r-macos-arm64"]),
+        ("macos", "aarch64") => Ok(vec![
+            "9r-darwin-arm64",
+            "9router-darwin-arm64",
+            "9r-macos-arm64",
+        ]),
         ("windows", "x86_64") => Ok(vec!["9r-windows-x64.exe", "9router-windows-x64.exe"]),
         ("windows", "aarch64") => Ok(vec!["9r-windows-arm64.exe", "9router-windows-arm64.exe"]),
         _ => Err(format!(
@@ -129,7 +137,11 @@ pub fn verify_sha256(data: &[u8], expected_hex: &str) -> bool {
 }
 
 /// Safely replaces target executable binary with write permission diagnostics.
-pub fn replace_binary(new_bytes: &[u8], target_exe: &Path, download_url: Option<&str>) -> anyhow::Result<()> {
+pub fn replace_binary(
+    new_bytes: &[u8],
+    target_exe: &Path,
+    download_url: Option<&str>,
+) -> anyhow::Result<()> {
     let exe_dir = target_exe.parent().unwrap_or_else(|| Path::new("."));
     let temp_file = exe_dir.join(format!(".9r.tmp-{}", std::process::id()));
 
@@ -177,7 +189,10 @@ pub fn replace_binary(new_bytes: &[u8], target_exe: &Path, download_url: Option<
 }
 
 fn bail_permission_denied(target_exe: &Path, download_url: Option<&str>) -> ! {
-    eprintln!("\n\x1b[31m✗ Permission Denied:\x1b[0m Cannot overwrite executable at '{}'", target_exe.display());
+    eprintln!(
+        "\n\x1b[31m✗ Permission Denied:\x1b[0m Cannot overwrite executable at '{}'",
+        target_exe.display()
+    );
     eprintln!("  Updating 9Router requires write permissions to the binary directory.\n");
     eprintln!("To update with administrator privileges, run:");
     eprintln!("  sudo 9r update\n");
@@ -218,7 +233,10 @@ pub async fn run_update(args: &[String]) -> anyhow::Result<()> {
                 }
             }
             other => {
-                eprintln!("Unknown option '{}'. Run '9r update --help' for usage.", other);
+                eprintln!(
+                    "Unknown option '{}'. Run '9r update --help' for usage.",
+                    other
+                );
                 return Ok(());
             }
         }
@@ -229,19 +247,32 @@ pub async fn run_update(args: &[String]) -> anyhow::Result<()> {
     let current_exe = match std::env::current_exe() {
         Ok(path) => path,
         Err(e) => {
-            eprintln!("\x1b[31m✗ Error:\x1b[0m Failed to determine current binary path: {}", e);
+            eprintln!(
+                "\x1b[31m✗ Error:\x1b[0m Failed to determine current binary path: {}",
+                e
+            );
             return Ok(());
         }
     };
 
-    println!("\x1b[36m>\x1b[0m Current 9Router binary: v{} ({})", current_version, current_exe.display());
+    println!(
+        "\x1b[36m>\x1b[0m Current 9Router binary: v{} ({})",
+        current_version,
+        current_exe.display()
+    );
 
     let release_url = if let Some(u) = custom_url {
         u
     } else if let Some(ref tag) = tag_override {
-        format!("https://api.github.com/repos/{}/releases/tags/{}", GITHUB_REPO, tag)
+        format!(
+            "https://api.github.com/repos/{}/releases/tags/{}",
+            GITHUB_REPO, tag
+        )
     } else {
-        format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO)
+        format!(
+            "https://api.github.com/repos/{}/releases/latest",
+            GITHUB_REPO
+        )
     };
 
     let client = reqwest::Client::builder()
@@ -249,37 +280,55 @@ pub async fn run_update(args: &[String]) -> anyhow::Result<()> {
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
 
-    println!("\x1b[36m>\x1b[0m Checking for updates from GitHub ({})...", GITHUB_REPO);
+    println!(
+        "\x1b[36m>\x1b[0m Checking for updates from GitHub ({})...",
+        GITHUB_REPO
+    );
 
     let resp = match client.get(&release_url).send().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("\x1b[31m✗ Network Error:\x1b[0m Failed to query GitHub releases: {}", e);
+            eprintln!(
+                "\x1b[31m✗ Network Error:\x1b[0m Failed to query GitHub releases: {}",
+                e
+            );
             eprintln!("  Please check your internet connection or try again later.");
             return Ok(());
         }
     };
 
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        eprintln!("\x1b[33m•\x1b[0m No release found at {} (HTTP 404).", release_url);
+        eprintln!(
+            "\x1b[33m•\x1b[0m No release found at {} (HTTP 404).",
+            release_url
+        );
         return Ok(());
     }
 
     if resp.status() == reqwest::StatusCode::FORBIDDEN {
         eprintln!("\x1b[33m•\x1b[0m GitHub API rate limit reached or access forbidden.");
-        eprintln!("  Visit https://github.com/{}/releases to check for updates manually.", GITHUB_REPO);
+        eprintln!(
+            "  Visit https://github.com/{}/releases to check for updates manually.",
+            GITHUB_REPO
+        );
         return Ok(());
     }
 
     if !resp.status().is_success() {
-        eprintln!("\x1b[31m✗ Error:\x1b[0m GitHub API returned HTTP status {}", resp.status());
+        eprintln!(
+            "\x1b[31m✗ Error:\x1b[0m GitHub API returned HTTP status {}",
+            resp.status()
+        );
         return Ok(());
     }
 
     let release: GithubRelease = match resp.json().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("\x1b[31m✗ Error:\x1b[0m Failed to parse GitHub release payload: {}", e);
+            eprintln!(
+                "\x1b[31m✗ Error:\x1b[0m Failed to parse GitHub release payload: {}",
+                e
+            );
             return Ok(());
         }
     };
@@ -288,10 +337,16 @@ pub async fn run_update(args: &[String]) -> anyhow::Result<()> {
     let release_name = release.name.as_deref().unwrap_or(latest_tag);
     let newer = is_newer_version(latest_tag, current_version);
 
-    println!("\x1b[36m>\x1b[0m Latest release: {} ({})", latest_tag, release_name);
+    println!(
+        "\x1b[36m>\x1b[0m Latest release: {} ({})",
+        latest_tag, release_name
+    );
 
     if !newer && !force {
-        println!("\x1b[32m✓\x1b[0m 9Router is already on the latest version (v{}).", current_version);
+        println!(
+            "\x1b[32m✓\x1b[0m 9Router is already on the latest version (v{}).",
+            current_version
+        );
         return Ok(());
     }
 
@@ -302,7 +357,10 @@ pub async fn run_update(args: &[String]) -> anyhow::Result<()> {
                 current_version, latest_tag
             );
         } else {
-            println!("\x1b[32m✓\x1b[0m 9Router is up to date (v{}).", current_version);
+            println!(
+                "\x1b[32m✓\x1b[0m 9Router is up to date (v{}).",
+                current_version
+            );
         }
         return Ok(());
     }
@@ -318,7 +376,11 @@ pub async fn run_update(args: &[String]) -> anyhow::Result<()> {
 
     let mut matched_asset: Option<&GithubAsset> = None;
     for cand in &candidate_names {
-        if let Some(asset) = release.assets.iter().find(|a| a.name.eq_ignore_ascii_case(cand)) {
+        if let Some(asset) = release
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(cand))
+        {
             matched_asset = Some(asset);
             break;
         }
@@ -335,7 +397,10 @@ pub async fn run_update(args: &[String]) -> anyhow::Result<()> {
             if !available.is_empty() {
                 eprintln!("  Available release assets: {}", available.join(", "));
             }
-            eprintln!("  Visit {} to view release files.", release.html_url.as_deref().unwrap_or("GitHub"));
+            eprintln!(
+                "  Visit {} to view release files.",
+                release.html_url.as_deref().unwrap_or("GitHub")
+            );
             return Ok(());
         }
     };
@@ -348,7 +413,10 @@ pub async fn run_update(args: &[String]) -> anyhow::Result<()> {
     });
 
     let expected_checksum = if let Some(cs_asset) = checksum_asset {
-        println!("\x1b[36m>\x1b[0m Fetching SHA-256 checksums from {}...", cs_asset.name);
+        println!(
+            "\x1b[36m>\x1b[0m Fetching SHA-256 checksums from {}...",
+            cs_asset.name
+        );
         if let Ok(cs_resp) = client.get(&cs_asset.browser_download_url).send().await {
             if let Ok(text) = cs_resp.text().await {
                 parse_checksum_for_asset(&text, &asset.name)
@@ -373,7 +441,10 @@ pub async fn run_update(args: &[String]) -> anyhow::Result<()> {
     };
 
     if !download_resp.status().is_success() {
-        eprintln!("\x1b[31m✗ Download Failed:\x1b[0m HTTP status {}", download_resp.status());
+        eprintln!(
+            "\x1b[31m✗ Download Failed:\x1b[0m HTTP status {}",
+            download_resp.status()
+        );
         return Ok(());
     }
 
@@ -398,12 +469,21 @@ pub async fn run_update(args: &[String]) -> anyhow::Result<()> {
         }
         println!("\x1b[32m✓\x1b[0m SHA-256 Checksum verified: {}", exp_hash);
     } else {
-        println!("\x1b[33m•\x1b[0m Note: checksums.txt not published in release; skipping checksum validation.");
+        println!(
+            "\x1b[33m•\x1b[0m Note: checksums.txt not published in release; skipping checksum validation."
+        );
     }
 
     // Replace current binary
-    println!("\x1b[36m>\x1b[0m Replacing current binary at {}...", current_exe.display());
-    replace_binary(&binary_bytes, &current_exe, Some(&asset.browser_download_url))?;
+    println!(
+        "\x1b[36m>\x1b[0m Replacing current binary at {}...",
+        current_exe.display()
+    );
+    replace_binary(
+        &binary_bytes,
+        &current_exe,
+        Some(&asset.browser_download_url),
+    )?;
 
     println!(
         "\x1b[32m\x1b[1m✓ Successfully updated 9Router to {}!\x1b[0m",
@@ -463,7 +543,10 @@ a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0  9r-darwin-arm6
             parse_checksum_for_asset(mock_checksums, "9r-windows-x64.exe"),
             Some("9876543210abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string())
         );
-        assert_eq!(parse_checksum_for_asset(mock_checksums, "unknown-file"), None);
+        assert_eq!(
+            parse_checksum_for_asset(mock_checksums, "unknown-file"),
+            None
+        );
     }
 
     #[test]
@@ -474,6 +557,9 @@ a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0  9r-darwin-arm6
             empty,
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ));
-        assert!(!verify_sha256(empty, "0000000000000000000000000000000000000000000000000000000000000000"));
+        assert!(!verify_sha256(
+            empty,
+            "0000000000000000000000000000000000000000000000000000000000000000"
+        ));
     }
 }

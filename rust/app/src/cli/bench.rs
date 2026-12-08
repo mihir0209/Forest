@@ -1,6 +1,6 @@
-use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::json;
+use std::time::{Duration, Instant};
 
 use crate::cli::common::{resolve_api_key, resolve_gateway_url};
 
@@ -116,7 +116,10 @@ pub async fn run_bench(args: &[String]) -> anyhow::Result<()> {
             }
             "--json" => json_output = true,
             other => {
-                eprintln!("Unknown option '{}'. Run '9r test --help' for usage.", other);
+                eprintln!(
+                    "Unknown option '{}'. Run '9r test --help' for usage.",
+                    other
+                );
                 return Ok(());
             }
         }
@@ -137,7 +140,10 @@ pub async fn run_bench(args: &[String]) -> anyhow::Result<()> {
     let warmup_resp = match client.get(&health_url).send().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}", base_url);
+            eprintln!(
+                "\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}",
+                base_url
+            );
             eprintln!("  Reason: {}\n", e);
             eprintln!("Is the 9Router gateway running?");
             eprintln!("  Run '9r status' to check daemon status");
@@ -265,16 +271,29 @@ pub async fn run_bench(args: &[String]) -> anyhow::Result<()> {
 
     println!("------------------------------------------------------------");
     println!("Benchmark Summary:");
-    println!("  Gateway Health RTT:  {:>6.2} ms (avg)", health_stats.avg_ms);
-    println!("  Model Routing RTT:   {:>6.2} ms (avg)", models_stats.avg_ms);
+    println!(
+        "  Gateway Health RTT:  {:>6.2} ms (avg)",
+        health_stats.avg_ms
+    );
+    println!(
+        "  Model Routing RTT:   {:>6.2} ms (avg)",
+        models_stats.avg_ms
+    );
     if zero_overhead {
-        println!("  Routing Overhead:    \x1b[32m\x1b[1mZERO-OVERHEAD CONFIRMED (< 1.5 ms RTT)\x1b[0m");
+        println!(
+            "  Routing Overhead:    \x1b[32m\x1b[1mZERO-OVERHEAD CONFIRMED (< 1.5 ms RTT)\x1b[0m"
+        );
     } else {
-        println!("  Routing Overhead:    \x1b[33mOPTIMAL (< {:.1} ms local RTT)\x1b[0m", health_stats.avg_ms.max(models_stats.avg_ms));
+        println!(
+            "  Routing Overhead:    \x1b[33mOPTIMAL (< {:.1} ms local RTT)\x1b[0m",
+            health_stats.avg_ms.max(models_stats.avg_ms)
+        );
     }
     println!("------------------------------------------------------------");
     if zero_overhead {
-        println!("\x1b[32m✓ Native Rust core verified: Sub-millisecond zero-overhead AI gateway routing.\x1b[0m");
+        println!(
+            "\x1b[32m✓ Native Rust core verified: Sub-millisecond zero-overhead AI gateway routing.\x1b[0m"
+        );
     } else {
         println!("\x1b[32m✓ Gateway active and responding normally.\x1b[0m");
     }
@@ -323,7 +342,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_run_bench_reachable_health_returns_ok() {
-        use axum::{http::StatusCode, routing::get, Router};
+        use axum::{Router, http::StatusCode, routing::get};
 
         let app = Router::new().route("/api/health", get(|| async { StatusCode::OK }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -341,6 +360,10 @@ mod tests {
         ];
         let res = run_bench(&args).await;
         server.abort();
-        assert!(res.is_ok(), "expected Ok for reachable /api/health, got {:?}", res);
+        assert!(
+            res.is_ok(),
+            "expected Ok for reachable /api/health, got {:?}",
+            res
+        );
     }
 }

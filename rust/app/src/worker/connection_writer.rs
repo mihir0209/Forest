@@ -1,5 +1,5 @@
 use super::{AttemptIdentity, Journal, Telemetry};
-use crate::cluster::{protocol, diagnostics::SessionEnd};
+use crate::cluster::{diagnostics::SessionEnd, protocol};
 use anyhow::{Context, Result, ensure};
 use futures_util::SinkExt;
 use serde_json::{Value, json};
@@ -76,11 +76,24 @@ pub(super) async fn run(
             frame.identity.session_id == state.session,
             "Queued output belongs to another session"
         );
-        if matches!(frame.kind.as_str(),"OP_PROGRESS"|"OP_RESULT"|"REGISTER") {
+        if matches!(
+            frame.kind.as_str(),
+            "OP_PROGRESS" | "OP_RESULT" | "REGISTER"
+        ) {
             let operation = frame.data["operation_id"].as_str().map(str::to_owned);
-            super::send(&mut sink,protocol::envelope(&frame.kind,&state.session,frame.data)).await?;
-            if frame.kind=="OP_RESULT" {
-                state.terminal_sent.try_send(format!("operation:{}",operation.context("Missing operation receipt identity")?)).context(SessionEnd::ChannelClosed)?;
+            super::send(
+                &mut sink,
+                protocol::envelope(&frame.kind, &state.session, frame.data),
+            )
+            .await?;
+            if frame.kind == "OP_RESULT" {
+                state
+                    .terminal_sent
+                    .try_send(format!(
+                        "operation:{}",
+                        operation.context("Missing operation receipt identity")?
+                    ))
+                    .context(SessionEnd::ChannelClosed)?;
             }
             continue;
         }

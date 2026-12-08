@@ -6,7 +6,9 @@ use tokio::io::AsyncReadExt;
 pub const GPU_QUERY: &str = "--query-gpu=name,driver_version,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu";
 
 pub(super) fn hostname() -> String {
-    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok()
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
         .filter(|name| !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control))
         .unwrap_or_else(|| "unknown".into())
 }

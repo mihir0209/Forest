@@ -529,8 +529,11 @@ mod tests {
                             "binary" => ([("content-type", mime)], bytes).into_response(),
                             "inline" => axum::Json(json!({"data":[{"b64_json":
                                 base64::engine::general_purpose::STANDARD.encode(bytes)
-                            }]})).into_response(),
-                            "url" => axum::Json(json!({"data":[{"url":artifact_url}]})).into_response(),
+                            }]}))
+                            .into_response(),
+                            "url" => {
+                                axum::Json(json!({"data":[{"url":artifact_url}]})).into_response()
+                            }
                             _ => panic!("Unsupported fixture transport"),
                         }
                     }
@@ -546,14 +549,20 @@ mod tests {
             "forest-image-format-{}",
             crate::cluster::protocol::identifier()
         ));
-        let mut input = json!({"model":"cluster/multimodal@v1", "prompt":"Synthetic image format fixture"});
+        let mut input =
+            json!({"model":"cluster/multimodal@v1", "prompt":"Synthetic image format fixture"});
         if let Some(requested) = requested {
             input["output_format"] = requested;
         }
         let (sender, _receiver) = mpsc::channel(8);
-        let result = endpoint.media("image", input, &root, "job", "attempt", &sender).await;
+        let result = endpoint
+            .media("image", input, &root, "job", "attempt", &sender)
+            .await;
         task.abort();
-        assert_eq!(generation_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            generation_count.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
         (result, root)
     }
 
@@ -563,12 +572,15 @@ mod tests {
                 if requested == actual {
                     continue;
                 }
-                let (result, root) = image_format_case(transport, mime, bytes, Some(json!(requested))).await;
+                let (result, root) =
+                    image_format_case(transport, mime, bytes, Some(json!(requested))).await;
                 let wrote_outputs = root.join("outputs").exists();
                 let error = result.err().map(|error| error.to_string());
                 let _ = std::fs::remove_dir_all(root);
                 assert!(
-                    error.as_deref().is_some_and(|error| error.contains("image format mismatch")),
+                    error
+                        .as_deref()
+                        .is_some_and(|error| error.contains("image format mismatch")),
                     "{transport}: requested {requested}, received {actual}, error {error:?}"
                 );
                 assert!(!wrote_outputs, "{transport}: mismatched output was written");
@@ -595,7 +607,8 @@ mod tests {
     async fn image_format_contract_matching_formats_preserve_bytes_for_all_response_paths() {
         for transport in ["binary", "inline", "url"] {
             for (format, mime, bytes) in IMAGE_HEADER_FIXTURES {
-                let (result, root) = image_format_case(transport, mime, bytes, Some(json!(format))).await;
+                let (result, root) =
+                    image_format_case(transport, mime, bytes, Some(json!(format))).await;
                 let artifacts = result.unwrap();
                 assert_eq!(artifacts.len(), 1);
                 assert_eq!(artifacts[0].format, format);
@@ -607,7 +620,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_format_contract_omitted_or_null_accepts_detected_format_for_all_response_paths() {
+    async fn image_format_contract_omitted_or_null_accepts_detected_format_for_all_response_paths()
+    {
         for transport in ["binary", "inline", "url"] {
             for (format, mime, bytes) in IMAGE_HEADER_FIXTURES {
                 for requested in [None, Some(Value::Null)] {
@@ -630,11 +644,14 @@ mod tests {
                     if actual == format {
                         continue;
                     }
-                    let (result, root) = image_format_case(transport, mime, bytes, Some(json!(format))).await;
+                    let (result, root) =
+                        image_format_case(transport, mime, bytes, Some(json!(format))).await;
                     let error = result.err().map(|error| error.to_string());
                     let _ = std::fs::remove_dir_all(root);
                     assert!(
-                        error.as_deref().is_some_and(|error| error.contains("format malformed")),
+                        error
+                            .as_deref()
+                            .is_some_and(|error| error.contains("format malformed")),
                         "{transport}: MIME {mime}, encoded {actual}, error {error:?}"
                     );
                 }
@@ -651,12 +668,22 @@ mod tests {
         assert!(declared.get("model_discovery").is_none());
         let mut explicit_listed = declared.clone();
         explicit_listed["model_discovery"] = json!("listed");
-        assert_eq!(serde_json::from_value::<EndpointProfile>(explicit_listed).unwrap().digest().unwrap(), listed_digest);
+        assert_eq!(
+            serde_json::from_value::<EndpointProfile>(explicit_listed)
+                .unwrap()
+                .digest()
+                .unwrap(),
+            listed_digest
+        );
         declared["model_discovery"] = json!("declared");
         endpoint.profile = serde_json::from_value(declared.clone()).unwrap();
         endpoint.profile.validate().unwrap();
         assert_ne!(endpoint.profile.digest().unwrap(), listed_digest);
-        for (workload, capability) in [("text", "chat"), ("embedding", "embedding"), ("video", "video-generation")] {
+        for (workload, capability) in [
+            ("text", "chat"),
+            ("embedding", "embedding"),
+            ("video", "video-generation"),
+        ] {
             endpoint.profile.workload = workload.into();
             endpoint.profile.capabilities = vec![capability.into()];
             assert!(endpoint.profile.validate().is_err());
@@ -670,8 +697,14 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
-            .route("/v1/models", get(|| async { axum::Json(json!({"data":[{"id":"other-model"}]})) }))
-            .route("/malformed/models", get(|| async { axum::Json(json!({"data":[{}]})) }))
+            .route(
+                "/v1/models",
+                get(|| async { axum::Json(json!({"data":[{"id":"other-model"}]})) }),
+            )
+            .route(
+                "/malformed/models",
+                get(|| async { axum::Json(json!({"data":[{}]})) }),
+            )
             .route("/failed/models", get(|| async { StatusCode::BAD_GATEWAY }));
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut endpoint = runtime(&format!("{origin}/v1"), vec![]);
@@ -750,7 +783,9 @@ mod tests {
         for address in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
             assert!(public_ip(address.parse().unwrap()), "{address}");
         }
-        assert!(!public_ip(IpAddr::V4(std::net::Ipv4Addr::new(192, 88, 99, 1))));
+        assert!(!public_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+            192, 88, 99, 1
+        ))));
     }
 
     #[tokio::test]
@@ -760,8 +795,14 @@ mod tests {
         let app = Router::new().route(
             "/v1/audio/speech",
             axum::routing::post(|axum::Json(input): axum::Json<Value>| async move {
-                assert_eq!(input, json!({"model":"google-tts/en", "input":"Hello forest"}));
-                ([("content-type", "audio/mpeg")], b"ID3local-fixture".as_slice())
+                assert_eq!(
+                    input,
+                    json!({"model":"google-tts/en", "input":"Hello forest"})
+                );
+                (
+                    [("content-type", "audio/mpeg")],
+                    b"ID3local-fixture".as_slice(),
+                )
             }),
         );
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -770,16 +811,27 @@ mod tests {
         endpoint.profile.capabilities = vec!["audio-speech".into()];
         endpoint.profile.upstream_model = "google-tts/en".into();
         let root = std::env::temp_dir().join(format!(
-            "forest-speech-contract-{}", crate::cluster::protocol::identifier()
+            "forest-speech-contract-{}",
+            crate::cluster::protocol::identifier()
         ));
         let (sender, _receiver) = mpsc::channel(8);
-        let artifacts = endpoint.media(
-            "audio", json!({"model":"cluster/trial-upstream-audio@1", "input":"Hello forest"}),
-            &root, "job", "attempt", &sender,
-        ).await.unwrap();
+        let artifacts = endpoint
+            .media(
+                "audio",
+                json!({"model":"cluster/trial-upstream-audio@1", "input":"Hello forest"}),
+                &root,
+                "job",
+                "attempt",
+                &sender,
+            )
+            .await
+            .unwrap();
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].format, "mp3");
-        assert_eq!(tokio::fs::read(&artifacts[0].path).await.unwrap(), b"ID3local-fixture");
+        assert_eq!(
+            tokio::fs::read(&artifacts[0].path).await.unwrap(),
+            b"ID3local-fixture"
+        );
         task.abort();
         std::fs::remove_dir_all(root).unwrap();
     }

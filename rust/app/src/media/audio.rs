@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use axum::{
     extract::State,
-    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -147,70 +147,83 @@ pub async fn parse_transcription_form(
     let mut params = TranscriptionParams::default();
     let mut file_found = false;
 
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Malformed multipart form-data: {e}")))?
-    {
+    while let Some(field) = multipart.next_field().await.map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Malformed multipart form-data: {e}"),
+        )
+    })? {
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
             "file" => {
                 let fname = field.file_name().unwrap_or("audio.wav").to_string();
                 let ctype = field.content_type().unwrap_or("audio/wav").to_string();
-                let bytes = field
-                    .bytes()
-                    .await
-                    .map_err(|e| (StatusCode::BAD_REQUEST, format!("Failed reading audio bytes: {e}")))?;
+                let bytes = field.bytes().await.map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!("Failed reading audio bytes: {e}"),
+                    )
+                })?;
                 params.filename = fname;
                 params.content_type = ctype;
                 params.file_bytes = bytes.to_vec();
                 file_found = true;
             }
             "model" => {
-                let text = field
-                    .text()
-                    .await
-                    .map_err(|e| (StatusCode::BAD_REQUEST, format!("Failed reading model: {e}")))?;
+                let text = field.text().await.map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!("Failed reading model: {e}"),
+                    )
+                })?;
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     params.model = trimmed.to_string();
                 }
             }
             "language" => {
-                let text = field
-                    .text()
-                    .await
-                    .map_err(|e| (StatusCode::BAD_REQUEST, format!("Failed reading language: {e}")))?;
+                let text = field.text().await.map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!("Failed reading language: {e}"),
+                    )
+                })?;
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     params.language = Some(trimmed.to_string());
                 }
             }
             "response_format" => {
-                let text = field
-                    .text()
-                    .await
-                    .map_err(|e| (StatusCode::BAD_REQUEST, format!("Failed reading response_format: {e}")))?;
+                let text = field.text().await.map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!("Failed reading response_format: {e}"),
+                    )
+                })?;
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     params.response_format = Some(trimmed.to_string());
                 }
             }
             "prompt" => {
-                let text = field
-                    .text()
-                    .await
-                    .map_err(|e| (StatusCode::BAD_REQUEST, format!("Failed reading prompt: {e}")))?;
+                let text = field.text().await.map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!("Failed reading prompt: {e}"),
+                    )
+                })?;
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     params.prompt = Some(trimmed.to_string());
                 }
             }
             "temperature" => {
-                let text = field
-                    .text()
-                    .await
-                    .map_err(|e| (StatusCode::BAD_REQUEST, format!("Failed reading temperature: {e}")))?;
+                let text = field.text().await.map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!("Failed reading temperature: {e}"),
+                    )
+                })?;
                 if let Ok(t) = text.trim().parse::<f32>() {
                     params.temperature = Some(t);
                 }
@@ -222,7 +235,10 @@ pub async fn parse_transcription_form(
     }
 
     if !file_found || params.file_bytes.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "Missing required field: file".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Missing required field: file".to_string(),
+        ));
     }
 
     Ok(params)
@@ -351,14 +367,19 @@ pub fn parse_multipart_raw(
     }
 
     if !file_found || params.file_bytes.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "Missing required field: file".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Missing required field: file".to_string(),
+        ));
     }
 
     Ok(params)
 }
 
 fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 // ============================================================================
@@ -880,9 +901,7 @@ pub fn resolve_tts_target(
     // 4. Active custom TTS connections (selfhosted-tts, kokoro, melotts) with explicit endpoint
     if let Some(pc) = connections.iter().find(|c| {
         c.is_active
-            && (c.provider == "selfhosted-tts"
-                || c.provider == "kokoro"
-                || c.provider == "melotts")
+            && (c.provider == "selfhosted-tts" || c.provider == "kokoro" || c.provider == "melotts")
             && c.data.base_url.is_some()
     }) {
         let endpoint = build_openai_tts_url(pc.data.base_url.as_deref());
@@ -983,9 +1002,8 @@ pub async fn synthesize_edge_tts(
     }
 
     let html = translator_res.text().await.unwrap_or_default();
-    let (key, token) = extract_bing_tokens(&html).unwrap_or_else(|| {
-        ("123".to_string(), "abc".to_string())
-    });
+    let (key, token) =
+        extract_bing_tokens(&html).unwrap_or_else(|| ("123".to_string(), "abc".to_string()));
 
     // 2. Synthesize via tfettts endpoint
     let escaped_text = text
@@ -1018,13 +1036,16 @@ pub async fn synthesize_edge_tts(
         req_builder = req_builder.header(header::COOKIE, cookie_header);
     }
 
-    let tts_res = req_builder
-        .send()
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Edge-TTS upstream failed: {e}")))?;
+    let tts_res = req_builder.send().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("Edge-TTS upstream failed: {e}"),
+        )
+    })?;
 
     if !tts_res.status().is_success() {
-        let status = StatusCode::from_u16(tts_res.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let status =
+            StatusCode::from_u16(tts_res.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         let err_text = tts_res.text().await.unwrap_or_default();
         return Err((status, format!("Edge-TTS error: {err_text}")));
     }
@@ -1032,7 +1053,12 @@ pub async fn synthesize_edge_tts(
     let audio_bytes = tts_res
         .bytes()
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Failed reading audio bytes: {e}")))?
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Failed reading audio bytes: {e}"),
+            )
+        })?
         .to_vec();
 
     Ok((audio_bytes, "audio/mpeg"))
@@ -1125,21 +1151,18 @@ pub async fn transcriptions_handler(
 
     match target.provider_type {
         AudioProviderType::CloudflareAi => {
-            let mut req_builder = state
-                .proxy
-                .client()
-                .post(&target.endpoint_url)
-                .header(
-                    header::CONTENT_TYPE,
-                    if !params.content_type.is_empty() {
-                        &params.content_type
-                    } else {
-                        "application/octet-stream"
-                    },
-                );
+            let mut req_builder = state.proxy.client().post(&target.endpoint_url).header(
+                header::CONTENT_TYPE,
+                if !params.content_type.is_empty() {
+                    &params.content_type
+                } else {
+                    "application/octet-stream"
+                },
+            );
 
             if let Some(token) = target.api_key.as_deref() {
-                req_builder = req_builder.header(header::AUTHORIZATION, format!("Bearer {}", token));
+                req_builder =
+                    req_builder.header(header::AUTHORIZATION, format!("Bearer {}", token));
             }
 
             let resp = match req_builder.body(params.file_bytes).send().await {
@@ -1153,7 +1176,8 @@ pub async fn transcriptions_handler(
             };
 
             if !resp.status().is_success() {
-                let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+                let status =
+                    StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
                 let err_text = resp.text().await.unwrap_or_default();
                 return error_response(status, &format!("Cloudflare AI error: {err_text}"));
             }
@@ -1169,7 +1193,9 @@ pub async fn transcriptions_handler(
             };
 
             match map_cloudflare_stt_response(&cf_json, params.response_format.as_deref()) {
-                Ok((status, resp_headers, body_bytes)) => (status, resp_headers, body_bytes).into_response(),
+                Ok((status, resp_headers, body_bytes)) => {
+                    (status, resp_headers, body_bytes).into_response()
+                }
                 Err((status, msg)) => error_response(status, &msg),
             }
         }
@@ -1177,7 +1203,8 @@ pub async fn transcriptions_handler(
             let mut req_builder = state.proxy.client().post(&target.endpoint_url);
 
             if let Some(token) = target.api_key.as_deref() {
-                req_builder = req_builder.header(header::AUTHORIZATION, format!("Bearer {}", token));
+                req_builder =
+                    req_builder.header(header::AUTHORIZATION, format!("Bearer {}", token));
             }
             if let Some(custom_hdrs) = target.custom_headers {
                 for (k, v) in custom_hdrs {
@@ -1256,7 +1283,8 @@ pub async fn speech_handler(
                 .header(header::CONTENT_TYPE, "application/json");
 
             if let Some(token) = target.api_key.as_deref() {
-                req_builder = req_builder.header(header::AUTHORIZATION, format!("Bearer {}", token));
+                req_builder =
+                    req_builder.header(header::AUTHORIZATION, format!("Bearer {}", token));
             }
 
             let resp = match req_builder.json(&payload).send().await {
@@ -1270,7 +1298,8 @@ pub async fn speech_handler(
             };
 
             if !resp.status().is_success() {
-                let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+                let status =
+                    StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
                 let err_text = resp.text().await.unwrap_or_default();
                 return error_response(status, &format!("Cloudflare AI TTS error: {err_text}"));
             }
@@ -1279,12 +1308,7 @@ pub async fn speech_handler(
             build_audio_response(bytes, expected_content_type)
         }
         AudioProviderType::EdgeTts => {
-            match synthesize_edge_tts(
-                state.proxy.client(),
-                &req.input,
-                req.voice.as_deref(),
-            )
-            .await
+            match synthesize_edge_tts(state.proxy.client(), &req.input, req.voice.as_deref()).await
             {
                 Ok((bytes, ct)) => build_audio_response(bytes, ct),
                 Err((status, msg)) => error_response(status, &msg),
@@ -1299,7 +1323,8 @@ pub async fn speech_handler(
                 .header(header::CONTENT_TYPE, "application/json");
 
             if let Some(token) = target.api_key.as_deref() {
-                req_builder = req_builder.header(header::AUTHORIZATION, format!("Bearer {}", token));
+                req_builder =
+                    req_builder.header(header::AUTHORIZATION, format!("Bearer {}", token));
             }
             if let Some(custom_hdrs) = target.custom_headers {
                 for (k, v) in custom_hdrs {
@@ -1313,7 +1338,13 @@ pub async fn speech_handler(
                 Ok(r) => r,
                 Err(e) => {
                     tracing::warn!("Upstream TTS request error: {e}, falling back to Edge-TTS");
-                    match synthesize_edge_tts(state.proxy.client(), &req.input, req.voice.as_deref()).await {
+                    match synthesize_edge_tts(
+                        state.proxy.client(),
+                        &req.input,
+                        req.voice.as_deref(),
+                    )
+                    .await
+                    {
                         Ok((bytes, ct)) => return build_audio_response(bytes, ct),
                         Err(_) => {
                             return error_response(
@@ -1326,10 +1357,15 @@ pub async fn speech_handler(
             };
 
             if !resp.status().is_success() {
-                let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+                let status =
+                    StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
                 let err_text = resp.text().await.unwrap_or_default();
-                tracing::warn!("Upstream TTS returned error ({status}): {err_text}, falling back to Edge-TTS");
-                match synthesize_edge_tts(state.proxy.client(), &req.input, req.voice.as_deref()).await {
+                tracing::warn!(
+                    "Upstream TTS returned error ({status}): {err_text}, falling back to Edge-TTS"
+                );
+                match synthesize_edge_tts(state.proxy.client(), &req.input, req.voice.as_deref())
+                    .await
+                {
                     Ok((bytes, ct)) => return build_audio_response(bytes, ct),
                     Err(_) => {
                         return error_response(status, &format!("Upstream TTS error: {err_text}"));
@@ -1394,12 +1430,11 @@ mod tests {
             resp.headers().get(header::CONTENT_TYPE).unwrap(),
             "audio/mpeg"
         );
+        assert_eq!(resp.headers().get(header::CONTENT_LENGTH).unwrap(), "6");
         assert_eq!(
-            resp.headers().get(header::CONTENT_LENGTH).unwrap(),
-            "6"
-        );
-        assert_eq!(
-            resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+            resp.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
             "*"
         );
     }
@@ -1524,10 +1559,7 @@ mod tests {
             headers.get(header::CONTENT_TYPE).unwrap(),
             "text/plain; charset=utf-8"
         );
-        assert_eq!(
-            String::from_utf8(body).unwrap(),
-            "Plain text speech output"
-        );
+        assert_eq!(String::from_utf8(body).unwrap(), "Plain text speech output");
     }
 
     #[test]

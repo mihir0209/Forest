@@ -1,10 +1,10 @@
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PidRecord {
@@ -83,7 +83,12 @@ impl DaemonManager {
         let _ = fs::remove_file(&self.pid_file);
     }
 
-    pub fn start(&self, daemon: bool, host: Option<String>, port: Option<u16>) -> anyhow::Result<()> {
+    pub fn start(
+        &self,
+        daemon: bool,
+        host: Option<String>,
+        port: Option<u16>,
+    ) -> anyhow::Result<()> {
         let port = port.unwrap_or_else(|| {
             std::env::var("PORT")
                 .ok()
@@ -95,7 +100,10 @@ impl DaemonManager {
         // Check if existing daemon is active
         if let Some(rec) = self.read_pid_record() {
             if Self::is_pid_alive(rec.pid) {
-                println!("\x1b[33m!\x1b[0m 9Router is already running (PID: {}, Port: {}).", rec.pid, rec.port);
+                println!(
+                    "\x1b[33m!\x1b[0m 9Router is already running (PID: {}, Port: {}).",
+                    rec.pid, rec.port
+                );
                 println!("  Run '9r status' to inspect or '9r restart' to restart.");
                 return Ok(());
             } else {
@@ -106,14 +114,20 @@ impl DaemonManager {
         // Check if target port is already open and responding
         let test_addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
         if std::net::TcpStream::connect_timeout(&test_addr, Duration::from_millis(150)).is_ok() {
-            println!("\x1b[33m!\x1b[0m 9Router (or another service) is already running on port {}.", port);
+            println!(
+                "\x1b[33m!\x1b[0m 9Router (or another service) is already running on port {}.",
+                port
+            );
             println!("  Run '9r status' to inspect or '9r models' to query the active gateway.");
             return Ok(());
         }
 
         if !daemon {
             // Run in foreground
-            println!("\x1b[36m>\x1b[0m Starting 9Router in foreground on {}:{}...", host_str, port);
+            println!(
+                "\x1b[36m>\x1b[0m Starting 9Router in foreground on {}:{}...",
+                host_str, port
+            );
             // Returning Ok(()) signals main to proceed with Axum server
             return Ok(());
         }
@@ -127,7 +141,10 @@ impl DaemonManager {
             .open(&self.log_file)?;
         let log_err = log_out.try_clone()?;
 
-        println!("\x1b[36m>\x1b[0m Spawning 9Router background daemon on {}:{}...", host_str, port);
+        println!(
+            "\x1b[36m>\x1b[0m Spawning 9Router background daemon on {}:{}...",
+            host_str, port
+        );
 
         let mut cmd = Command::new(&current_exe);
         cmd.arg("run");
@@ -163,7 +180,8 @@ impl DaemonManager {
             if !Self::is_pid_alive(child_pid) {
                 break;
             }
-            if TcpStream::connect_timeout(&target_addr.parse()?, Duration::from_millis(100)).is_ok() {
+            if TcpStream::connect_timeout(&target_addr.parse()?, Duration::from_millis(100)).is_ok()
+            {
                 ready = true;
                 break;
             }
@@ -177,10 +195,16 @@ impl DaemonManager {
             println!("  Logs:     {}", self.log_file.display());
             println!("  Commands: '9r status', '9r logs', '9r stop'");
         } else if Self::is_pid_alive(child_pid) {
-            println!("\x1b[32m\x1b[1m✓\x1b[0m 9Router daemon process spawned (PID: {}). Initializing...", child_pid);
+            println!(
+                "\x1b[32m\x1b[1m✓\x1b[0m 9Router daemon process spawned (PID: {}). Initializing...",
+                child_pid
+            );
             println!("  Logs:     {}", self.log_file.display());
         } else {
-            eprintln!("\x1b[31m\x1b[1mx\x1b[0m 9Router daemon failed to start. Check logs at: {}", self.log_file.display());
+            eprintln!(
+                "\x1b[31m\x1b[1mx\x1b[0m 9Router daemon failed to start. Check logs at: {}",
+                self.log_file.display()
+            );
             self.remove_pid_file();
             std::process::exit(1);
         }
@@ -195,20 +219,28 @@ impl DaemonManager {
                 for test_port in [20128, 20127] {
                     let addr: std::net::SocketAddr = ([127, 0, 0, 1], test_port).into();
                     if TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok() {
-                        println!("\x1b[32m\x1b[1m✓\x1b[0m 9Router is running (foreground or container)");
+                        println!(
+                            "\x1b[32m\x1b[1m✓\x1b[0m 9Router is running (foreground or container)"
+                        );
                         println!("   Port:       {}", test_port);
                         println!("   Endpoint:   http://127.0.0.1:{}", test_port);
                         println!("   Socket:     \x1b[32mActive (Listening)\x1b[0m");
                         return Ok(());
                     }
                 }
-                println!("\x1b[33m•\x1b[0m 9Router is stopped (no PID record found at {}).", self.pid_file.display());
+                println!(
+                    "\x1b[33m•\x1b[0m 9Router is stopped (no PID record found at {}).",
+                    self.pid_file.display()
+                );
                 return Ok(());
             }
         };
 
         if !Self::is_pid_alive(rec.pid) {
-            println!("\x1b[33m•\x1b[0m 9Router is stopped (stale PID {} found; process not running).", rec.pid);
+            println!(
+                "\x1b[33m•\x1b[0m 9Router is stopped (stale PID {} found; process not running).",
+                rec.pid
+            );
             self.remove_pid_file();
             return Ok(());
         }
@@ -230,7 +262,8 @@ impl DaemonManager {
         }
 
         let target_addr = format!("127.0.0.1:{}", rec.port);
-        let socket_open = target_addr.parse::<std::net::SocketAddr>()
+        let socket_open = target_addr
+            .parse::<std::net::SocketAddr>()
             .map(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok())
             .unwrap_or(false);
 
@@ -239,7 +272,14 @@ impl DaemonManager {
         println!("   Port:       {}", rec.port);
         println!("   Endpoint:   http://127.0.0.1:{}", rec.port);
         println!("   Memory:     {}", mem_str);
-        println!("   Socket:     {}", if socket_open { "\x1b[32mActive (Listening)\x1b[0m" } else { "\x1b[33mPending / Closed\x1b[0m" });
+        println!(
+            "   Socket:     {}",
+            if socket_open {
+                "\x1b[32mActive (Listening)\x1b[0m"
+            } else {
+                "\x1b[33mPending / Closed\x1b[0m"
+            }
+        );
         println!("   Started At: {}", rec.started_at);
         println!("   Log File:   {}", self.log_file.display());
         Ok(())
@@ -260,15 +300,23 @@ impl DaemonManager {
             return Ok(());
         }
 
-        println!("\x1b[36m>\x1b[0m Stopping 9Router daemon (PID: {})...", rec.pid);
+        println!(
+            "\x1b[36m>\x1b[0m Stopping 9Router daemon (PID: {})...",
+            rec.pid
+        );
 
         #[cfg(unix)]
         {
-            let _ = Command::new("kill").arg("-15").arg(rec.pid.to_string()).status();
+            let _ = Command::new("kill")
+                .arg("-15")
+                .arg(rec.pid.to_string())
+                .status();
         }
         #[cfg(windows)]
         {
-            let _ = Command::new("taskkill").args(["/PID", &rec.pid.to_string(), "/F"]).status();
+            let _ = Command::new("taskkill")
+                .args(["/PID", &rec.pid.to_string(), "/F"])
+                .status();
         }
 
         // Wait up to 5 seconds for termination
@@ -286,7 +334,10 @@ impl DaemonManager {
             #[cfg(unix)]
             {
                 println!("\x1b[33m!\x1b[0m Process did not exit cleanly; sending SIGKILL...");
-                let _ = Command::new("kill").arg("-9").arg(rec.pid.to_string()).status();
+                let _ = Command::new("kill")
+                    .arg("-9")
+                    .arg(rec.pid.to_string())
+                    .status();
             }
         }
 
@@ -295,7 +346,12 @@ impl DaemonManager {
         Ok(())
     }
 
-    pub fn restart(&self, daemon: bool, host: Option<String>, port: Option<u16>) -> anyhow::Result<()> {
+    pub fn restart(
+        &self,
+        daemon: bool,
+        host: Option<String>,
+        port: Option<u16>,
+    ) -> anyhow::Result<()> {
         println!("\x1b[36m>\x1b[0m Restarting 9Router...");
         let _ = self.stop();
         std::thread::sleep(Duration::from_millis(200));
@@ -304,7 +360,10 @@ impl DaemonManager {
 
     pub fn logs(&self, lines_count: usize, follow: bool) -> anyhow::Result<()> {
         if !self.log_file.exists() {
-            println!("\x1b[33m•\x1b[0m No log file found at {}", self.log_file.display());
+            println!(
+                "\x1b[33m•\x1b[0m No log file found at {}",
+                self.log_file.display()
+            );
             return Ok(());
         }
 
@@ -323,7 +382,10 @@ impl DaemonManager {
         }
 
         if follow {
-            println!("\x1b[2m--- Following {} (Ctrl+C to stop) ---\x1b[0m", self.log_file.display());
+            println!(
+                "\x1b[2m--- Following {} (Ctrl+C to stop) ---\x1b[0m",
+                self.log_file.display()
+            );
             let mut file = File::open(&self.log_file)?;
             file.seek(SeekFrom::End(0))?;
             let mut buffer = String::new();

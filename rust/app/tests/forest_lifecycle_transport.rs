@@ -83,7 +83,8 @@ fn signed(service: &SigningService, action: Action) -> SignedOperation {
             version: None,
             manifest: None,
             sources: BTreeMap::new(),
-        command: None,
+            command: None,
+        transfer: None,
         })
         .unwrap()
 }

@@ -121,7 +121,10 @@ pub fn filter_grep(input: &str) -> Option<String> {
             out.push_str(&format!("  {:>4}: {}\n", num, content.trim()));
         }
         if matches.len() > per_file_max {
-            out.push_str(&format!("  +{} more matches\n", matches.len() - per_file_max));
+            out.push_str(&format!(
+                "  +{} more matches\n",
+                matches.len() - per_file_max
+            ));
         }
         out.push('\n');
     }
@@ -202,7 +205,19 @@ pub fn filter_ls(input: &str) -> Option<String> {
         }
 
         // Skip noise dirs
-        if ["node_modules", ".git", "target", "__pycache__", ".next", "dist", "build", ".cache", ".venv"].contains(&name.as_str()) {
+        if [
+            "node_modules",
+            ".git",
+            "target",
+            "__pycache__",
+            ".next",
+            "dist",
+            "build",
+            ".cache",
+            ".venv",
+        ]
+        .contains(&name.as_str())
+        {
             continue;
         }
 
@@ -253,7 +268,10 @@ pub fn filter_build_output(input: &str) -> Option<String> {
             continue;
         }
 
-        if trimmed.starts_with("error") || trimmed.starts_with("npm ERR!") || trimmed.starts_with("ERROR:") {
+        if trimmed.starts_with("error")
+            || trimmed.starts_with("npm ERR!")
+            || trimmed.starts_with("ERROR:")
+        {
             errors.push(trimmed.to_string());
         } else if trimmed.starts_with("warning") || trimmed.starts_with("npm warn") {
             warnings.push(trimmed.to_string());
@@ -266,7 +284,10 @@ pub fn filter_build_output(input: &str) -> Option<String> {
 
     let mut out = String::new();
     if compiling_count > 0 {
-        out.push_str(&format!("(Processed {} compiling/downloading artifacts)\n\n", compiling_count));
+        out.push_str(&format!(
+            "(Processed {} compiling/downloading artifacts)\n\n",
+            compiling_count
+        ));
     }
     if !errors.is_empty() {
         out.push_str("Errors:\n");

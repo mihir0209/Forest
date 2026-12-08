@@ -19,14 +19,27 @@ pub async fn bridge(
     request: axum::http::Request<Body>,
     next: Next,
 ) -> Response {
-    let path = request.uri().path().strip_prefix("/api").unwrap_or(request.uri().path());
-    let cluster_gemini = path.strip_prefix("/v1beta/models/").is_some_and(|path| percent_encoding::percent_decode_str(path).decode_utf8().is_ok_and(|path| path.starts_with("cluster/")));
+    let path = request
+        .uri()
+        .path()
+        .strip_prefix("/api")
+        .unwrap_or(request.uri().path());
+    let cluster_gemini = path.strip_prefix("/v1beta/models/").is_some_and(|path| {
+        percent_encoding::percent_decode_str(path)
+            .decode_utf8()
+            .is_ok_and(|path| path.starts_with("cluster/"))
+    });
     let response = bridge_inner(state, cluster, request, next).await;
-    if !cluster_gemini || response.status().is_success() { return response; }
+    if !cluster_gemini || response.status().is_success() {
+        return response;
+    }
     let (mut parts, body) = response.into_parts();
     let bytes = to_bytes(body, 65_536).await.unwrap_or_default();
     let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    let message = value.pointer("/error/message").and_then(Value::as_str).unwrap_or("Cluster Gemini request failed");
+    let message = value
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .unwrap_or("Cluster Gemini request failed");
     let status = match parts.status {
         StatusCode::UNAUTHORIZED => "UNAUTHENTICATED",
         StatusCode::FORBIDDEN => "PERMISSION_DENIED",
@@ -38,7 +51,9 @@ pub async fn bridge(
     };
     let body = json!({"error":{"code":parts.status.as_u16(),"status":status,"message":message}});
     parts.headers.remove(header::CONTENT_LENGTH);
-    parts.headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    parts
+        .headers
+        .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
     Response::from_parts(parts, Body::from(body.to_string()))
 }
 
@@ -48,7 +63,10 @@ async fn bridge_inner(
     request: axum::http::Request<Body>,
     next: Next,
 ) -> Response {
-    let storage = request.extensions().get::<super::media_storage::S3Storage>().cloned();
+    let storage = request
+        .extensions()
+        .get::<super::media_storage::S3Storage>()
+        .cloned();
     let path = request.uri().path().to_owned();
     if request.method() == Method::GET && ["/v1/models", "/api/v1/models"].contains(&path.as_str())
     {
@@ -123,32 +141,39 @@ async fn bridge_inner(
         }
     };
     let gemini = if endpoint == "/v1beta/models" {
-        let path = path.strip_prefix("/api").unwrap_or(&path).strip_prefix("/v1beta/models/").unwrap_or_default();
+        let path = path
+            .strip_prefix("/api")
+            .unwrap_or(&path)
+            .strip_prefix("/v1beta/models/")
+            .unwrap_or_default();
         let decoded = percent_encoding::percent_decode_str(path).decode_utf8();
-        let cluster_path = decoded.as_ref().is_ok_and(|path| path.starts_with("cluster/"));
-        match decoded.ok().and_then(|path| crate::v1beta::parse_gemini_model_action(&path).ok()) {
+        let cluster_path = decoded
+            .as_ref()
+            .is_ok_and(|path| path.starts_with("cluster/"));
+        match decoded
+            .ok()
+            .and_then(|path| crate::v1beta::parse_gemini_model_action(&path).ok())
+        {
             Some(parsed) => Some(parsed),
-            None if cluster_path => return api::failure(StatusCode::BAD_REQUEST, "invalid cluster Gemini action"),
-            None => return next.run(axum::http::Request::from_parts(parts, Body::from(bytes))).await,
-        }
-    } else { None };
-    let model = gemini.as_ref().map(|(model, _)| model.as_str()).unwrap_or_else(|| raw["model"].as_str().unwrap_or_default()).to_owned();
-    let model = model.as_str();
-    let owned = if model.starts_with("cluster/") {
-        true
-    } else if cluster.pool.is_some() {
-        match cluster.owns_model(model).await {
-            Ok(owned) => owned,
-            Err(_) => {
-                return api::failure(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "cluster catalogue unavailable",
-                );
+            None if cluster_path => {
+                return api::failure(StatusCode::BAD_REQUEST, "invalid cluster Gemini action");
+            }
+            None => {
+                return next
+                    .run(axum::http::Request::from_parts(parts, Body::from(bytes)))
+                    .await;
             }
         }
     } else {
-        false
+        None
     };
+    let model = gemini
+        .as_ref()
+        .map(|(model, _)| model.as_str())
+        .unwrap_or_else(|| raw["model"].as_str().unwrap_or_default())
+        .to_owned();
+    let model = model.as_str();
+    let owned = model.starts_with("cluster/");
     if !owned {
         return next
             .run(axum::http::Request::from_parts(parts, Body::from(bytes)))
@@ -156,13 +181,20 @@ async fn bridge_inner(
     }
     if let Some((_, action)) = &gemini {
         if *action == crate::v1beta::GeminiAction::CountTokens {
-            return api::failure(StatusCode::BAD_REQUEST, "cluster Gemini supports generateContent and streamGenerateContent");
+            return api::failure(
+                StatusCode::BAD_REQUEST,
+                "cluster Gemini supports generateContent and streamGenerateContent",
+            );
         }
-        if !raw.is_object() { return api::failure(StatusCode::BAD_REQUEST, "Gemini request must be an object"); }
+        if !raw.is_object() {
+            return api::failure(StatusCode::BAD_REQUEST, "Gemini request must be an object");
+        }
         raw["model"] = json!(model);
         raw["stream"] = json!(*action == crate::v1beta::GeminiAction::StreamGenerateContent);
         if let Some(key) = crate::v1beta::extract_gemini_api_key(&parts.headers, &parts.uri) {
-            if let Ok(value) = format!("Bearer {key}").parse() { parts.headers.insert(header::AUTHORIZATION, value); }
+            if let Ok(value) = format!("Bearer {key}").parse() {
+                parts.headers.insert(header::AUTHORIZATION, value);
+            }
         }
     }
     let (actor, key) = match identity(&state, &parts.headers) {
@@ -172,15 +204,30 @@ async fn bridge_inner(
     if let Err(response) = boundary(&parts.headers, true) {
         return response;
     }
-    if state.db.pg_backend().is_some() && super::security::check_boundary(&state.db,&state.config.jwt_secret,&parts.headers,true).is_err() {
-        return api::failure(StatusCode::FORBIDDEN,"origin or CSRF forbidden");
+    if state.db.pg_backend().is_some()
+        && super::security::check_boundary(
+            &state.db,
+            &state.config.jwt_secret,
+            &parts.headers,
+            true,
+        )
+        .is_err()
+    {
+        return api::failure(StatusCode::FORBIDDEN, "origin or CSRF forbidden");
     }
     if let Err(response) = state.rate_limiter.check_ip_headers(&parts.headers) {
         return response;
     }
     if let Some(key) = &key {
-        let gemini_endpoint = gemini.as_ref().map(|(_, action)| format!("/v1beta/models/{model}{}", action.as_suffix()));
-        if let Err(response) = policy(&state, key, model, gemini_endpoint.as_deref().unwrap_or(endpoint)) {
+        let gemini_endpoint = gemini
+            .as_ref()
+            .map(|(_, action)| format!("/v1beta/models/{model}{}", action.as_suffix()));
+        if let Err(response) = policy(
+            &state,
+            key,
+            model,
+            gemini_endpoint.as_deref().unwrap_or(endpoint),
+        ) {
             return response;
         }
     }
@@ -217,6 +264,7 @@ async fn bridge_inner(
         Ok(value) => value,
         Err(error) => return api::failure(StatusCode::BAD_REQUEST, &error),
     };
+    let media_ready = storage.is_some() || super::media_storage::S3Storage::from_env().is_ok();
     let query_format = parts.uri.query().and_then(|query| {
         url::form_urlencoded::parse(query.as_bytes())
             .find(|(key, _)| key == "response_format")
@@ -269,7 +317,7 @@ async fn bridge_inner(
             Err(_) => return api::failure(StatusCode::BAD_REQUEST, "invalid idempotency key"),
         };
         match cluster
-            .submit_guarded(&actor, idempotency, &request, key.as_ref())
+            .submit_guarded(&actor, idempotency, &request, key.as_ref(), media_ready)
             .await
         {
             Ok(job) => job,
@@ -314,7 +362,9 @@ async fn bridge_inner(
         match wait(&cluster, &actor, &id).await {
             Ok(mut result) => {
                 if workload == "audio" {
-                    return super::media::audio_response(&cluster, &actor, &result, &id, storage).await.unwrap_or_else(api::error);
+                    return super::media::audio_response(&cluster, &actor, &result, &id, storage)
+                        .await
+                        .unwrap_or_else(api::error);
                 }
                 if matches!(workload, "text" | "embedding") {
                     if !result.is_object() {
@@ -349,25 +399,6 @@ impl Cluster {
         Ok(row.map(|row| row.get(0)).unwrap_or_default())
     }
 
-    async fn owns_model(&self, model: &str) -> anyhow::Result<bool> {
-        let pool = self
-            .pool
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("cluster requires PostgreSQL"))?;
-        let connection = pool.acquire().await?;
-        Ok(connection
-            .client()
-            .query_one(
-                "SELECT EXISTS(SELECT 1 FROM model_versions WHERE model_id=$1 OR model_id=$2)",
-                &[
-                    &model,
-                    &model.rsplit_once('@').map(|(id, _)| id).unwrap_or(model),
-                ],
-            )
-            .await?
-            .get(0))
-    }
-
     pub(crate) async fn catalogue(&self) -> anyhow::Result<Vec<Value>> {
         let pool = self
             .pool
@@ -377,14 +408,26 @@ impl Cluster {
         let rows = connection.client().query("SELECT model_id,version,workload,manifest_json::text,min_vram_mb,min_disk_bytes,runtime FROM model_versions WHERE NOT deprecated ORDER BY model_id,version", &[]).await?;
         let mut models = Vec::new();
         for row in rows {
-            if row.get::<_, &str>(2) == "embedding" && !["llama.cpp", "openai-compatible"].contains(&row.get::<_, &str>(6)) { continue; }
+            if row.get::<_, &str>(2) == "embedding"
+                && !["llama.cpp", "openai-compatible"].contains(&row.get::<_, &str>(6))
+            {
+                continue;
+            }
             let manifest: Value = serde_json::from_str(row.get(3))?;
-            let cold_vram = if row.get::<_, &str>(6) == "openai-compatible" { 0 } else { row.get::<_, i64>(4).max(1) };
+            let cold_vram = if row.get::<_, &str>(6) == "openai-compatible" {
+                0
+            } else {
+                row.get::<_, i64>(4).max(1)
+            };
             let Ok(execution_vram) = execution_vram(&manifest, cold_vram) else {
                 continue;
             };
             let available: bool = connection.client().query_one("SELECT EXISTS(SELECT 1 FROM worker_models m JOIN workers w ON w.id=m.worker_id JOIN worker_sessions s ON s.session_id=w.active_session_id JOIN worker_credentials c ON c.id=s.credential_id JOIN cluster_master a ON a.singleton AND a.owner_id=s.master_id AND a.renewed_at>now()-interval '20 seconds' WHERE m.model_id=$1 AND m.version=$2 AND m.state='active' AND m.verified_at IS NOT NULL AND w.status='online' AND w.runtime_healthy AND NOT w.drained AND w.last_heartbeat_at>now()-interval '20 seconds' AND s.status='active' AND s.registered AND c.revoked_at IS NULL AND w.disk_free_bytes >= $3::bigint AND w.capacity > COALESCE((SELECT sum(l.slots_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0) AND w.vram_free_mb-COALESCE((SELECT sum(l.vram_mb_reserved) FROM resource_leases l WHERE l.worker_id=w.id AND l.released_at IS NULL AND l.expires_at>now()),0) >= CASE WHEN m.is_loaded THEN $4::bigint ELSE $5::bigint END AND NOT EXISTS(SELECT 1 FROM deployment_targets t WHERE t.worker_id=w.id AND t.status='RUNNING'))", &[&row.get::<_, &str>(0),&row.get::<_, &str>(1),&row.get::<_, i64>(5),&execution_vram,&cold_vram]).await?.get(0);
-            models.push(json!({"id":format!("cluster/{}@{}",row.get::<_, &str>(0),row.get::<_, &str>(1)),"object":"model","owned_by":"cluster","model_id":row.get::<_, &str>(0),"version":row.get::<_, &str>(1),"workload":row.get::<_, &str>(2),"capabilities":manifest["endpoint_profile"]["capabilities"],"available":available}));
+            let inventory = connection.client().query("SELECT m.worker_id FROM worker_models m WHERE m.model_id=$1 AND m.version=$2 AND m.state='active' AND m.verified_at IS NOT NULL ORDER BY m.worker_id", &[&row.get::<_, &str>(0),&row.get::<_, &str>(1)]).await?;
+            let worker_ids: Vec<String> = inventory.iter().map(|entry| entry.get(0)).collect();
+            let media_ready = !matches!(row.get::<_, &str>(2), "image" | "video" | "audio") || super::media_storage::S3Storage::from_env().is_ok();
+            let reason = if !media_ready { "media_storage_unavailable" } else if available { "ready" } else if worker_ids.is_empty() { "no_verified_worker" } else { "workers_offline_busy_or_ineligible" };
+            models.push(json!({"id":format!("cluster/{}@{}",row.get::<_, &str>(0),row.get::<_, &str>(1)),"object":"model","owned_by":"cluster","model_id":row.get::<_, &str>(0),"version":row.get::<_, &str>(1),"workload":row.get::<_, &str>(2),"capabilities":manifest["endpoint_profile"]["capabilities"],"runtime":row.get::<_, &str>(6),"runtime_version":manifest["runtime_version"],"upstream_model":manifest["endpoint_profile"]["upstream_model"],"response_models":manifest["endpoint_profile"]["response_models"],"profile_sha256":manifest["endpoint_profile"]["profile_sha256"],"files":manifest["files"],"worker_ids":worker_ids,"available":available && media_ready,"availability_reason":reason}));
         }
         Ok(models)
     }

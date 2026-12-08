@@ -255,7 +255,10 @@ async fn actual_loopback_comfy_http_ws_image_and_video_flow_matches_prompt_and_m
         let (output, mut progress) = mpsc::channel(8);
         let started = std::time::Instant::now();
         let artifacts=fixture.runtime.execute(&fixture.workflow,&json!({"prompt":" hello\u{0000} world ","seed":7,"steps":2,"size":"512x768","checkpoint":"ignored"}),"job","attempt",output,ExecutionScope::unleased(CancellationToken::new())).await.unwrap();
-        println!("MEDIA_MEASUREMENTS source=real_loopback_comfy_http_ws format={format} execute_to_artifact_ms={}", started.elapsed().as_millis());
+        println!(
+            "MEDIA_MEASUREMENTS source=real_loopback_comfy_http_ws format={format} execute_to_artifact_ms={}",
+            started.elapsed().as_millis()
+        );
         assert_eq!(artifacts.len(), 1);
         assert_eq!(std::fs::read(&artifacts[0].path).unwrap(), bytes);
         assert!(

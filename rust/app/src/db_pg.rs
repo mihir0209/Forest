@@ -19,11 +19,11 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use ring::digest::{digest, SHA256};
+use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use tokio::sync::{mpsc, watch, Notify, Semaphore};
-use tokio_postgres::types::{private::BytesMut, IsNull, ToSql, Type};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, Semaphore, mpsc, watch};
+use tokio_postgres::types::{IsNull, ToSql, Type, private::BytesMut};
 use tokio_postgres::{AsyncMessage, Client, Config as TokioPgConfig, NoTls, Row};
 use tracing::{error, warn};
 
@@ -78,10 +78,7 @@ pub struct TableDef {
 pub static ALL_TABLE_DEFS: &[TableDef] = &[
     TableDef {
         name: "_meta",
-        columns: &[
-            ("key", "TEXT PRIMARY KEY"),
-            ("value", "TEXT NOT NULL"),
-        ],
+        columns: &[("key", "TEXT PRIMARY KEY"), ("value", "TEXT NOT NULL")],
         primary_key: None,
         indexes: &[],
     },
@@ -126,9 +123,7 @@ pub static ALL_TABLE_DEFS: &[TableDef] = &[
             ("updatedAt", "TEXT NOT NULL"),
         ],
         primary_key: None,
-        indexes: &[
-            "CREATE INDEX IF NOT EXISTS idx_pn_type ON providerNodes(type)",
-        ],
+        indexes: &["CREATE INDEX IF NOT EXISTS idx_pn_type ON providerNodes(type)"],
     },
     TableDef {
         name: "proxyPools",
@@ -201,9 +196,7 @@ pub static ALL_TABLE_DEFS: &[TableDef] = &[
             ("updatedAt", "TEXT NOT NULL"),
         ],
         primary_key: None,
-        indexes: &[
-            "CREATE INDEX IF NOT EXISTS idx_combo_name ON combos(name)",
-        ],
+        indexes: &["CREATE INDEX IF NOT EXISTS idx_combo_name ON combos(name)"],
     },
     TableDef {
         name: "kv",
@@ -213,9 +206,7 @@ pub static ALL_TABLE_DEFS: &[TableDef] = &[
             ("value", "TEXT NOT NULL"),
         ],
         primary_key: Some("PRIMARY KEY (scope, key)"),
-        indexes: &[
-            "CREATE INDEX IF NOT EXISTS idx_kv_scope ON kv(scope)",
-        ],
+        indexes: &["CREATE INDEX IF NOT EXISTS idx_kv_scope ON kv(scope)"],
     },
     TableDef {
         name: "usageHistory",
@@ -248,10 +239,7 @@ pub static ALL_TABLE_DEFS: &[TableDef] = &[
     },
     TableDef {
         name: "usageDaily",
-        columns: &[
-            ("dateKey", "TEXT PRIMARY KEY"),
-            ("data", "TEXT NOT NULL"),
-        ],
+        columns: &[("dateKey", "TEXT PRIMARY KEY"), ("data", "TEXT NOT NULL")],
         primary_key: None,
         indexes: &[],
     },
@@ -317,7 +305,11 @@ pub fn data_dir_schema(data_dir: Option<&str>) -> Option<String> {
         return None;
     }
     let digest = digest(&SHA256, dir.as_bytes());
-    let hex: String = digest.as_ref().iter().map(|b| format!("{:02x}", b)).collect();
+    let hex: String = digest
+        .as_ref()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect();
     Some(format!("nr_{}", &hex[..16]))
 }
 
@@ -352,10 +344,18 @@ pub fn build_create_table_sql_postgres(def: &TableDef) -> String {
     for (col_name, col_type) in def.columns {
         if is_identity && col_type.to_ascii_uppercase().ends_with("AUTOINCREMENT") {
             // Identity column already carries PRIMARY KEY
-            columns.push(format!("{} {}", pg_ident(col_name), pg_column_type(col_type)));
+            columns.push(format!(
+                "{} {}",
+                pg_ident(col_name),
+                pg_column_type(col_type)
+            ));
             continue;
         }
-        columns.push(format!("{} {}", pg_ident(col_name), pg_column_type(col_type)));
+        columns.push(format!(
+            "{} {}",
+            pg_ident(col_name),
+            pg_column_type(col_type)
+        ));
     }
 
     if let Some(pk) = def.primary_key {
@@ -429,8 +429,14 @@ pub fn build_create_index_sql_postgres(statement: &str) -> String {
         }
         if tokens.len() == 1 {
             quoted_cols.push(pg_ident(tokens[0]));
-        } else if tokens.len() == 2 && (tokens[1].eq_ignore_ascii_case("ASC") || tokens[1].eq_ignore_ascii_case("DESC")) {
-            quoted_cols.push(format!("{} {}", pg_ident(tokens[0]), tokens[1].to_ascii_uppercase()));
+        } else if tokens.len() == 2
+            && (tokens[1].eq_ignore_ascii_case("ASC") || tokens[1].eq_ignore_ascii_case("DESC"))
+        {
+            quoted_cols.push(format!(
+                "{} {}",
+                pg_ident(tokens[0]),
+                tokens[1].to_ascii_uppercase()
+            ));
         } else {
             quoted_cols.push(trimmed.to_string());
         }
@@ -459,17 +465,27 @@ pub fn build_postgres_schema_statements() -> Vec<String> {
 /// Additive migration statements to bring older database schemas up to date idempotently.
 pub fn build_migration_statements() -> Vec<String> {
     vec![
-        r#"ALTER TABLE "combos" ADD COLUMN IF NOT EXISTS "strategy" TEXT DEFAULT 'fallback'"#.to_string(),
-        r#"ALTER TABLE "combos" ADD COLUMN IF NOT EXISTS "matchRules" TEXT DEFAULT '[]'"#.to_string(),
-        r#"ALTER TABLE "combos" ADD COLUMN IF NOT EXISTS "customPrompt" TEXT DEFAULT ''"#.to_string(),
-        r#"ALTER TABLE "usageHistory" ADD COLUMN IF NOT EXISTS "cachedTokens" INTEGER DEFAULT 0"#.to_string(),
-        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "budgetUsd" DOUBLE PRECISION"#.to_string(),
-        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "budgetResetHours" DOUBLE PRECISION"#.to_string(),
-        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "budgetWindowStartedAt" TEXT"#.to_string(),
-        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "billingMode" TEXT DEFAULT 'credits'"#.to_string(),
+        r#"ALTER TABLE "combos" ADD COLUMN IF NOT EXISTS "strategy" TEXT DEFAULT 'fallback'"#
+            .to_string(),
+        r#"ALTER TABLE "combos" ADD COLUMN IF NOT EXISTS "matchRules" TEXT DEFAULT '[]'"#
+            .to_string(),
+        r#"ALTER TABLE "combos" ADD COLUMN IF NOT EXISTS "customPrompt" TEXT DEFAULT ''"#
+            .to_string(),
+        r#"ALTER TABLE "usageHistory" ADD COLUMN IF NOT EXISTS "cachedTokens" INTEGER DEFAULT 0"#
+            .to_string(),
+        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "budgetUsd" DOUBLE PRECISION"#
+            .to_string(),
+        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "budgetResetHours" DOUBLE PRECISION"#
+            .to_string(),
+        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "budgetWindowStartedAt" TEXT"#
+            .to_string(),
+        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "billingMode" TEXT DEFAULT 'credits'"#
+            .to_string(),
         r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "byokProvider" TEXT"#.to_string(),
-        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "regenerateVersion" INTEGER DEFAULT 0"#.to_string(),
-        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "metadata" TEXT DEFAULT '{}'"#.to_string(),
+        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "regenerateVersion" INTEGER DEFAULT 0"#
+            .to_string(),
+        r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "metadata" TEXT DEFAULT '{}'"#
+            .to_string(),
         r#"ALTER TABLE "apiKeys" ADD COLUMN IF NOT EXISTS "updatedAt" TEXT"#.to_string(),
     ]
 }
@@ -497,7 +513,11 @@ pub fn conflict_columns(table: &str) -> Vec<String> {
             if let Some(start) = pk.find('(') {
                 if let Some(end) = pk.rfind(')') {
                     let cols = &pk[start + 1..end];
-                    return cols.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+                    return cols
+                        .split(',')
+                        .map(|c| c.trim().to_string())
+                        .filter(|c| !c.is_empty())
+                        .collect();
                 }
             }
         }
@@ -512,7 +532,10 @@ pub fn conflict_columns(table: &str) -> Vec<String> {
 pub fn primary_key_for_row(table: &str, row: &HashMap<String, Value>) -> String {
     let keys = conflict_columns(table);
     if keys.is_empty() {
-        return row.get("id").map(|v| v.to_string()).unwrap_or_else(|| "default".to_string());
+        return row
+            .get("id")
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "default".to_string());
     }
     keys.iter()
         .map(|k| {
@@ -580,7 +603,11 @@ pub fn build_select_sql(table: &str, columns: &[&str]) -> String {
     let cols = if columns.is_empty() {
         "*".to_string()
     } else {
-        columns.iter().map(|c| pg_ident(c)).collect::<Vec<_>>().join(", ")
+        columns
+            .iter()
+            .map(|c| pg_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     format!("SELECT {} FROM {}", cols, pg_ident(table))
 }
@@ -647,7 +674,8 @@ impl PgConfig {
         }
 
         let schema = data_dir_schema(data_dir);
-        let effective_connection_string = Self::compute_effective_connection_string(conn_str, schema.as_deref());
+        let effective_connection_string =
+            Self::compute_effective_connection_string(conn_str, schema.as_deref());
 
         let max_connections = max_pool.unwrap_or_else(|| {
             std::env::var("DB_POOL_MAX")
@@ -669,13 +697,16 @@ impl PgConfig {
     }
 
     fn init(conn_str: String, data_dir: Option<String>) -> Self {
-        let force_ssl = std::env::var("DB_SSL").map(|v| v == "true").unwrap_or(false);
+        let force_ssl = std::env::var("DB_SSL")
+            .map(|v| v == "true")
+            .unwrap_or(false);
         let max_connections = std::env::var("DB_POOL_MAX")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(5);
         let schema = data_dir_schema(data_dir.as_deref());
-        let effective_connection_string = Self::compute_effective_connection_string(&conn_str, schema.as_deref());
+        let effective_connection_string =
+            Self::compute_effective_connection_string(&conn_str, schema.as_deref());
 
         Self {
             connection_string: conn_str,
@@ -704,7 +735,10 @@ impl PgConfig {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
             query_pairs.push(("options".to_string(), options_val));
-            parsed_url.query_pairs_mut().clear().extend_pairs(query_pairs);
+            parsed_url
+                .query_pairs_mut()
+                .clear()
+                .extend_pairs(query_pairs);
             parsed_url.to_string()
         } else {
             // Not a URL (e.g. key-value string or unix socket DSN). Leave as is.
@@ -850,10 +884,16 @@ pub fn translate_sqlite_to_postgres(sql: &str) -> String {
 
     // Handle INSERT OR REPLACE / INSERT OR IGNORE dialect differences
     let mut translated = out;
-    if translated.to_ascii_uppercase().starts_with("INSERT OR REPLACE INTO ") {
+    if translated
+        .to_ascii_uppercase()
+        .starts_with("INSERT OR REPLACE INTO ")
+    {
         translated = translated.replacen("INSERT OR REPLACE INTO ", "INSERT INTO ", 1);
         translated = translated.replacen("insert or replace into ", "INSERT INTO ", 1);
-    } else if translated.to_ascii_uppercase().starts_with("INSERT OR IGNORE INTO ") {
+    } else if translated
+        .to_ascii_uppercase()
+        .starts_with("INSERT OR IGNORE INTO ")
+    {
         translated = translated.replacen("INSERT OR IGNORE INTO ", "INSERT INTO ", 1);
         translated = translated.replacen("insert or ignore into ", "INSERT INTO ", 1);
         if !translated.to_ascii_uppercase().contains("ON CONFLICT") {
@@ -1019,7 +1059,11 @@ impl PgMemoryAdapter {
     }
 
     /// Update in-memory cache for a single row without enqueueing a write-behind item.
-    pub fn upsert_cached_row(&self, table: &str, row: HashMap<String, Value>) -> Result<(), String> {
+    pub fn upsert_cached_row(
+        &self,
+        table: &str,
+        row: HashMap<String, Value>,
+    ) -> Result<(), String> {
         let pk_key = primary_key_for_row(table, &row);
         let mut tables = self.tables.write().map_err(|e| e.to_string())?;
         let list = tables.entry(table.to_string()).or_default();
@@ -1057,7 +1101,11 @@ impl PgMemoryAdapter {
     }
 
     /// Delete a row from in-memory cache without enqueueing a write-behind item.
-    pub fn delete_cached_row(&self, table: &str, keys: &HashMap<String, Value>) -> Result<(), String> {
+    pub fn delete_cached_row(
+        &self,
+        table: &str,
+        keys: &HashMap<String, Value>,
+    ) -> Result<(), String> {
         let pk_key = primary_key_for_row(table, keys);
         let mut tables = self.tables.write().map_err(|e| e.to_string())?;
         let mut pk_guard = self.pk_index.write().map_err(|e| e.to_string())?;
@@ -1137,16 +1185,15 @@ impl PgMemoryAdapter {
     pub fn get_row_by_pk(&self, table: &str, pk: &str) -> Option<HashMap<String, Value>> {
         let pk_guard = self.pk_index.read().ok()?;
         let table_pks = pk_guard.get(table)?;
-        let idx = table_pks.get(pk)
-            .or_else(|| {
-                let cols = conflict_columns(table);
-                if cols.len() == 1 {
-                    let formatted = format!("{}:{}", cols[0], pk);
-                    table_pks.get(&formatted)
-                } else {
-                    None
-                }
-            })?;
+        let idx = table_pks.get(pk).or_else(|| {
+            let cols = conflict_columns(table);
+            if cols.len() == 1 {
+                let formatted = format!("{}:{}", cols[0], pk);
+                table_pks.get(&formatted)
+            } else {
+                None
+            }
+        })?;
         let tables = self.tables.read().ok()?;
         tables.get(table)?.get(*idx).cloned()
     }
@@ -1160,12 +1207,16 @@ impl PgMemoryAdapter {
     }
 
     /// Get a single row by matching column key-value pairs from in-memory tier.
-    pub fn get_row(&self, table: &str, key_values: &[(&str, &Value)]) -> Option<HashMap<String, Value>> {
+    pub fn get_row(
+        &self,
+        table: &str,
+        key_values: &[(&str, &Value)],
+    ) -> Option<HashMap<String, Value>> {
         let tables = self.tables.read().ok()?;
         let list = tables.get(table)?;
-        list.iter().find(|row| {
-            key_values.iter().all(|(k, v)| row.get(*k) == Some(*v))
-        }).cloned()
+        list.iter()
+            .find(|row| key_values.iter().all(|(k, v)| row.get(*k) == Some(*v)))
+            .cloned()
     }
 
     /// Get all rows for a table from in-memory tier.
@@ -1215,7 +1266,10 @@ impl PgMemoryAdapter {
                     let mut cols: Vec<&str> = row.keys().map(|s| s.as_str()).collect();
                     cols.sort(); // Stable column order
                     let sql = build_upsert_sql(table, &cols);
-                    let params: Vec<Value> = cols.iter().map(|c| row.get(*c).cloned().unwrap_or(Value::Null)).collect();
+                    let params: Vec<Value> = cols
+                        .iter()
+                        .map(|c| row.get(*c).cloned().unwrap_or(Value::Null))
+                        .collect();
                     results.push((sql, params));
                 }
                 PgWriteOp::Delete { table, keys } => {
@@ -1255,7 +1309,10 @@ impl PgMemoryAdapter {
             .cloned()
             .collect();
 
-        let pending_keys: HashSet<String> = merged.iter().map(|r| primary_key_for_row(table, r)).collect();
+        let pending_keys: HashSet<String> = merged
+            .iter()
+            .map(|r| primary_key_for_row(table, r))
+            .collect();
 
         for remote in remote_rows {
             let pk = primary_key_for_row(table, &remote);
@@ -1265,7 +1322,9 @@ impl PgMemoryAdapter {
         }
 
         *current_list = merged;
-        if let (Ok(mut pk_guard), Ok(mut ak_guard)) = (self.pk_index.write(), self.api_key_index.write()) {
+        if let (Ok(mut pk_guard), Ok(mut ak_guard)) =
+            (self.pk_index.write(), self.api_key_index.write())
+        {
             Self::rebuild_table_indexes_locked(table, current_list, &mut pk_guard, &mut ak_guard);
         }
         if let Ok(mut dirty) = self.dirty_tables.write() {
@@ -1495,7 +1554,8 @@ impl Drop for PgRuntimeGuard {
 
 /// Builds a shared rustls ClientConfig using webpki-roots + ring crypto provider.
 fn build_rustls_client_config() -> anyhow::Result<rustls::ClientConfig> {
-    let root_store = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let root_store =
+        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -1513,17 +1573,29 @@ fn build_tokio_pg_config(cfg: &PgConfig) -> anyhow::Result<(TokioPgConfig, bool)
     pg_cfg.connect_timeout(cfg.connection_timeout);
 
     let local = if !pg_cfg.get_hostaddrs().is_empty() {
-        pg_cfg.get_hostaddrs().iter().all(std::net::IpAddr::is_loopback)
+        pg_cfg
+            .get_hostaddrs()
+            .iter()
+            .all(std::net::IpAddr::is_loopback)
     } else {
-        !pg_cfg.get_hosts().is_empty() && pg_cfg.get_hosts().iter().all(|host| match host {
-            tokio_postgres::config::Host::Tcp(name) => name.eq_ignore_ascii_case("localhost")
-                || name.parse::<std::net::IpAddr>().map(|address| address.is_loopback()).unwrap_or(false),
-            #[cfg(unix)]
-            tokio_postgres::config::Host::Unix(_) => true,
-        })
+        !pg_cfg.get_hosts().is_empty()
+            && pg_cfg.get_hosts().iter().all(|host| match host {
+                tokio_postgres::config::Host::Tcp(name) => {
+                    name.eq_ignore_ascii_case("localhost")
+                        || name
+                            .parse::<std::net::IpAddr>()
+                            .map(|address| address.is_loopback())
+                            .unwrap_or(false)
+                }
+                #[cfg(unix)]
+                tokio_postgres::config::Host::Unix(_) => true,
+            })
     };
     let explicit_disable = pg_cfg.get_ssl_mode() == tokio_postgres::config::SslMode::Disable;
-    anyhow::ensure!(!explicit_disable || (local && !cfg.force_ssl), "Unverified plaintext PostgreSQL is only allowed for explicit local development connections");
+    anyhow::ensure!(
+        !explicit_disable || (local && !cfg.force_ssl),
+        "Unverified plaintext PostgreSQL is only allowed for explicit local development connections"
+    );
     let use_tls = !explicit_disable;
     if use_tls {
         pg_cfg.ssl_mode(tokio_postgres::config::SslMode::Require);
@@ -1567,7 +1639,9 @@ async fn connect_raw_client(cfg: &PgConfig, apply_search_path: bool) -> anyhow::
                 client
                     .batch_execute(&format!("SET search_path TO {}", pg_ident(schema)))
                     .await
-                    .map_err(|e| anyhow::anyhow!("Failed to set search_path to {}: {}", schema, e))?;
+                    .map_err(|e| {
+                        anyhow::anyhow!("Failed to set search_path to {}: {}", schema, e)
+                    })?;
             }
         }
     }
@@ -1708,12 +1782,13 @@ impl PgLivePool {
                     }
                 }
                 let config = self.config.clone();
-                let mut task = ConnectTask(self.runtime_handle().spawn(async move {
-                    connect_raw_client(&config, true).await
-                }));
-                (&mut task.0)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("Postgres connection task aborted: {}", error))??
+                let mut task = ConnectTask(
+                    self.runtime_handle()
+                        .spawn(async move { connect_raw_client(&config, true).await }),
+                );
+                (&mut task.0).await.map_err(|error| {
+                    anyhow::anyhow!("Postgres connection task aborted: {}", error)
+                })??
             }
         };
 
@@ -1739,7 +1814,11 @@ impl PgLivePool {
                     conn.mark_broken();
                 }
                 self.manager.record_query_failure();
-                Err(anyhow::anyhow!("Postgres query failed: {} | SQL: {}", e, sql))
+                Err(anyhow::anyhow!(
+                    "Postgres query failed: {} | SQL: {}",
+                    e,
+                    sql
+                ))
             }
         }
     }
@@ -1762,7 +1841,11 @@ impl PgLivePool {
                     conn.mark_broken();
                 }
                 self.manager.record_query_failure();
-                Err(anyhow::anyhow!("Postgres query_opt failed: {} | SQL: {}", e, sql))
+                Err(anyhow::anyhow!(
+                    "Postgres query_opt failed: {} | SQL: {}",
+                    e,
+                    sql
+                ))
             }
         }
     }
@@ -1781,7 +1864,11 @@ impl PgLivePool {
                     conn.mark_broken();
                 }
                 self.manager.record_query_failure();
-                Err(anyhow::anyhow!("Postgres execute failed: {} | SQL: {}", e, sql))
+                Err(anyhow::anyhow!(
+                    "Postgres execute failed: {} | SQL: {}",
+                    e,
+                    sql
+                ))
             }
         }
     }
@@ -1885,7 +1972,11 @@ impl PgPoolHandle {
                     conn.mark_broken();
                 }
                 self.record_failure();
-                Err(anyhow::anyhow!("Postgres query failed: {} | SQL: {}", e, sql))
+                Err(anyhow::anyhow!(
+                    "Postgres query failed: {} | SQL: {}",
+                    e,
+                    sql
+                ))
             }
         }
     }
@@ -1904,7 +1995,11 @@ impl PgPoolHandle {
                     conn.mark_broken();
                 }
                 self.record_failure();
-                Err(anyhow::anyhow!("Postgres query_opt failed: {} | SQL: {}", e, sql))
+                Err(anyhow::anyhow!(
+                    "Postgres query_opt failed: {} | SQL: {}",
+                    e,
+                    sql
+                ))
             }
         }
     }
@@ -1923,7 +2018,11 @@ impl PgPoolHandle {
                     conn.mark_broken();
                 }
                 self.record_failure();
-                Err(anyhow::anyhow!("Postgres execute failed: {} | SQL: {}", e, sql))
+                Err(anyhow::anyhow!(
+                    "Postgres execute failed: {} | SQL: {}",
+                    e,
+                    sql
+                ))
             }
         }
     }
@@ -2005,7 +2104,13 @@ impl PgBackend {
             .as_deref()
             .unwrap_or("public")
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect::<String>();
         let notify_channel = format!("nr_inv_{}", schema_label);
 
@@ -2179,7 +2284,9 @@ impl PgBackend {
             let driver = tokio::spawn(async move {
                 let mut conn_pin = std::pin::pin!(connection);
                 loop {
-                    match futures_util::future::poll_fn(|cx| conn_pin.as_mut().poll_message(cx)).await {
+                    match futures_util::future::poll_fn(|cx| conn_pin.as_mut().poll_message(cx))
+                        .await
+                    {
                         Some(Ok(AsyncMessage::Notification(n))) => {
                             let _ = tx.send(n.payload().to_string());
                         }
@@ -2213,7 +2320,9 @@ impl PgBackend {
             let driver = tokio::spawn(async move {
                 let mut conn_pin = std::pin::pin!(connection);
                 loop {
-                    match futures_util::future::poll_fn(|cx| conn_pin.as_mut().poll_message(cx)).await {
+                    match futures_util::future::poll_fn(|cx| conn_pin.as_mut().poll_message(cx))
+                        .await
+                    {
                         Some(Ok(AsyncMessage::Notification(n))) => {
                             let _ = tx.send(n.payload().to_string());
                         }
@@ -2246,7 +2355,9 @@ impl PgBackend {
 
     fn handle_notify_payload(stale: &Arc<AtomicU64>, backend: &Weak<Self>, payload: &str) {
         if payload == "cluster:job" {
-            if let Some(backend) = backend.upgrade() { let _ = backend.cluster_events_tx.send(()); }
+            if let Some(backend) = backend.upgrade() {
+                let _ = backend.cluster_events_tx.send(());
+            }
             return;
         }
         Self::mark_table_stale_from_notify(stale, payload);
@@ -2508,7 +2619,10 @@ impl PgBackend {
 
     pub fn record_request_detail(&self, detail: RequestDetail) {
         if let Err(e) = self.detail_tx.try_send(PgDetailMsg::Record(detail)) {
-            warn!("Postgres requestDetails write-behind queue full or closed: {}", e);
+            warn!(
+                "Postgres requestDetails write-behind queue full or closed: {}",
+                e
+            );
         }
     }
 
@@ -2611,8 +2725,8 @@ impl PgBackend {
                     r#"SELECT "data" FROM "settings" WHERE "id" = 1"#.to_string(),
                     Vec::new(),
                 )?;
-                let parsed = row
-                    .and_then(|r| serde_json::from_str::<Value>(&pg_col_str(&r, 0)).ok());
+                let parsed =
+                    row.and_then(|r| serde_json::from_str::<Value>(&pg_col_str(&r, 0)).ok());
                 self.apply_hydrated_settings(parsed);
             }
             "apiKeys" => {
@@ -2819,7 +2933,10 @@ impl PgBackend {
         m.insert("id".to_string(), json!(k.id));
         m.insert("key".to_string(), json!(k.key));
         m.insert("name".to_string(), json!(k.name));
-        m.insert("isActive".to_string(), json!(if k.is_active { 1 } else { 0 }));
+        m.insert(
+            "isActive".to_string(),
+            json!(if k.is_active { 1 } else { 0 }),
+        );
         m.insert("createdAt".to_string(), json!(k.created_at));
         m
     }
@@ -2847,7 +2964,10 @@ impl PgBackend {
         m.insert("id".to_string(), json!(c.id));
         m.insert("provider".to_string(), json!(c.provider));
         m.insert("authType".to_string(), json!(c.auth_type));
-        m.insert("isActive".to_string(), json!(if c.is_active { 1 } else { 0 }));
+        m.insert(
+            "isActive".to_string(),
+            json!(if c.is_active { 1 } else { 0 }),
+        );
         m
     }
 
@@ -2904,7 +3024,10 @@ impl PgBackend {
     fn proxy_pool_to_map(p: &ProxyPool) -> HashMap<String, Value> {
         let mut m = HashMap::new();
         m.insert("id".to_string(), json!(p.id));
-        m.insert("isActive".to_string(), json!(if p.is_active { 1 } else { 0 }));
+        m.insert(
+            "isActive".to_string(),
+            json!(if p.is_active { 1 } else { 0 }),
+        );
         m
     }
 
@@ -3210,8 +3333,10 @@ impl PgBackend {
         let rows = self.pool.query(sql, params)?;
         let mut list = Vec::with_capacity(rows.len());
         for row in &rows {
-            let before = pg_col_opt_str(row, 10).and_then(|s| serde_json::from_str::<Value>(&s).ok());
-            let after = pg_col_opt_str(row, 11).and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            let before =
+                pg_col_opt_str(row, 10).and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            let after =
+                pg_col_opt_str(row, 11).and_then(|s| serde_json::from_str::<Value>(&s).ok());
             let metadata = pg_col_opt_str(row, 12)
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                 .unwrap_or_else(|| json!({}));
@@ -4089,7 +4214,10 @@ impl PgBackend {
 
         let mut out = Vec::new();
         for k in keys {
-            let u = usage_by_key.get(&k.key).copied().unwrap_or((0, 0, 0, 0, 0.0));
+            let u = usage_by_key
+                .get(&k.key)
+                .copied()
+                .unwrap_or((0, 0, 0, 0, 0.0));
             let masked = if k.key.len() > 11 {
                 format!("{}...{}", &k.key[..7], &k.key[k.key.len() - 4..])
             } else {
@@ -4141,10 +4269,10 @@ impl PgBackend {
                 }
             }
         }
-        if let Ok(rows) = self
-            .pool
-            .query(r#"SELECT "id" FROM "providerNodes""#.to_string(), Vec::new())
-        {
+        if let Ok(rows) = self.pool.query(
+            r#"SELECT "id" FROM "providerNodes""#.to_string(),
+            Vec::new(),
+        ) {
             for r in &rows {
                 if let Some(id) = pg_col_opt_str(r, 0) {
                     provider_set.insert(id);
@@ -4576,10 +4704,7 @@ impl PgBackend {
     pub fn load_plans(&self) -> anyhow::Result<Vec<Plan>> {
         let exists = self
             .pool
-            .query_opt(
-                "SELECT to_regclass('plans')::text".to_string(),
-                Vec::new(),
-            )?
+            .query_opt("SELECT to_regclass('plans')::text".to_string(), Vec::new())?
             .and_then(|r| pg_col_opt_str(&r, 0))
             .is_some();
         if !exists {
@@ -4646,7 +4771,8 @@ impl PgBackend {
 
         let mut provider_nodes = Vec::new();
         for r in &self.pool.query(
-            r#"SELECT "id", "type", "name", "data", "createdAt", "updatedAt" FROM "providerNodes""#.to_string(),
+            r#"SELECT "id", "type", "name", "data", "createdAt", "updatedAt" FROM "providerNodes""#
+                .to_string(),
             Vec::new(),
         )? {
             let mut obj: serde_json::Map<String, Value> =
@@ -4675,7 +4801,10 @@ impl PgBackend {
         }
 
         let mut api_keys = Vec::new();
-        for r in &self.pool.query(Self::api_key_select_sql().to_string(), Vec::new())? {
+        for r in &self
+            .pool
+            .query(Self::api_key_select_sql().to_string(), Vec::new())?
+        {
             let k = Self::row_to_api_key(r);
             let created_at = k.created_at.clone();
             api_keys.push(json!({
@@ -4737,10 +4866,10 @@ impl PgBackend {
         let mut mitm_alias = serde_json::Map::new();
         let mut pricing = serde_json::Map::new();
 
-        for r in &self
-            .pool
-            .query(r#"SELECT "scope", "key", "value" FROM "kv""#.to_string(), Vec::new())?
-        {
+        for r in &self.pool.query(
+            r#"SELECT "scope", "key", "value" FROM "kv""#.to_string(),
+            Vec::new(),
+        )? {
             let scope = pg_col_str(r, 0);
             let key = pg_col_str(r, 1);
             let val: Value = serde_json::from_str(&pg_col_str(r, 2)).unwrap_or(Value::Null);
@@ -5238,8 +5367,16 @@ mod tests {
     fn test_build_migration_statements() {
         let migrations = build_migration_statements();
         assert_eq!(migrations.len(), 12);
-        assert!(migrations.iter().any(|m| m.contains("ADD COLUMN IF NOT EXISTS \"strategy\"")));
-        assert!(migrations.iter().any(|m| m.contains("ADD COLUMN IF NOT EXISTS \"budgetUsd\" DOUBLE PRECISION")));
+        assert!(
+            migrations
+                .iter()
+                .any(|m| m.contains("ADD COLUMN IF NOT EXISTS \"strategy\""))
+        );
+        assert!(
+            migrations
+                .iter()
+                .any(|m| m.contains("ADD COLUMN IF NOT EXISTS \"budgetUsd\" DOUBLE PRECISION"))
+        );
     }
 
     #[test]
@@ -5310,12 +5447,19 @@ mod tests {
     #[test]
     fn test_pg_config_effective_url() {
         let base_url = "postgres://user:pass@localhost:5432/routerdb?sslmode=require";
-        let effective = PgConfig::compute_effective_connection_string(base_url, Some("nr_abc12345"));
-        assert!(effective.contains("options=-c+search_path%3Dnr_abc12345") || effective.contains("options=-c%20search_path%3Dnr_abc12345"));
+        let effective =
+            PgConfig::compute_effective_connection_string(base_url, Some("nr_abc12345"));
+        assert!(
+            effective.contains("options=-c+search_path%3Dnr_abc12345")
+                || effective.contains("options=-c%20search_path%3Dnr_abc12345")
+        );
         assert!(effective.contains("sslmode=require"));
 
         // No schema -> unchanged
-        assert_eq!(PgConfig::compute_effective_connection_string(base_url, None), base_url);
+        assert_eq!(
+            PgConfig::compute_effective_connection_string(base_url, None),
+            base_url
+        );
 
         let cfg = PgConfig::new(base_url, Some("/test/dir"), false, Some(10)).unwrap();
         assert_eq!(cfg.max_connections, 10);
@@ -5325,18 +5469,42 @@ mod tests {
 
     #[test]
     fn cluster_pg_tls_defaults_are_verified_and_plaintext_is_local_only() {
-        for url in ["postgres://db.example.test/router", "postgres://localhost/router", "host=db.example.test dbname=router sslmode=prefer"] {
+        for url in [
+            "postgres://db.example.test/router",
+            "postgres://localhost/router",
+            "host=db.example.test dbname=router sslmode=prefer",
+        ] {
             let config = PgConfig::new(url, None, false, None).unwrap();
             let (parsed, tls) = build_tokio_pg_config(&config).unwrap();
             assert!(tls);
-            assert_eq!(parsed.get_ssl_mode(), tokio_postgres::config::SslMode::Require);
+            assert_eq!(
+                parsed.get_ssl_mode(),
+                tokio_postgres::config::SslMode::Require
+            );
         }
-        let config = PgConfig::new("postgres://127.0.0.1/router?sslmode=disable", None, false, None).unwrap();
+        let config = PgConfig::new(
+            "postgres://127.0.0.1/router?sslmode=disable",
+            None,
+            false,
+            None,
+        )
+        .unwrap();
         assert!(!build_tokio_pg_config(&config).unwrap().1);
-        for url in ["postgres://db.example.test/router?sslmode=disable", "host=localhost,db.example.test dbname=router sslmode=disable"] {
-            assert!(build_tokio_pg_config(&PgConfig::new(url, None, false, None).unwrap()).is_err());
+        for url in [
+            "postgres://db.example.test/router?sslmode=disable",
+            "host=localhost,db.example.test dbname=router sslmode=disable",
+        ] {
+            assert!(
+                build_tokio_pg_config(&PgConfig::new(url, None, false, None).unwrap()).is_err()
+            );
         }
-        let forced = PgConfig::new("postgres://localhost/router?sslmode=disable", None, true, None).unwrap();
+        let forced = PgConfig::new(
+            "postgres://localhost/router?sslmode=disable",
+            None,
+            true,
+            None,
+        )
+        .unwrap();
         assert!(build_tokio_pg_config(&forced).is_err());
     }
 
@@ -5349,7 +5517,10 @@ mod tests {
             "host=localhost,db.example.test dbname=postgres sslmode=disable",
         ] {
             let config = PgConfig::new(connection, None, false, None).unwrap();
-            assert!(build_tokio_pg_config(&config).is_err(), "accepted remote destination: {connection}");
+            assert!(
+                build_tokio_pg_config(&config).is_err(),
+                "accepted remote destination: {connection}"
+            );
         }
         for connection in [
             "hostaddr=127.0.0.1 user=forest dbname=postgres sslmode=disable",
@@ -5358,9 +5529,18 @@ mod tests {
             "hostaddr=127.0.0.1,::1 dbname=postgres sslmode=disable",
         ] {
             let config = PgConfig::new(connection, None, false, None).unwrap();
-            assert!(!build_tokio_pg_config(&config).unwrap().1, "rejected loopback destination: {connection}");
+            assert!(
+                !build_tokio_pg_config(&config).unwrap().1,
+                "rejected loopback destination: {connection}"
+            );
         }
-        let config = PgConfig::new("host=localhost hostaddr=203.0.113.10 dbname=postgres", None, false, None).unwrap();
+        let config = PgConfig::new(
+            "host=localhost hostaddr=203.0.113.10 dbname=postgres",
+            None,
+            false,
+            None,
+        )
+        .unwrap();
         assert!(build_tokio_pg_config(&config).unwrap().1);
     }
 
@@ -5457,16 +5637,30 @@ mod tests {
         del_key.insert("id".to_string(), json!("key-123"));
         adapter.delete_row("apiKeys", del_key).unwrap();
         assert_eq!(adapter.queue_len(), 1);
-        assert!(adapter.get_row("apiKeys", &[("id", &json!("key-123"))]).is_none());
+        assert!(
+            adapter
+                .get_row("apiKeys", &[("id", &json!("key-123"))])
+                .is_none()
+        );
     }
 
     #[test]
     fn test_deterministic_vs_transient_errors() {
-        assert!(PgMemoryAdapter::is_deterministic_error("ERROR: duplicate key value violates unique constraint"));
-        assert!(PgMemoryAdapter::is_deterministic_error("ERROR: null value in column \"provider\" violates not-null constraint"));
-        assert!(PgMemoryAdapter::is_deterministic_error("ERROR: invalid input syntax for type integer: \"abc\""));
-        assert!(!PgMemoryAdapter::is_deterministic_error("connection reset by peer"));
-        assert!(!PgMemoryAdapter::is_deterministic_error("could not connect to server: Connection refused"));
+        assert!(PgMemoryAdapter::is_deterministic_error(
+            "ERROR: duplicate key value violates unique constraint"
+        ));
+        assert!(PgMemoryAdapter::is_deterministic_error(
+            "ERROR: null value in column \"provider\" violates not-null constraint"
+        ));
+        assert!(PgMemoryAdapter::is_deterministic_error(
+            "ERROR: invalid input syntax for type integer: \"abc\""
+        ));
+        assert!(!PgMemoryAdapter::is_deterministic_error(
+            "connection reset by peer"
+        ));
+        assert!(!PgMemoryAdapter::is_deterministic_error(
+            "could not connect to server: Connection refused"
+        ));
     }
 
     #[test]

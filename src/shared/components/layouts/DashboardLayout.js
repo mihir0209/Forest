@@ -39,15 +39,17 @@ export default function DashboardLayout({ children }) {
   ));
   const pathname = usePathname();
   const [sessionChecked, setSessionChecked] = useState(false);
+  const [clusterEnabled, setClusterEnabled] = useState(false);
   useEffect(() => {
     let active = true;
     fetch("/api/auth/status", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) { window.location.assign("/login"); return; }
       const session = await response.json();
-      if (session.authMode === "cluster" && (pathname === "/dashboard" || session.role !== "admin")) {
+      if (session.authMode === "cluster" && session.role !== "admin") {
         window.location.assign(session.role === "user" ? "/cluster/chat" : "/cluster");
         return;
       }
+      if (active) setClusterEnabled(session.authMode === "cluster");
       if (session.csrf_token) {
         const restore = installClusterCsrfFetch(session.csrf_token);
         if (active) window.clusterCsrfRestore = restore;
@@ -127,7 +129,7 @@ export default function DashboardLayout({ children }) {
 
       {/* Sidebar - Desktop */}
       <div className="hidden lg:flex">
-        <Sidebar collapsed={sidebarCollapsed} onToggleCollapse={toggleSidebar} />
+        <Sidebar collapsed={sidebarCollapsed} onToggleCollapse={toggleSidebar} showCluster={clusterEnabled} />
       </div>
 
       {/* Sidebar - Mobile */}
@@ -136,7 +138,7 @@ export default function DashboardLayout({ children }) {
           sidebarOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <Sidebar onClose={() => setSidebarOpen(false)} />
+        <Sidebar onClose={() => setSidebarOpen(false)} showCluster={clusterEnabled} />
       </div>
 
       {/* Main content */}

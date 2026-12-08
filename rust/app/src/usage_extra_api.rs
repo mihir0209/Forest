@@ -6,27 +6,27 @@ use std::time::{Duration, Instant};
 
 use async_stream::stream;
 use axum::{
+    Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use dashmap::DashMap;
 use futures_util::StreamExt;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::auth;
 use crate::db::{ApiKey, Combo, Database, ProviderConnection, ProviderNode};
 use crate::proxy_pools::generate_uuid;
 use crate::responses::{normalize_responses_request, responses_to_chat_request};
-use crate::routes::{chat_completions_handler, options_handler, AppState};
+use crate::routes::{AppState, chat_completions_handler, options_handler};
 use crate::token_refresh::{extract_refresh_token, refresh_oauth_token};
 use crate::translator::{
-    claude_to_openai_request, openai_to_claude_request, ChatCompletionRequest, ClaudeMessageRequest,
+    ChatCompletionRequest, ClaudeMessageRequest, claude_to_openai_request, openai_to_claude_request,
 };
 
 // ============================================================================
@@ -129,11 +129,7 @@ fn registry() -> &'static RegistryIndex {
                 keys.push(p.ui_alias.as_str());
             }
             for m in &p.models {
-                let kind = m
-                    .kind
-                    .as_deref()
-                    .unwrap_or("llm")
-                    .to_string();
+                let kind = m.kind.as_deref().unwrap_or("llm").to_string();
                 for k in &keys {
                     static_kind_by_full_id.insert(format!("{}/{}", k, m.id), kind.clone());
                 }
@@ -344,10 +340,7 @@ fn parse_reset_time(val: Option<&Value>) -> Option<String> {
         }
         if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
             if let Some(dt) = d.and_hms_opt(0, 0, 0) {
-                return Some(
-                    dt.and_utc()
-                        .to_rfc3339_opts(SecondsFormat::Millis, true),
-                );
+                return Some(dt.and_utc().to_rfc3339_opts(SecondsFormat::Millis, true));
             }
         }
     }
@@ -419,7 +412,11 @@ fn conn_needs_refresh(conn: &ProviderConnection) -> bool {
         return dt.with_timezone(&Utc) <= Utc::now() + chrono::Duration::seconds(300);
     }
     if let Ok(ts) = exp_raw.parse::<i64>() {
-        let ms = if ts < 1_000_000_000_000 { ts * 1000 } else { ts };
+        let ms = if ts < 1_000_000_000_000 {
+            ts * 1000
+        } else {
+            ts
+        };
         if let Some(dt) = DateTime::from_timestamp_millis(ms) {
             return dt <= Utc::now() + chrono::Duration::seconds(300);
         }
@@ -473,7 +470,9 @@ async fn refresh_connection_if_needed(
         if conn_access_token(&latest).is_some() && !force {
             return Ok(latest);
         }
-        return Err("Failed to refresh credentials. Please re-authorize the connection.".to_string());
+        return Err(
+            "Failed to refresh credentials. Please re-authorize the connection.".to_string(),
+        );
     }
 
     let client = build_usage_http_client(state, &latest);
@@ -487,10 +486,14 @@ async fn refresh_connection_if_needed(
         return Ok(latest);
     }
 
-    let err_msg = res.error.unwrap_or_else(|| "Credential refresh failed".to_string());
+    let err_msg = res
+        .error
+        .unwrap_or_else(|| "Credential refresh failed".to_string());
     let lower = err_msg.to_ascii_lowercase();
     if lower.contains("invalid_grant") || lower.contains("reused") || lower.contains("revoked") {
-        return Err("Refresh token invalid or reused. Please re-authorize the connection.".to_string());
+        return Err(
+            "Refresh token invalid or reused. Please re-authorize the connection.".to_string(),
+        );
     }
 
     if !force && conn_access_token(&latest).is_some() {
@@ -635,9 +638,18 @@ fn enrich_usage_stats_from_sqlite(db: &Database, stats: &mut Value) {
                         });
                     if let Some(obj) = entry.as_object_mut() {
                         let prev_r = obj.get("requests").and_then(|v| v.as_i64()).unwrap_or(0);
-                        let prev_p = obj.get("promptTokens").and_then(|v| v.as_i64()).unwrap_or(0);
-                        let prev_c = obj.get("completionTokens").and_then(|v| v.as_i64()).unwrap_or(0);
-                        let prev_ca = obj.get("cachedTokens").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let prev_p = obj
+                            .get("promptTokens")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        let prev_c = obj
+                            .get("completionTokens")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        let prev_ca = obj
+                            .get("cachedTokens")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
                         let prev_cost = obj.get("cost").and_then(|v| v.as_f64()).unwrap_or(0.0);
                         obj.insert("requests".to_string(), json!(prev_r + reqs));
                         obj.insert("promptTokens".to_string(), json!(prev_p + pt));
@@ -958,7 +970,8 @@ fn query_api_key_daily_usage(
     let to_day = to.map(|s| &s[..s.len().min(10)]);
     if let Ok(mut stmt) = guard.prepare("SELECT dateKey, data FROM usageDaily ORDER BY dateKey ASC")
     {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        if let Ok(rows) =
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         {
             for (date_key, data_str) in rows.flatten() {
                 if let Some(fd) = from_day {
@@ -981,10 +994,8 @@ fn query_api_key_daily_usage(
                             if ak.get("apiKey").and_then(|v| v.as_str()) == Some(api_key_secret) {
                                 requests +=
                                     ak.get("requests").and_then(|v| v.as_i64()).unwrap_or(0);
-                                tokens_in += ak
-                                    .get("promptTokens")
-                                    .and_then(|v| v.as_i64())
-                                    .unwrap_or(0);
+                                tokens_in +=
+                                    ak.get("promptTokens").and_then(|v| v.as_i64()).unwrap_or(0);
                                 tokens_out += ak
                                     .get("completionTokens")
                                     .and_then(|v| v.as_i64())
@@ -1047,7 +1058,8 @@ pub async fn usage_connection_handler(
 
     let is_oauth = connection.auth_type == "oauth";
     let is_apikey_auth = connection.auth_type == "apikey" || connection.auth_type == "api_key";
-    let is_apikey_eligible = is_apikey_auth && USAGE_APIKEY_PROVIDERS.contains(&connection.provider.as_str());
+    let is_apikey_eligible =
+        is_apikey_auth && USAGE_APIKEY_PROVIDERS.contains(&connection.provider.as_str());
     let is_lease = connection.auth_type == "mcode-lease";
 
     if !is_oauth && !is_apikey_eligible && !is_lease {
@@ -1114,7 +1126,9 @@ async fn fetch_usage_for_provider(
         }
         "deepseek" => fetch_deepseek_usage(&client, api_key.as_deref()).await,
         "groq" => fetch_groq_usage(&client, api_key.as_deref()).await,
-        "kimi" => fetch_kimi_usage(&client, conn, access_token.as_deref(), api_key.as_deref()).await,
+        "kimi" => {
+            fetch_kimi_usage(&client, conn, access_token.as_deref(), api_key.as_deref()).await
+        }
         "opencode-go" | "opencode-zen" => {
             fetch_opencode_usage(&client, &conn.provider, api_key.as_deref()).await
         }
@@ -1308,9 +1322,7 @@ async fn fetch_claude_usage(
     }
 
     let stale = if !force {
-        claude_usage_cache()
-            .get(token)
-            .map(|h| h.result.clone())
+        claude_usage_cache().get(token).map(|h| h.result.clone())
     } else {
         None
     };
@@ -1367,7 +1379,10 @@ async fn fetch_claude_usage(
                     .get("plan")
                     .and_then(|v| v.as_str())
                     .unwrap_or("Unknown");
-                let org_name = settings.get("organization_name").cloned().unwrap_or(Value::Null);
+                let org_name = settings
+                    .get("organization_name")
+                    .cloned()
+                    .unwrap_or(Value::Null);
                 if let Some(org_id) = settings.get("organization_id").and_then(|v| v.as_str()) {
                     let u_url = format!(
                         "https://api.anthropic.com/v1/organizations/{}/usage",
@@ -1411,18 +1426,15 @@ async fn fetch_claude_usage(
         }
     }
 
-    Ok(stale.unwrap_or_else(|| {
-        json!({ "message": "Claude connected. Usage API requires admin permissions." })
-    }))
+    Ok(stale.unwrap_or_else(
+        || json!({ "message": "Claude connected. Usage API requires admin permissions." }),
+    ))
 }
 
 pub fn parse_codex_usage_payload(data: &Value) -> Value {
     let format_window = |w: &Value| {
-        let used = to_finite_f64(
-            w.get("used_percent").or_else(|| w.get("percent_used")),
-            0.0,
-        )
-        .clamp(0.0, 100.0);
+        let used = to_finite_f64(w.get("used_percent").or_else(|| w.get("percent_used")), 0.0)
+            .clamp(0.0, 100.0);
         let reset = w
             .get("reset_at")
             .or_else(|| w.get("resets_at"))
@@ -1436,39 +1448,40 @@ pub fn parse_codex_usage_payload(data: &Value) -> Value {
         })
     };
 
-    let append_windows = |quotas: &mut serde_json::Map<String, Value>, prefix: &str, snap: Option<&Value>| {
-        let Some(snap) = snap else { return };
-        let rl = snap
-            .get("rate_limit")
-            .filter(|v| v.is_object())
-            .unwrap_or(snap);
-        if let Some(primary) = rl
-            .get("primary_window")
-            .or_else(|| rl.get("primary"))
-            .or_else(|| snap.get("primary_window"))
-            .or_else(|| snap.get("primary"))
-        {
-            let key = if prefix.is_empty() {
-                "session".to_string()
-            } else {
-                format!("{}_session", prefix)
-            };
-            quotas.insert(key, format_window(primary));
-        }
-        if let Some(secondary) = rl
-            .get("secondary_window")
-            .or_else(|| rl.get("secondary"))
-            .or_else(|| snap.get("secondary_window"))
-            .or_else(|| snap.get("secondary"))
-        {
-            let key = if prefix.is_empty() {
-                "weekly".to_string()
-            } else {
-                format!("{}_weekly", prefix)
-            };
-            quotas.insert(key, format_window(secondary));
-        }
-    };
+    let append_windows =
+        |quotas: &mut serde_json::Map<String, Value>, prefix: &str, snap: Option<&Value>| {
+            let Some(snap) = snap else { return };
+            let rl = snap
+                .get("rate_limit")
+                .filter(|v| v.is_object())
+                .unwrap_or(snap);
+            if let Some(primary) = rl
+                .get("primary_window")
+                .or_else(|| rl.get("primary"))
+                .or_else(|| snap.get("primary_window"))
+                .or_else(|| snap.get("primary"))
+            {
+                let key = if prefix.is_empty() {
+                    "session".to_string()
+                } else {
+                    format!("{}_session", prefix)
+                };
+                quotas.insert(key, format_window(primary));
+            }
+            if let Some(secondary) = rl
+                .get("secondary_window")
+                .or_else(|| rl.get("secondary"))
+                .or_else(|| snap.get("secondary_window"))
+                .or_else(|| snap.get("secondary"))
+            {
+                let key = if prefix.is_empty() {
+                    "weekly".to_string()
+                } else {
+                    format!("{}_weekly", prefix)
+                };
+                quotas.insert(key, format_window(secondary));
+            }
+        };
 
     let normal_rl = data
         .get("rate_limit")
@@ -1619,7 +1632,10 @@ async fn fetch_github_usage(
 
     if !resp.status().is_success() {
         let err = resp.text().await.unwrap_or_default();
-        return Err(format!("Failed to fetch GitHub usage: GitHub API error: {}", err));
+        return Err(format!(
+            "Failed to fetch GitHub usage: GitHub API error: {}",
+            err
+        ));
     }
 
     let data: Value = resp
@@ -1635,7 +1651,10 @@ async fn fetch_github_usage(
             };
             let entitlement = obj.get("entitlement").and_then(|v| v.as_i64()).unwrap_or(0);
             let remaining = obj.get("remaining").and_then(|v| v.as_i64()).unwrap_or(0);
-            let unlimited = obj.get("unlimited").and_then(|v| v.as_bool()).unwrap_or(false);
+            let unlimited = obj
+                .get("unlimited")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             json!({
                 "used": entitlement - remaining,
                 "total": entitlement,
@@ -1763,7 +1782,9 @@ async fn fetch_gemini_cli_usage(
             let Some(model_id) = b.get("modelId").and_then(|v| v.as_str()) else {
                 continue;
             };
-            if b.get("remainingFraction").is_none() || b.get("remainingFraction") == Some(&Value::Null) {
+            if b.get("remainingFraction").is_none()
+                || b.get("remainingFraction") == Some(&Value::Null)
+            {
                 continue;
             }
             let frac = to_finite_f64(b.get("remainingFraction"), 0.0);
@@ -1805,7 +1826,11 @@ async fn fetch_antigravity_usage(
         .await
     {
         Ok(r) => r,
-        Err(e) => return Ok(json!({ "message": format!("Antigravity quota error: {}", e), "quotas": {} })),
+        Err(e) => {
+            return Ok(
+                json!({ "message": format!("Antigravity quota error: {}", e), "quotas": {} }),
+            );
+        }
     };
 
     if resp.status() == reqwest::StatusCode::FORBIDDEN {
@@ -1874,7 +1899,9 @@ async fn fetch_kiro_usage(
         .await
     {
         Ok(r) => r,
-        Err(e) => return Ok(json!({ "message": format!("Kiro usage error: {}", e), "quotas": {} })),
+        Err(e) => {
+            return Ok(json!({ "message": format!("Kiro usage error: {}", e), "quotas": {} }));
+        }
     };
 
     if !resp.status().is_success() {
@@ -1895,10 +1922,22 @@ async fn fetch_kiro_usage(
                 .or_else(|| item.get("resourceType"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("Credits");
-            let used = to_finite_f64(item.get("currentUsageWithPrecision").or_else(|| item.get("currentUsage")), 0.0);
-            let total = to_finite_f64(item.get("usageLimitWithPrecision").or_else(|| item.get("usageLimit")), 0.0);
+            let used = to_finite_f64(
+                item.get("currentUsageWithPrecision")
+                    .or_else(|| item.get("currentUsage")),
+                0.0,
+            );
+            let total = to_finite_f64(
+                item.get("usageLimitWithPrecision")
+                    .or_else(|| item.get("usageLimit")),
+                0.0,
+            );
             let remaining = (total - used).max(0.0);
-            let rem_pct = if total > 0.0 { (remaining / total) * 100.0 } else { 0.0 };
+            let rem_pct = if total > 0.0 {
+                (remaining / total) * 100.0
+            } else {
+                0.0
+            };
             quotas.insert(
                 name.to_string(),
                 json!({
@@ -1937,7 +1976,10 @@ pub fn parse_glm_quota_response(payload: &Value) -> Value {
             continue;
         }
         let used_pct = to_finite_f64(limit.get("percentage"), 0.0);
-        let reset_ms = limit.get("nextResetTime").and_then(|v| v.as_i64()).unwrap_or(0);
+        let reset_ms = limit
+            .get("nextResetTime")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
         let remaining = (100.0 - used_pct).max(0.0);
         let unit = limit.get("unit").and_then(|v| v.as_i64()).unwrap_or(0);
         let number = limit.get("number").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -2109,7 +2151,9 @@ async fn fetch_deepseek_usage(
     api_key: Option<&str>,
 ) -> Result<Value, String> {
     let Some(key) = api_key.filter(|s| !s.is_empty()) else {
-        return Ok(json!({ "message": "DeepSeek API key not available. Add a key to view usage." }));
+        return Ok(
+            json!({ "message": "DeepSeek API key not available. Add a key to view usage." }),
+        );
     };
 
     let resp = match client
@@ -2121,7 +2165,9 @@ async fn fetch_deepseek_usage(
         .await
     {
         Ok(r) => r,
-        Err(e) => return Ok(json!({ "plan": "DeepSeek", "message": format!("DeepSeek error: {}", e) })),
+        Err(e) => {
+            return Ok(json!({ "plan": "DeepSeek", "message": format!("DeepSeek error: {}", e) }));
+        }
     };
 
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED
@@ -2152,7 +2198,8 @@ async fn fetch_deepseek_usage(
                 continue;
             }
             let total = to_finite_f64(
-                item.get("total_balance").or_else(|| item.get("totalBalance")),
+                item.get("total_balance")
+                    .or_else(|| item.get("totalBalance")),
                 0.0,
             )
             .max(0.0);
@@ -2208,7 +2255,9 @@ async fn fetch_groq_usage(
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED
         || resp.status() == reqwest::StatusCode::FORBIDDEN
     {
-        return Ok(json!({ "plan": "Groq", "message": "Groq authentication failed. Check the API key." }));
+        return Ok(
+            json!({ "plan": "Groq", "message": "Groq authentication failed. Check the API key." }),
+        );
     }
     if !resp.status().is_success() {
         return Ok(json!({
@@ -2230,7 +2279,10 @@ async fn fetch_groq_usage(
         }))
     };
 
-    if let Some(q) = read_pair("x-ratelimit-limit-requests", "x-ratelimit-remaining-requests") {
+    if let Some(q) = read_pair(
+        "x-ratelimit-limit-requests",
+        "x-ratelimit-remaining-requests",
+    ) {
         quotas.insert("Requests".to_string(), q);
     }
     if let Some(q) = read_pair("x-ratelimit-limit-tokens", "x-ratelimit-remaining-tokens") {
@@ -2332,7 +2384,9 @@ async fn fetch_opencode_usage(
         .await
     {
         Ok(r) => r,
-        Err(e) => return Ok(json!({ "plan": label, "message": format!("{} error: {}", label, e) })),
+        Err(e) => {
+            return Ok(json!({ "plan": label, "message": format!("{} error: {}", label, e) }));
+        }
     };
 
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
@@ -2350,7 +2404,11 @@ async fn fetch_opencode_usage(
 
     let data: Value = resp.json().await.unwrap_or_default();
     let mut quotas = serde_json::Map::new();
-    for (k, title) in [("rolling", "Rolling"), ("weekly", "Weekly"), ("monthly", "Monthly")] {
+    for (k, title) in [
+        ("rolling", "Rolling"),
+        ("weekly", "Weekly"),
+        ("monthly", "Monthly"),
+    ] {
         if let Some(win) = data.get(k).and_then(|v| v.as_object()) {
             let pct = to_finite_f64(win.get("usagePercent").or_else(|| win.get("percent")), 0.0)
                 .clamp(0.0, 100.0);
@@ -2409,7 +2467,11 @@ async fn fetch_ollama_usage(
             ("weekly", "Weekly (7d)"),
             ("monthly", "Monthly"),
         ] {
-            if let Some(ratio) = limits.get(k).and_then(|w| w.get("usage")).and_then(|v| v.as_f64()) {
+            if let Some(ratio) = limits
+                .get(k)
+                .and_then(|w| w.get("usage"))
+                .and_then(|v| v.as_f64())
+            {
                 let used_pct = (ratio.clamp(0.0, 1.0) * 100.0).round();
                 quotas.insert(
                     label.to_string(),
@@ -2569,7 +2631,9 @@ async fn fetch_codebuddy_usage(
     token: Option<&str>,
 ) -> Result<Value, String> {
     let Some(tok) = token.filter(|s| !s.is_empty()) else {
-        return Ok(json!({ "message": format!("CodeBuddy ({}) credential not available.", provider) }));
+        return Ok(
+            json!({ "message": format!("CodeBuddy ({}) credential not available.", provider) }),
+        );
     };
 
     let url = if provider == "codebuddy-intl" {
@@ -2624,7 +2688,11 @@ async fn fetch_qoder_usage(
         .await
     {
         Ok(r) => r,
-        Err(e) => return Ok(json!({ "message": format!("Qoder connected. Unable to fetch usage: {}", e) })),
+        Err(e) => {
+            return Ok(
+                json!({ "message": format!("Qoder connected. Unable to fetch usage: {}", e) }),
+            );
+        }
     };
 
     if !resp.status().is_success() {
@@ -2637,10 +2705,8 @@ async fn fetch_qoder_usage(
     let expires_at_ms = body.get("expiresAt").and_then(|v| v.as_i64());
     let never_expires = expires_at_ms == Some(253402214400000);
     let reset_at = match expires_at_ms {
-        Some(ms) if ms > 0 && !never_expires => {
-            DateTime::from_timestamp_millis(ms)
-                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
-        }
+        Some(ms) if ms > 0 && !never_expires => DateTime::from_timestamp_millis(ms)
+            .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
         _ => None,
     };
 
@@ -2657,7 +2723,10 @@ async fn fetch_qoder_usage(
 
     let mut quotas = serde_json::Map::new();
     quotas.insert("user".to_string(), map_q(body.get("userQuota")));
-    quotas.insert("organization".to_string(), map_q(body.get("orgResourcePackage")));
+    quotas.insert(
+        "organization".to_string(),
+        map_q(body.get("orgResourcePackage")),
+    );
 
     let add_on_total = to_finite_f64(body.get("addOnQuota").and_then(|v| v.get("total")), 0.0);
     if add_on_total > 0.0 {
@@ -2689,7 +2758,9 @@ async fn fetch_synthetic_usage(
     api_key: Option<&str>,
 ) -> Result<Value, String> {
     let Some(key) = api_key.filter(|s| !s.is_empty()) else {
-        return Ok(json!({ "message": "Synthetic API key not available. Add a key to view usage." }));
+        return Ok(
+            json!({ "message": "Synthetic API key not available. Add a key to view usage." }),
+        );
     };
 
     let resp = match client
@@ -2701,7 +2772,9 @@ async fn fetch_synthetic_usage(
         .await
     {
         Ok(r) => r,
-        Err(e) => return Ok(json!({ "plan": "Synthetic", "message": format!("Synthetic error: {}", e) })),
+        Err(e) => {
+            return Ok(json!({ "plan": "Synthetic", "message": format!("Synthetic error: {}", e) }));
+        }
     };
 
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED
@@ -2790,7 +2863,11 @@ async fn fetch_zed_usage(
     let data: Value = resp.json().await.unwrap_or_default();
     let plan = data
         .get("plan")
-        .and_then(|p| p.get("plan_v3").or_else(|| p.get("plan_v2")).or_else(|| p.get("plan")))
+        .and_then(|p| {
+            p.get("plan_v3")
+                .or_else(|| p.get("plan_v2"))
+                .or_else(|| p.get("plan"))
+        })
         .and_then(|v| v.as_str())
         .unwrap_or("Zed");
     Ok(json!({ "plan": plan, "quotas": {}, "raw": data }))
@@ -2882,8 +2959,16 @@ async fn fetch_grok_cli_usage(
 
     let data: Value = resp.json().await.unwrap_or_default();
     let cfg = data.get("config");
-    let cap = to_finite_f64(cfg.and_then(|c| c.get("onDemandCap")).and_then(|v| v.get("val")), 0.0);
-    let used = to_finite_f64(cfg.and_then(|c| c.get("onDemandUsed")).and_then(|v| v.get("val")), 0.0);
+    let cap = to_finite_f64(
+        cfg.and_then(|c| c.get("onDemandCap"))
+            .and_then(|v| v.get("val")),
+        0.0,
+    );
+    let used = to_finite_f64(
+        cfg.and_then(|c| c.get("onDemandUsed"))
+            .and_then(|v| v.get("val")),
+        0.0,
+    );
     let mut quotas = serde_json::Map::new();
     if cap > 0.0 {
         let rem_pct = ((cap - used).max(0.0) / cap) * 100.0;
@@ -2906,7 +2991,9 @@ async fn fetch_commandcode_usage(
     api_key: Option<&str>,
 ) -> Result<Value, String> {
     let Some(key) = api_key.filter(|s| !s.is_empty()) else {
-        return Ok(json!({ "message": "Command Code API key not available. Add a key to view usage." }));
+        return Ok(
+            json!({ "message": "Command Code API key not available. Add a key to view usage." }),
+        );
     };
     let resp = match client
         .get("https://api.commandcode.ai/alpha/whoami?limits=1")
@@ -2917,7 +3004,11 @@ async fn fetch_commandcode_usage(
         .await
     {
         Ok(r) => r,
-        Err(e) => return Ok(json!({ "plan": "Command Code", "message": format!("Command Code error: {}", e) })),
+        Err(e) => {
+            return Ok(
+                json!({ "plan": "Command Code", "message": format!("Command Code error: {}", e) }),
+            );
+        }
     };
 
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED
@@ -2943,7 +3034,9 @@ async fn fetch_xiaomi_mimo_usage(
     token: Option<&str>,
 ) -> Result<Value, String> {
     let Some(key) = token.filter(|s| !s.is_empty()) else {
-        return Ok(json!({ "message": "Xiaomi MiMo Desktop not connected. Add credentials to view usage." }));
+        return Ok(
+            json!({ "message": "Xiaomi MiMo Desktop not connected. Add credentials to view usage." }),
+        );
     };
 
     let resp = match client
@@ -2956,7 +3049,11 @@ async fn fetch_xiaomi_mimo_usage(
         .await
     {
         Ok(r) => r,
-        Err(e) => return Ok(json!({ "plan": "Xiaomi MiMo Desktop", "message": format!("Usage error: {}", e) })),
+        Err(e) => {
+            return Ok(
+                json!({ "plan": "Xiaomi MiMo Desktop", "message": format!("Usage error: {}", e) }),
+            );
+        }
     };
 
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
@@ -3215,7 +3312,12 @@ fn resolve_codex_connection(
         .load_provider_connections()
         .ok()
         .and_then(|list| list.into_iter().find(|c| c.id == connection_id))
-        .ok_or_else(|| json_response(StatusCode::NOT_FOUND, json!({ "error": "Connection not found" })))?;
+        .ok_or_else(|| {
+            json_response(
+                StatusCode::NOT_FOUND,
+                json!({ "error": "Connection not found" }),
+            )
+        })?;
 
     if conn.provider != "codex" {
         return Err(json_response(
@@ -3248,7 +3350,9 @@ async fn fetch_codex_reset_credits(
     conn: &ProviderConnection,
 ) -> Result<Value, String> {
     let Some(token) = conn_access_token(conn) else {
-        return Err("No Codex access token available. Please re-authorize the connection.".to_string());
+        return Err(
+            "No Codex access token available. Please re-authorize the connection.".to_string(),
+        );
     };
 
     let mut req = client
@@ -3272,16 +3376,21 @@ async fn fetch_codex_reset_credits(
             .or_else(|| data.get("error"))
             .or_else(|| data.get("detail"))
             .and_then(|v| {
-                v.as_str()
-                    .map(ToString::to_string)
-                    .or_else(|| v.get("message").and_then(|m| m.as_str()).map(ToString::to_string))
+                v.as_str().map(ToString::to_string).or_else(|| {
+                    v.get("message")
+                        .and_then(|m| m.as_str())
+                        .map(ToString::to_string)
+                })
             })
-            .unwrap_or_else(|| format!("Codex reset credits API unavailable ({}).", status.as_u16()));
+            .unwrap_or_else(|| {
+                format!("Codex reset credits API unavailable ({}).", status.as_u16())
+            });
         return Err(msg);
     }
 
     let available_count = to_finite_f64(
-        data.get("available_count").or_else(|| data.get("availableCount")),
+        data.get("available_count")
+            .or_else(|| data.get("availableCount")),
         0.0,
     )
     .max(0.0);
@@ -3343,7 +3452,12 @@ pub async fn usage_codex_reset_credits_get_handler(
                     let retry_client = build_usage_http_client(&state, &updated);
                     match fetch_codex_reset_credits(&retry_client, &updated).await {
                         Ok(res) => return json_response(StatusCode::OK, res),
-                        Err(e2) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e2 })),
+                        Err(e2) => {
+                            return json_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                json!({ "error": e2 }),
+                            );
+                        }
                     }
                 }
             }
@@ -3368,7 +3482,9 @@ async fn consume_codex_reset_credit(
     redeem_request_id: &str,
 ) -> Result<CodexConsumeOutcome, String> {
     let Some(token) = conn_access_token(conn) else {
-        return Err("No Codex access token available. Please re-authorize the connection.".to_string());
+        return Err(
+            "No Codex access token available. Please re-authorize the connection.".to_string(),
+        );
     };
 
     let resp = client
@@ -3392,11 +3508,17 @@ async fn consume_codex_reset_credit(
             .map_err(|e| format!("Failed to consume Codex reset credit: {}", e))?
     };
 
-    let code = data.get("code").and_then(|v| v.as_str()).map(ToString::to_string);
+    let code = data
+        .get("code")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
     let windows_reset = to_finite_f64(data.get("windows_reset"), 0.0);
     let success = status.is_success() && (code.as_deref() == Some("reset") || windows_reset > 0.0);
     let no_credit = status.is_success() && code.as_deref() == Some("no_credit");
-    let message = data.get("message").and_then(|v| v.as_str()).map(ToString::to_string);
+    let message = data
+        .get("message")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
 
     Ok(CodexConsumeOutcome {
         ok: success,
@@ -3416,10 +3538,7 @@ fn is_codex_consume_auth_expired(outcome: &CodexConsumeOutcome) -> bool {
         outcome.raw.get("detail").and_then(|v| v.as_str()),
         outcome.raw.get("error").and_then(|v| v.as_str()),
     ];
-    candidates
-        .into_iter()
-        .flatten()
-        .any(is_auth_expired_str)
+    candidates.into_iter().flatten().any(is_auth_expired_str)
 }
 
 pub async fn usage_codex_reset_credits_post_handler(
@@ -3459,7 +3578,9 @@ pub async fn usage_codex_reset_credits_post_handler(
     {
         if let Ok(updated) = refresh_connection_if_needed(&state, &conn, true).await {
             let retry_client = build_usage_http_client(&state, &updated);
-            if let Ok(o2) = consume_codex_reset_credit(&retry_client, &updated, &redeem_request_id).await {
+            if let Ok(o2) =
+                consume_codex_reset_credit(&retry_client, &updated, &redeem_request_id).await
+            {
                 outcome = o2;
             }
         }
@@ -3545,9 +3666,7 @@ pub fn lookup_model_info(full_id: &str, requested_kind: Option<&str>) -> Option<
     }
 
     let provider = find_registry_provider(alias);
-    let provider_id = provider
-        .map(|p| p.id.as_str())
-        .unwrap_or_else(|| alias);
+    let provider_id = provider.map(|p| p.id.as_str()).unwrap_or_else(|| alias);
 
     if let Some(p) = provider {
         let matched = if let Some(req_k) = requested_kind.filter(|s| !s.is_empty()) {
@@ -3817,7 +3936,8 @@ fn build_models_list_for_key(db: &Database, key: &ApiKey, kind_filter: &[&str]) 
     let restricted = parse_allowed_list(&key.allowed_models);
     let force_model = key.force_model.trim();
     let force_provider = key.force_provider.trim();
-    let force_restricted = restricted.is_none() && (!force_model.is_empty() || !force_provider.is_empty());
+    let force_restricted =
+        restricted.is_none() && (!force_model.is_empty() || !force_provider.is_empty());
 
     let connections: Vec<ProviderConnection> = db
         .load_provider_connections()
@@ -3949,8 +4069,7 @@ fn build_models_list_for_key(db: &Database, key: &ApiKey, kind_filter: &[&str]) 
                 .unwrap_or("");
             let full_id = format!("{}/{}", pa, id);
             if !emitted.contains(&full_id)
-                && (emitted.contains(id)
-                    || wanted.iter().any(|w| w == &full_id || w == id))
+                && (emitted.contains(id) || wanted.iter().any(|w| w == &full_id || w == id))
             {
                 emitted.insert(full_id.clone());
                 models.push(json!({
@@ -4037,9 +4156,7 @@ fn build_models_list_for_key(db: &Database, key: &ApiKey, kind_filter: &[&str]) 
         // Static models for this provider
         if let Some(rp) = reg_prov {
             for m in &rp.models {
-                let kind = custom_media_kind
-                    .or(m.kind.as_deref())
-                    .unwrap_or("llm");
+                let kind = custom_media_kind.or(m.kind.as_deref()).unwrap_or("llm");
                 let allow_as_llm = kind == "imageToText" && kind_filter.contains(&"llm");
                 if !kind_filter.contains(&kind) && !allow_as_llm {
                     continue;
@@ -4285,7 +4402,11 @@ pub async fn v1_api_chat_handler(
 ) -> Response {
     let model_name = serde_json::from_slice::<Value>(&body)
         .ok()
-        .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(ToString::to_string))
+        .and_then(|v| {
+            v.get("model")
+                .and_then(|m| m.as_str())
+                .map(ToString::to_string)
+        })
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "llama3.2".to_string());
 
@@ -4377,8 +4498,8 @@ fn process_sse_data_line_to_ollama(
                 .into_iter()
                 .filter_map(|k| pending_tools.remove(&k))
                 .map(|tc| {
-                    let args_val: Value = serde_json::from_str(&tc.arguments)
-                        .unwrap_or_else(|_| json!({}));
+                    let args_val: Value =
+                        serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
                     json!({
                         "function": {
                             "name": tc.name,
@@ -4453,8 +4574,10 @@ pub async fn transform_response_to_ollama(resp: Response, model: String) -> Resp
                         .filter_map(|tc| {
                             let f = tc.get("function")?;
                             let name = f.get("name").and_then(|v| v.as_str())?;
-                            let args_raw = f.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
-                            let args: Value = serde_json::from_str(args_raw).unwrap_or_else(|_| json!({}));
+                            let args_raw =
+                                f.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
+                            let args: Value =
+                                serde_json::from_str(args_raw).unwrap_or_else(|_| json!({}));
                             Some(json!({ "function": { "name": name, "arguments": args } }))
                         })
                         .collect();
@@ -4569,7 +4692,12 @@ pub async fn translator_load_handler(
         return resp;
     }
 
-    let Some(file) = query.file.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(file) = query
+        .file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({ "success": false, "error": "File parameter required" }),
@@ -4592,7 +4720,10 @@ pub async fn translator_load_handler(
     }
 
     match std::fs::read_to_string(&file_path) {
-        Ok(content) => json_response(StatusCode::OK, json!({ "success": true, "content": content })),
+        Ok(content) => json_response(
+            StatusCode::OK,
+            json!({ "success": true, "content": content }),
+        ),
         Err(e) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "success": false, "error": e.to_string() }),
@@ -4685,8 +4816,15 @@ pub fn detect_request_format(body: &Value) -> &'static str {
         return "openai";
     }
     if let Some(msgs) = body.get("messages").and_then(|v| v.as_array()) {
-        if let Some(content) = msgs.first().and_then(|m| m.get("content")).and_then(|c| c.as_array()) {
-            let first_type = content.first().and_then(|c| c.get("type")).and_then(|v| v.as_str());
+        if let Some(content) = msgs
+            .first()
+            .and_then(|m| m.get("content"))
+            .and_then(|c| c.as_array())
+        {
+            let first_type = content
+                .first()
+                .and_then(|c| c.get("type"))
+                .and_then(|v| v.as_str());
             if first_type == Some("text")
                 && !body
                     .get("model")
@@ -4699,7 +4837,10 @@ pub fn detect_request_format(body: &Value) -> &'static str {
                 }
                 if content.iter().any(|c| {
                     c.get("type").and_then(|v| v.as_str()) == Some("image")
-                        && c.get("source").and_then(|s| s.get("type")).and_then(|v| v.as_str()) == Some("base64")
+                        && c.get("source")
+                            .and_then(|s| s.get("type"))
+                            .and_then(|v| v.as_str())
+                            == Some("base64")
                 }) {
                     return "claude";
                 }
@@ -4726,12 +4867,21 @@ pub fn detect_request_format(body: &Value) -> &'static str {
     "openai"
 }
 
-pub fn get_target_format_for_provider(provider: &str, conn: Option<&ProviderConnection>) -> &'static str {
+pub fn get_target_format_for_provider(
+    provider: &str,
+    conn: Option<&ProviderConnection>,
+) -> &'static str {
     let p = provider.trim().to_ascii_lowercase();
     if p.starts_with("openai-compatible-") {
         let api_type = conn
             .and_then(|c| conn_str(c, "apiType"))
-            .unwrap_or_else(|| if p.contains("responses") { "responses" } else { "chat" });
+            .unwrap_or_else(|| {
+                if p.contains("responses") {
+                    "responses"
+                } else {
+                    "chat"
+                }
+            });
         return if api_type == "responses" {
             "openai-responses"
         } else {
@@ -4804,14 +4954,23 @@ fn build_translator_target_url_and_headers(
     conn: &ProviderConnection,
 ) -> (String, serde_json::Map<String, Value>) {
     let p = provider.to_ascii_lowercase();
-    let custom_base = conn.data.base_url.as_deref().or_else(|| conn_str(conn, "baseUrl"));
+    let custom_base = conn
+        .data
+        .base_url
+        .as_deref()
+        .or_else(|| conn_str(conn, "baseUrl"));
     let url = if let Some(b) = custom_base {
         let norm = b.trim_end_matches('/');
-        if norm.ends_with("/chat/completions") || norm.ends_with("/messages") || norm.ends_with("/responses") {
+        if norm.ends_with("/chat/completions")
+            || norm.ends_with("/messages")
+            || norm.ends_with("/responses")
+        {
             norm.to_string()
         } else if p.starts_with("anthropic-compatible-") || p == "claude" || p == "anthropic" {
             format!("{}/messages", norm)
-        } else if p.starts_with("openai-compatible-") && get_target_format_for_provider(provider, Some(conn)) == "openai-responses" {
+        } else if p.starts_with("openai-compatible-")
+            && get_target_format_for_provider(provider, Some(conn)) == "openai-responses"
+        {
             format!("{}/responses", norm)
         } else {
             format!("{}/chat/completions", norm)
@@ -4821,8 +4980,15 @@ fn build_translator_target_url_and_headers(
             "claude" | "anthropic" => "https://api.anthropic.com/v1/messages".to_string(),
             "codex" => "https://chatgpt.com/backend-api/codex/responses".to_string(),
             "gemini" | "google" => {
-                let action = if stream { "streamGenerateContent?alt=sse" } else { "generateContent" };
-                format!("https://generativelanguage.googleapis.com/v1beta/models/{}:{}", model, action)
+                let action = if stream {
+                    "streamGenerateContent?alt=sse"
+                } else {
+                    "generateContent"
+                };
+                format!(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{}:{}",
+                    model, action
+                )
             }
             "deepseek" => "https://api.deepseek.com/chat/completions".to_string(),
             "groq" => "https://api.groq.com/openai/v1/chat/completions".to_string(),
@@ -4955,7 +5121,8 @@ pub async fn translator_translate_handler(
                             Ok((mut chat_req, _ctx)) => {
                                 chat_req.model = model;
                                 chat_req.stream = Some(stream);
-                                serde_json::to_value(chat_req).unwrap_or_else(|_| client_body.clone())
+                                serde_json::to_value(chat_req)
+                                    .unwrap_or_else(|_| client_body.clone())
                             }
                             Err(_) => client_body.clone(),
                         }
@@ -4988,10 +5155,7 @@ pub async fn translator_translate_handler(
                 .get("provider")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let model = req_body
-                .get("model")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let model = req_body.get("model").and_then(|v| v.as_str()).unwrap_or("");
 
             if provider.is_empty() || model.is_empty() {
                 return json_response(
@@ -5000,14 +5164,10 @@ pub async fn translator_translate_handler(
                 );
             }
 
-            let conn = state
-                .db
-                .load_provider_connections()
-                .ok()
-                .and_then(|list| {
-                    list.into_iter()
-                        .find(|c| c.is_active && c.provider.eq_ignore_ascii_case(provider))
-                });
+            let conn = state.db.load_provider_connections().ok().and_then(|list| {
+                list.into_iter()
+                    .find(|c| c.is_active && c.provider.eq_ignore_ascii_case(provider))
+            });
 
             let Some(conn) = conn else {
                 return json_response(
@@ -5047,7 +5207,8 @@ pub async fn translator_translate_handler(
                 obj.remove("_toolNameMap");
             }
 
-            let (url, hdrs) = build_translator_target_url_and_headers(provider, model, stream, &conn);
+            let (url, hdrs) =
+                build_translator_target_url_and_headers(provider, model, stream, &conn);
             json_response(
                 StatusCode::OK,
                 json!({
@@ -5099,15 +5260,10 @@ pub async fn translator_send_handler(
         );
     }
 
-    let Some(mut conn) = state
-        .db
-        .load_provider_connections()
-        .ok()
-        .and_then(|list| {
-            list.into_iter()
-                .find(|c| c.is_active && c.provider.eq_ignore_ascii_case(provider))
-        })
-    else {
+    let Some(mut conn) = state.db.load_provider_connections().ok().and_then(|list| {
+        list.into_iter()
+            .find(|c| c.is_active && c.provider.eq_ignore_ascii_case(provider))
+    }) else {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({ "success": false, "error": format!("No active connection for provider: {}", provider) }),
@@ -5122,7 +5278,8 @@ pub async fn translator_send_handler(
 
     let client = build_usage_http_client(&state, &conn);
     let send_once = |c: &ProviderConnection| {
-        let (url, hdrs_map) = build_translator_target_url_and_headers(provider, model, stream_flag, c);
+        let (url, hdrs_map) =
+            build_translator_target_url_and_headers(provider, model, stream_flag, c);
         let mut req = client.post(&url).json(send_val);
         for (k, v) in hdrs_map {
             if let Some(vs) = v.as_str() {
@@ -5155,7 +5312,8 @@ pub async fn translator_send_handler(
     }
 
     if !resp.status().is_success() {
-        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let status =
+            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         let err_text = resp.text().await.unwrap_or_default();
         return json_response(
             status,
@@ -5252,9 +5410,9 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::db::ConnectionData;
-    use std::sync::Arc;
     use axum::body::Body;
     use axum::http::Request;
+    use std::sync::Arc;
     use tower::ServiceExt;
 
     fn test_state() -> (AppState, String) {
@@ -5336,8 +5494,18 @@ mod tests {
         assert_eq!(val["totalRequests"], 1);
         assert_eq!(val["totalPromptTokens"], 120);
         assert_eq!(val["totalCompletionTokens"], 45);
-        assert!(val["byApiKey"].as_object().map(|m| !m.is_empty()).unwrap_or(false));
-        assert!(val["byEndpoint"].as_object().map(|m| !m.is_empty()).unwrap_or(false));
+        assert!(
+            val["byApiKey"]
+                .as_object()
+                .map(|m| !m.is_empty())
+                .unwrap_or(false)
+        );
+        assert!(
+            val["byEndpoint"]
+                .as_object()
+                .map(|m| !m.is_empty())
+                .unwrap_or(false)
+        );
         assert_eq!(val["last10Minutes"].as_array().map(|a| a.len()), Some(10));
     }
 
@@ -5399,7 +5567,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ok_res.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(ok_res.into_body(), 65536).await.unwrap();
+        let bytes = axum::body::to_bytes(ok_res.into_body(), 65536)
+            .await
+            .unwrap();
         let val: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(val["keyId"], "key-usage-extra");
         assert_eq!(val["from"], "2026-11-25T00:00:00.000Z");
@@ -5464,7 +5634,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r_unavail.status(), StatusCode::OK);
-        let b = axum::body::to_bytes(r_unavail.into_body(), 65536).await.unwrap();
+        let b = axum::body::to_bytes(r_unavail.into_body(), 65536)
+            .await
+            .unwrap();
         let v: Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["message"], "Usage not available for this connection");
 
@@ -5604,7 +5776,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(info_ok.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(info_ok.into_body(), 65536).await.unwrap();
+        let bytes = axum::body::to_bytes(info_ok.into_body(), 65536)
+            .await
+            .unwrap();
         let val: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(val["id"], "openai/gpt-4o");
         assert_eq!(val["kind"], "llm");
@@ -5616,7 +5790,8 @@ mod tests {
             assert_eq!(ti["kind"], "tts");
             assert_eq!(ti["endpoint"], "/v1/audio/speech");
         }
-        let search_info = lookup_model_info("brave/search", None).expect("brave/search virtual info");
+        let search_info =
+            lookup_model_info("brave/search", None).expect("brave/search virtual info");
         assert_eq!(search_info["kind"], "webSearch");
         assert_eq!(search_info["endpoint"], "/v1/search");
 
@@ -5646,7 +5821,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(embed_ok.status(), StatusCode::OK);
-        let ebytes = axum::body::to_bytes(embed_ok.into_body(), 262144).await.unwrap();
+        let ebytes = axum::body::to_bytes(embed_ok.into_body(), 262144)
+            .await
+            .unwrap();
         let eval: Value = serde_json::from_slice(&ebytes).unwrap();
         assert_eq!(eval["object"], "list");
         assert!(!eval["data"].as_array().unwrap().is_empty());
@@ -5698,7 +5875,9 @@ mod tests {
             ollama_resp.headers().get(header::CONTENT_TYPE).unwrap(),
             "application/x-ndjson"
         );
-        let bytes = axum::body::to_bytes(ollama_resp.into_body(), 65536).await.unwrap();
+        let bytes = axum::body::to_bytes(ollama_resp.into_body(), 65536)
+            .await
+            .unwrap();
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         let lines: Vec<Value> = text
             .lines()
@@ -5710,8 +5889,14 @@ mod tests {
         assert_eq!(lines[0]["message"]["content"], "Hello ");
         assert_eq!(lines[0]["done"], false);
         assert_eq!(lines[1]["done"], true);
-        assert_eq!(lines[1]["message"]["tool_calls"][0]["function"]["name"], "get_time");
-        assert_eq!(lines[1]["message"]["tool_calls"][0]["function"]["arguments"]["tz"], "UTC");
+        assert_eq!(
+            lines[1]["message"]["tool_calls"][0]["function"]["name"],
+            "get_time"
+        );
+        assert_eq!(
+            lines[1]["message"]["tool_calls"][0]["function"]["arguments"]["tz"],
+            "UTC"
+        );
 
         let (state, _key) = test_state();
         let app = usage_extra_router().with_state(state);
@@ -5735,7 +5920,9 @@ mod tests {
                     .method("POST")
                     .uri("/v1/api/chat")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#))
+                    .body(Body::from(
+                        r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#,
+                    ))
                     .unwrap(),
             )
             .await
@@ -5927,7 +6114,9 @@ mod tests {
             .unwrap();
         let ollama_json = transform_response_to_ollama(json_resp, "qwen3".to_string()).await;
         assert_eq!(ollama_json.status(), StatusCode::OK);
-        let o_bytes = axum::body::to_bytes(ollama_json.into_body(), 65536).await.unwrap();
+        let o_bytes = axum::body::to_bytes(ollama_json.into_body(), 65536)
+            .await
+            .unwrap();
         let o_val: Value = serde_json::from_slice(o_bytes.trim_ascii()).unwrap();
         assert_eq!(o_val["model"], "qwen3");
         assert_eq!(o_val["message"]["content"], "Done!");

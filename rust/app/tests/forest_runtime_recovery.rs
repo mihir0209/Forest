@@ -417,7 +417,10 @@ impl Fleet {
                 .events(job["id"].as_str().unwrap(), 0)
                 .await
                 .unwrap();
-            assert!(!events.is_empty(), "job event list must be nonempty before contiguity checks");
+            assert!(
+                !events.is_empty(),
+                "job event list must be nonempty before contiguity checks"
+            );
             let attempts = current["attempts"].as_array().unwrap();
             for attempt in attempts {
                 let seq: Vec<_> = events
@@ -425,7 +428,10 @@ impl Fleet {
                     .filter(|event| event["attempt_id"] == attempt["attempt_id"])
                     .map(|event| event["seq"].as_i64().unwrap())
                     .collect();
-                assert!(!seq.is_empty(), "attempt event list must be nonempty before contiguity checks");
+                assert!(
+                    !seq.is_empty(),
+                    "attempt event list must be nonempty before contiguity checks"
+                );
                 assert!(
                     seq.iter()
                         .enumerate()
@@ -560,7 +566,10 @@ async fn actual_master_three_native_workers_six_jobs_channel_loss_and_inflight_r
     let overlap:bool = connection.client().query_one("SELECT EXISTS(SELECT 1 FROM job_attempts a JOIN job_attempts b ON a.worker_id=b.worker_id AND a.attempt_id<b.attempt_id WHERE a.started_at<b.ended_at AND b.started_at<a.ended_at)",&[]).await.unwrap().get(0);
     assert!(!overlap, "durable attempt intervals must respect one slot");
     let expired_leases: i64 = connection.client().query_one("SELECT count(*) FROM resource_leases WHERE worker_id LIKE 'fixture-node-%' AND released_at IS NULL AND expires_at <= now()", &[]).await.unwrap().get(0);
-    assert_eq!(expired_leases, 0, "fleet run leaves no expired active lease");
+    assert_eq!(
+        expired_leases, 0,
+        "fleet run leaves no expired active lease"
+    );
     drop(connection);
     println!(
         "LOCAL_FLEET_CONCURRENCY workers=3 profiles=2 jobs=6 attempts=6 extra_attempts=0 unexpected_reconnects=0 expired_leases={} max_worker_slots=1 fixture_peak={} elapsed_ms={}",

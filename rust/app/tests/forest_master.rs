@@ -216,64 +216,137 @@ fn inventory() -> serde_json::Value {
 
 #[tokio::test]
 async fn embedding_master_validates_profile_identity_session_sequence_and_result_caps() {
-    let Ok(url) = std::env::var("TEST_DATABASE_URL") else { return; };
-    let root=root();
-    let config=PgConfig::new(&url,root.to_str(),false,Some(8)).unwrap();
-    let backend=PgBackend::connect(config.clone()).unwrap();
-    let pool=backend.cluster_pool();
-    let cluster=Cluster::new(Some(pool.clone()));cluster.recover().await.unwrap();
-    let connection=pool.acquire().await.unwrap();
+    let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+        return;
+    };
+    let root = root();
+    let config = PgConfig::new(&url, root.to_str(), false, Some(8)).unwrap();
+    let backend = PgBackend::connect(config.clone()).unwrap();
+    let pool = backend.cluster_pool();
+    let cluster = Cluster::new(Some(pool.clone()));
+    cluster.recover().await.unwrap();
+    let connection = pool.acquire().await.unwrap();
     connection.client().batch_execute("INSERT INTO model_versions(id,model_id,version,workload,runtime,manifest_json,manifest_sha256,signature_b64,min_vram_mb,min_disk_bytes,runtime_version) VALUES('emb','emb','1','embedding','llama.cpp','{}','sha256','signature',100,10,'r1');").await.unwrap();
-    let enrollment=cluster.enroll("PC01","admin").await.unwrap();
-    let auth=cluster.connect_worker("PC01",&enrollment).await.unwrap();
-    let mut register=inventory();register["models"][0]["model_id"]=json!("emb");
-    assert!(cluster.register("PC01",&auth.session_id,&register).await.is_err(),"Old text inventory cannot claim embedding availability");
-    register["models"][0]["workload"]=json!("embedding");
-    connection.client().execute("UPDATE model_versions SET runtime='comfyui' WHERE model_id='emb'",&[]).await.unwrap();
-    assert!(cluster.register("PC01",&auth.session_id,&register).await.is_err());
-    connection.client().execute("UPDATE model_versions SET runtime='llama.cpp' WHERE model_id='emb'",&[]).await.unwrap();
-    cluster.register("PC01",&auth.session_id,&register).await.unwrap();
-    let request=json!({"workload":"embedding","model_id":"emb","model_version":"1","input":{"model":"cluster/emb@1","input":["tree","forest"],"dimensions":3}});
-    let mut invalid=request.clone();invalid["input"]["input"]=json!(vec!["x";33]);
-    assert!(cluster.submit("owner",None,&invalid).await.is_err());
-    let job=cluster.submit("owner",None,&request).await.unwrap();
-    let id=job["id"].as_str().unwrap();
-    assert!(cluster.job("different-owner",id).await.is_err());
-    assert!(cluster.cancel("different-owner",id).await.is_err());
-    let assignment=cluster.reserve().await.unwrap().unwrap();
-    let frame=|kind:&str,seq:i64| Frame::decode(&ninerouter::cluster::protocol::envelope(kind,&auth.session_id,json!({"job_id":id,"attempt_id":assignment["attempt_id"],"lease_id":assignment["lease_id"],"seq":seq})).to_string()).unwrap();
-    cluster.apply_frame("PC01",&frame("JOB_ACCEPT",1)).await.unwrap();
-    let valid=json!({"object":"list","model":"cluster/emb@1","data":[{"object":"embedding","index":0,"embedding":[0.25,-0.5,0.75]},{"object":"embedding","index":1,"embedding":[0.25,-0.5,0.75]}],"usage":{"prompt_tokens":4,"total_tokens":4}});
-    let mut complete=frame("JOB_COMPLETE",2);complete.data["result"]=valid.clone();
-    assert!(cluster.apply_frame("PC02",&complete).await.is_err());
-    for field in ["attempt_id","lease_id"] {
-        let mut bad=complete.clone();bad.data[field]=json!("wrong");
-        assert!(cluster.apply_frame("PC01",&bad).await.is_err(),"{field}");
+    let enrollment = cluster.enroll("PC01", "admin").await.unwrap();
+    let auth = cluster.connect_worker("PC01", &enrollment).await.unwrap();
+    let mut register = inventory();
+    register["models"][0]["model_id"] = json!("emb");
+    assert!(
+        cluster
+            .register("PC01", &auth.session_id, &register)
+            .await
+            .is_err(),
+        "Old text inventory cannot claim embedding availability"
+    );
+    register["models"][0]["workload"] = json!("embedding");
+    connection
+        .client()
+        .execute(
+            "UPDATE model_versions SET runtime='comfyui' WHERE model_id='emb'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        cluster
+            .register("PC01", &auth.session_id, &register)
+            .await
+            .is_err()
+    );
+    connection
+        .client()
+        .execute(
+            "UPDATE model_versions SET runtime='llama.cpp' WHERE model_id='emb'",
+            &[],
+        )
+        .await
+        .unwrap();
+    cluster
+        .register("PC01", &auth.session_id, &register)
+        .await
+        .unwrap();
+    let request = json!({"workload":"embedding","model_id":"emb","model_version":"1","input":{"model":"cluster/emb@1","input":["tree","forest"],"dimensions":3}});
+    let mut invalid = request.clone();
+    invalid["input"]["input"] = json!(vec!["x"; 33]);
+    assert!(cluster.submit("owner", None, &invalid).await.is_err());
+    let job = cluster.submit("owner", None, &request).await.unwrap();
+    let id = job["id"].as_str().unwrap();
+    assert!(cluster.job("different-owner", id).await.is_err());
+    assert!(cluster.cancel("different-owner", id).await.is_err());
+    let assignment = cluster.reserve().await.unwrap().unwrap();
+    let frame = |kind: &str, seq: i64| {
+        Frame::decode(&ninerouter::cluster::protocol::envelope(kind,&auth.session_id,json!({"job_id":id,"attempt_id":assignment["attempt_id"],"lease_id":assignment["lease_id"],"seq":seq})).to_string()).unwrap()
+    };
+    cluster
+        .apply_frame("PC01", &frame("JOB_ACCEPT", 1))
+        .await
+        .unwrap();
+    let valid = json!({"object":"list","model":"cluster/emb@1","data":[{"object":"embedding","index":0,"embedding":[0.25,-0.5,0.75]},{"object":"embedding","index":1,"embedding":[0.25,-0.5,0.75]}],"usage":{"prompt_tokens":4,"total_tokens":4}});
+    let mut complete = frame("JOB_COMPLETE", 2);
+    complete.data["result"] = valid.clone();
+    assert!(cluster.apply_frame("PC02", &complete).await.is_err());
+    for field in ["attempt_id", "lease_id"] {
+        let mut bad = complete.clone();
+        bad.data[field] = json!("wrong");
+        assert!(cluster.apply_frame("PC01", &bad).await.is_err(), "{field}");
     }
-    let mut stale=complete.clone();stale.session_id="stale-session".into();
-    assert!(cluster.apply_frame("PC01",&stale).await.is_err());
-    let mut token=frame("TOKEN_BATCH",2);token.data["tokens"]=json!(["forbidden"]);
-    assert!(cluster.apply_frame("PC01",&token).await.is_err());
-    for pointer in ["/model","/data/0/index","/data/0/embedding","/data","/usage/total_tokens"] {
-        let mut bad=complete.clone();*bad.data["result"].pointer_mut(pointer).unwrap()=match pointer {
-            "/model"=>json!("cluster/other@1"),
-            "/data/0/index"=>json!(1),
-            "/data/0/embedding"=>json!(vec![0.1;4097]),
-            "/data"=>json!([]),
-            _=>json!(999),
+    let mut stale = complete.clone();
+    stale.session_id = "stale-session".into();
+    assert!(cluster.apply_frame("PC01", &stale).await.is_err());
+    let mut token = frame("TOKEN_BATCH", 2);
+    token.data["tokens"] = json!(["forbidden"]);
+    assert!(cluster.apply_frame("PC01", &token).await.is_err());
+    for pointer in [
+        "/model",
+        "/data/0/index",
+        "/data/0/embedding",
+        "/data",
+        "/usage/total_tokens",
+    ] {
+        let mut bad = complete.clone();
+        *bad.data["result"].pointer_mut(pointer).unwrap() = match pointer {
+            "/model" => json!("cluster/other@1"),
+            "/data/0/index" => json!(1),
+            "/data/0/embedding" => json!(vec![0.1; 4097]),
+            "/data" => json!([]),
+            _ => json!(999),
         };
-        assert!(cluster.apply_frame("PC01",&bad).await.is_err(),"{pointer}");
+        assert!(
+            cluster.apply_frame("PC01", &bad).await.is_err(),
+            "{pointer}"
+        );
     }
-    let mut oversized=complete.clone();oversized.data["result"]["extra"]=json!("x".repeat(196609));
-    assert!(cluster.apply_frame("PC01",&oversized).await.is_err());
-    assert_eq!(cluster.job("owner",id).await.unwrap()["status"],"RUNNING");
-    assert!(cluster.apply_frame("PC01",&complete).await.unwrap());
-    assert!(cluster.apply_frame("PC01",&complete).await.is_err(),"Released terminal lease cannot settle twice");
-    assert_eq!(cluster.job("owner",id).await.unwrap()["result_json"],valid);
-    let events=cluster.events(id,0).await.unwrap();
-    assert_eq!(events.iter().filter(|event| event["event_type"]=="complete").count(),1);
-    drop(cluster);drop(backend);
-    connection.client().batch_execute(&format!("DROP SCHEMA \"{}\" CASCADE",config.schema.unwrap())).await.unwrap();
+    let mut oversized = complete.clone();
+    oversized.data["result"]["extra"] = json!("x".repeat(196609));
+    assert!(cluster.apply_frame("PC01", &oversized).await.is_err());
+    assert_eq!(cluster.job("owner", id).await.unwrap()["status"], "RUNNING");
+    assert!(cluster.apply_frame("PC01", &complete).await.unwrap());
+    assert!(
+        cluster.apply_frame("PC01", &complete).await.is_err(),
+        "Released terminal lease cannot settle twice"
+    );
+    assert_eq!(
+        cluster.job("owner", id).await.unwrap()["result_json"],
+        valid
+    );
+    let events = cluster.events(id, 0).await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["event_type"] == "complete")
+            .count(),
+        1
+    );
+    drop(cluster);
+    drop(backend);
+    connection
+        .client()
+        .batch_execute(&format!(
+            "DROP SCHEMA \"{}\" CASCADE",
+            config.schema.unwrap()
+        ))
+        .await
+        .unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -568,7 +641,10 @@ async fn loopback_worker_auth_register_reconnect_and_sse_resume_are_durable() {
     let reconcile: serde_json::Value =
         serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(reconcile["type"], "RECONCILE");
-    socket.send(Message::Pong(b"valid-control-pong".to_vec().into())).await.unwrap();
+    socket
+        .send(Message::Pong(b"valid-control-pong".to_vec().into()))
+        .await
+        .unwrap();
     socket.send(Message::Text(json!({"v":1,"type":"HEARTBEAT","session_id":session,"ts":chrono::Utc::now().to_rfc3339()}).to_string().into())).await.unwrap();
     let renewal: serde_json::Value =
         serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
@@ -666,9 +742,24 @@ async fn loopback_worker_auth_register_reconnect_and_sse_resume_are_durable() {
     let reconciled: serde_json::Value =
         serde_json::from_str(new_socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(reconciled["type"], "RECONCILE");
-    new_socket.send(Message::Pong(b"registered-pong".to_vec().into())).await.unwrap();
-    new_socket.send(Message::Text(ninerouter::cluster::protocol::envelope("HEARTBEAT", new_session, json!({"runtime_healthy":true})).to_string().into())).await.unwrap();
-    let renewed: serde_json::Value = serde_json::from_str(new_socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    new_socket
+        .send(Message::Pong(b"registered-pong".to_vec().into()))
+        .await
+        .unwrap();
+    new_socket
+        .send(Message::Text(
+            ninerouter::cluster::protocol::envelope(
+                "HEARTBEAT",
+                new_session,
+                json!({"runtime_healthy":true}),
+            )
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let renewed: serde_json::Value =
+        serde_json::from_str(new_socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(renewed["type"], "LEASE_RENEW");
     let streaming = cluster
         .submit("admin:dashboard", None, &request)
@@ -681,7 +772,12 @@ async fn loopback_worker_auth_register_reconnect_and_sse_resume_are_durable() {
     stale["session_id"] = json!(session);
     stale["seq"] = json!(1);
     let stale = ninerouter::cluster::protocol::envelope("JOB_ACCEPT", session, stale);
-    assert!(cluster.apply_frame("PC01", &Frame::decode(&stale.to_string()).unwrap()).await.is_err());
+    assert!(
+        cluster
+            .apply_frame("PC01", &Frame::decode(&stale.to_string()).unwrap())
+            .await
+            .is_err()
+    );
     let stream_router =
         ninerouter::cluster::api::router(state(db.clone(), config.clone()), cluster.clone());
     let stream_response = stream_router

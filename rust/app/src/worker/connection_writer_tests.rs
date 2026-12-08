@@ -83,7 +83,10 @@ struct WriterTest {
 
 #[tokio::test]
 async fn endpoint_heartbeat_reports_readiness_without_inventing_gpu_telemetry() {
-    let root = std::env::temp_dir().join(format!("forest-endpoint-heartbeat-{}", protocol::identifier()));
+    let root = std::env::temp_dir().join(format!(
+        "forest-endpoint-heartbeat-{}",
+        protocol::identifier()
+    ));
     std::fs::create_dir_all(&root).unwrap();
     let (outgoing, receiver) = mpsc::channel(1);
     let (started, mut frames) = mpsc::unbounded_channel();
@@ -96,8 +99,20 @@ async fn endpoint_heartbeat_reports_readiness_without_inventing_gpu_telemetry() 
         journal: Journal::open(&root.join("journal.sqlite")).unwrap(),
         terminal_sent,
     };
-    let task = tokio::spawn(run(DelayedSink { hold: Arc::new(Hold::default()), hold_after: usize::MAX, sent: 0, started }, receiver, state));
-    let heartbeat = tokio::time::timeout(Duration::from_secs(7), frames.recv()).await.unwrap().unwrap();
+    let task = tokio::spawn(run(
+        DelayedSink {
+            hold: Arc::new(Hold::default()),
+            hold_after: usize::MAX,
+            sent: 0,
+            started,
+        },
+        receiver,
+        state,
+    ));
+    let heartbeat = tokio::time::timeout(Duration::from_secs(7), frames.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(heartbeat["type"], "HEARTBEAT");
     assert_eq!(heartbeat["runtime_healthy"], true);
     assert_eq!(heartbeat["loaded_models"][0]["resource_class"], "endpoint");
@@ -365,12 +380,24 @@ async fn invalid_initial_assignment_expiries_never_start_execution() {
     for (label, expiry) in [
         ("missing", None),
         ("malformed", Some(json!("malformed"))),
-        ("expired", Some(json!((chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339()))),
-        ("excessive", Some(json!((chrono::Utc::now() + chrono::Duration::seconds(120)).to_rfc3339()))),
+        (
+            "expired",
+            Some(json!(
+                (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339()
+            )),
+        ),
+        (
+            "excessive",
+            Some(json!(
+                (chrono::Utc::now() + chrono::Duration::seconds(120)).to_rfc3339()
+            )),
+        ),
     ] {
         let fixture = fixture::Fixture::new("hang").await;
         let healthy = Arc::new(AtomicBool::new(false));
-        let runtime = Runtime::new(fixture.config.clone(), healthy.clone()).await.unwrap();
+        let runtime = Runtime::new(fixture.config.clone(), healthy.clone())
+            .await
+            .unwrap();
         let metrics = watch::channel(Telemetry::sample(&fixture.root).await).1;
         let mut journal = Journal::open(&fixture.root.join("state/operations.sqlite")).unwrap();
         let (control, source) = mpsc::unbounded_channel();
@@ -383,28 +410,59 @@ async fn invalid_initial_assignment_expiries_never_start_execution() {
             let result = super::super::registered_session(
                 &config,
                 "session".into(),
-                super::super::SessionClock::new(&chrono::Utc::now().to_rfc3339(), Instant::now()).unwrap(),
+                super::super::SessionClock::new(&chrono::Utc::now().to_rfc3339(), Instant::now())
+                    .unwrap(),
                 Arc::new(zeroize::Zeroizing::new("test-credential".into())),
-                DelayedSink { hold: Arc::new(Hold::default()), hold_after: usize::MAX, sent: 0, started },
+                DelayedSink {
+                    hold: Arc::new(Hold::default()),
+                    hold_after: usize::MAX,
+                    sent: 0,
+                    started,
+                },
                 UnboundedReceiverStream::new(source),
-                &mut runtime, &mut journal, &metrics, &healthy, &stop, None, Vec::new(),
-            ).await;
-            if let Some(runtime) = runtime.as_mut() { runtime.stop().await; }
+                &mut runtime,
+                &mut journal,
+                &metrics,
+                &healthy,
+                &stop,
+                None,
+                Vec::new(),
+            )
+            .await;
+            if let Some(runtime) = runtime.as_mut() {
+                runtime.stop().await;
+            }
             result
         });
         let send_control = |kind: &str, data| {
-            control.send(Ok(Message::Text(protocol::envelope(kind, "session", data).to_string().into()))).unwrap();
+            control
+                .send(Ok(Message::Text(
+                    protocol::envelope(kind, "session", data).to_string().into(),
+                )))
+                .unwrap();
         };
-        send_control("RECONCILE", json!({"attempts":[],"unknown_attempt_action":"cancel"}));
-        let heartbeat = tokio::time::timeout(Duration::from_secs(7), frames.recv()).await.unwrap().unwrap();
+        send_control(
+            "RECONCILE",
+            json!({"attempts":[],"unknown_attempt_action":"cancel"}),
+        );
+        let heartbeat = tokio::time::timeout(Duration::from_secs(7), frames.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(heartbeat["type"], "HEARTBEAT");
         assert_eq!(heartbeat["runtime_healthy"], true);
         let mut assignment = json!({"worker_id":"PC01","job_id":"job","attempt_id":"attempt","lease_id":"lease","model_id":"tree","model_version":"v1","request":{"workload":"text","input":{"messages":[],"max_tokens":10}},"deadline_at":(chrono::Utc::now()+chrono::Duration::seconds(45)).to_rfc3339(),"lease_seconds":20});
-        if let Some(expiry) = expiry { assignment["lease_expires_at"] = expiry; }
+        if let Some(expiry) = expiry {
+            assignment["lease_expires_at"] = expiry;
+        }
         send_control("JOB_ASSIGN", assignment);
         let failed_closed = match tokio::time::timeout(Duration::from_secs(2), &mut task).await {
             Ok(result) => result.unwrap().is_err(),
-            Err(_) => { shutdown.cancel(); task.await.unwrap().unwrap(); false }
+            Err(_) => {
+                shutdown.cancel();
+                task.await.unwrap().unwrap();
+                false
+            }
         };
         let mut accepted = false;
         while let Ok(frame) = frames.try_recv() {
@@ -414,7 +472,10 @@ async fn invalid_initial_assignment_expiries_never_start_execution() {
             unsafe_assignments.push(label);
         }
     }
-    assert!(unsafe_assignments.is_empty(), "invalid durable expiries must fail closed before execution: {unsafe_assignments:?}");
+    assert!(
+        unsafe_assignments.is_empty(),
+        "invalid durable expiries must fail closed before execution: {unsafe_assignments:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -453,7 +514,8 @@ async fn completed_attempt_stays_cancellable_until_terminal_write_and_cleanup_ac
         let result = super::super::registered_session(
             &config,
             "session".into(),
-            super::super::SessionClock::new(&chrono::Utc::now().to_rfc3339(), Instant::now()).unwrap(),
+            super::super::SessionClock::new(&chrono::Utc::now().to_rfc3339(), Instant::now())
+                .unwrap(),
             Arc::new(zeroize::Zeroizing::new("test-credential".into())),
             sink,
             UnboundedReceiverStream::new(source),

@@ -46,11 +46,15 @@ impl Cluster {
         tokio::spawn(async move {
             let mut failures = 0u32;
             loop {
-                let Some(cluster) = weak.upgrade() else { return };
+                let Some(cluster) = weak.upgrade() else {
+                    return;
+                };
                 if cluster.recover().await.is_err() {
                     cluster.mark_unready().await;
                     failures = failures.saturating_add(1);
-                    tracing::warn!("Forest cluster unavailable; retrying PostgreSQL ownership and recovery");
+                    tracing::warn!(
+                        "Forest cluster unavailable; retrying PostgreSQL ownership and recovery"
+                    );
                     drop(cluster);
                     tokio::time::sleep(recovery_backoff(failures)).await;
                     continue;
@@ -59,15 +63,21 @@ impl Cluster {
                 drop(cluster);
                 let mut delivery = tokio::task::JoinSet::new();
                 'scheduler: loop {
-                    let Some(cluster) = weak.upgrade() else { return };
+                    let Some(cluster) = weak.upgrade() else {
+                        return;
+                    };
                     if cluster.tick().await.is_err() {
-                        tracing::error!("Forest master scheduler failed; fencing runtime transports before recovery");
+                        tracing::error!(
+                            "Forest master scheduler failed; fencing runtime transports before recovery"
+                        );
                         drop(cluster);
                         break;
                     }
                     while let Some(result) = delivery.try_join_next() {
                         if result.is_err() {
-                            tracing::warn!("Forest notification task stopped; retrying independently");
+                            tracing::warn!(
+                                "Forest notification task stopped; retrying independently"
+                            );
                         }
                     }
                     if delivery.is_empty() {
@@ -77,7 +87,8 @@ impl Cluster {
                                 let result = tokio::time::timeout(
                                     std::time::Duration::from_secs(25),
                                     cluster.dispatch_alert_outbox(),
-                                ).await;
+                                )
+                                .await;
                                 if !matches!(result, Ok(Ok(_))) {
                                     tracing::warn!("Forest notification batch deferred");
                                 }
@@ -90,11 +101,23 @@ impl Cluster {
                             Ok(Some(assignment)) => {
                                 let worker = assignment["worker_id"].as_str().unwrap_or_default();
                                 let session = assignment["session_id"].as_str().unwrap_or_default();
-                                cluster.send(worker, session, protocol::envelope("JOB_ASSIGN", session, assignment.clone())).await;
+                                cluster
+                                    .send(
+                                        worker,
+                                        session,
+                                        protocol::envelope(
+                                            "JOB_ASSIGN",
+                                            session,
+                                            assignment.clone(),
+                                        ),
+                                    )
+                                    .await;
                             }
                             Ok(None) => break,
                             Err(_) => {
-                                tracing::error!("Forest scheduler reservation failed; retrying after cleanup");
+                                tracing::error!(
+                                    "Forest scheduler reservation failed; retrying after cleanup"
+                                );
                                 break 'scheduler;
                             }
                         }
@@ -152,10 +175,15 @@ impl Cluster {
             .store(chrono::Utc::now().timestamp(), Ordering::Release);
         let _ = self.events_tx.send(());
         for frame in self.reconcile_deployments().await? {
-            self.send(frame["worker_id"].as_str().unwrap_or_default(), frame["session_id"].as_str().unwrap_or_default(),frame.clone()).await;
+            self.send(
+                frame["worker_id"].as_str().unwrap_or_default(),
+                frame["session_id"].as_str().unwrap_or_default(),
+                frame.clone(),
+            )
+            .await;
         }
-        let mut connection=self.pool()?.acquire().await?;
-        let transaction=connection.client_mut().transaction().await?;
+        let mut connection = self.pool()?.acquire().await?;
+        let transaction = connection.client_mut().transaction().await?;
         super::alerts::capture(&transaction).await?;
         transaction.commit().await?;
         drop(connection);
@@ -174,9 +202,15 @@ impl Cluster {
             let version: &str = job.get(2);
             let endpoint = job.get::<_, &str>(8) == "openai-compatible";
             let resource_class = if endpoint { "endpoint" } else { "gpu" };
-            let cold_vram: i64 = if endpoint { job.get(5) } else { job.get::<_, i64>(5).max(1) };
+            let cold_vram: i64 = if endpoint {
+                job.get(5)
+            } else {
+                job.get::<_, i64>(5).max(1)
+            };
             let manifest: Value = serde_json::from_str(job.get(7))?;
-            if endpoint != (manifest["runtime"] == "openai-compatible") { continue; }
+            if endpoint != (manifest["runtime"] == "openai-compatible") {
+                continue;
+            }
             let Ok(execution_vram) = execution_vram(&manifest, cold_vram) else {
                 continue;
             };
@@ -184,10 +218,22 @@ impl Cluster {
             let request: Value = serde_json::from_str(job.get(3))?;
             let workload = request["workload"].as_str().unwrap_or_default();
             let output_tokens = output_budget(&request);
-            let worker = transaction.query_opt(
-                include_str!("scheduler_rank.sql"),
-                &[&model, &version, &cold_vram, &disk, &self.owner, &execution_vram, &workload, &output_tokens, &resource_class],
-            ).await?;
+            let worker = transaction
+                .query_opt(
+                    include_str!("scheduler_rank.sql"),
+                    &[
+                        &model,
+                        &version,
+                        &cold_vram,
+                        &disk,
+                        &self.owner,
+                        &execution_vram,
+                        &workload,
+                        &output_tokens,
+                        &resource_class,
+                    ],
+                )
+                .await?;
             let Some(worker) = worker else { continue };
             let id: &str = job.get(0);
             let worker_id: &str = worker.get(0);
@@ -233,7 +279,8 @@ fn recovery_backoff(failures: u32) -> std::time::Duration {
 
 fn output_budget(request: &Value) -> i64 {
     let input = &request["input"];
-    input["max_completion_tokens"].as_u64()
+    input["max_completion_tokens"]
+        .as_u64()
         .or_else(|| input["max_tokens"].as_u64())
         .unwrap_or(512)
         .clamp(1, 8192) as i64
@@ -241,8 +288,12 @@ fn output_budget(request: &Value) -> i64 {
 
 pub(crate) fn execution_vram(manifest: &Value, cold_vram: i64) -> Result<i64> {
     if manifest["runtime"] == "openai-compatible" {
-        ensure!(cold_vram == 0 && manifest.get("execution_vram_mb").is_none(), "Endpoint profiles cannot reserve or prove GPU memory");
-        let profile: super::signing::EndpointMetadata = serde_json::from_value(manifest["endpoint_profile"].clone())?;
+        ensure!(
+            cold_vram == 0 && manifest.get("execution_vram_mb").is_none(),
+            "Endpoint profiles cannot reserve or prove GPU memory"
+        );
+        let profile: super::signing::EndpointMetadata =
+            serde_json::from_value(manifest["endpoint_profile"].clone())?;
         profile.validate()?;
         return Ok(0);
     }
@@ -298,55 +349,120 @@ mod recovery_tests {
             eprintln!("TEST_DATABASE_URL absent; scheduler recovery integration skipped");
             return;
         };
-        let root = std::env::temp_dir().join(format!("forest-scheduler-recovery-{}", protocol::identifier()));
-        let config = Config { data_dir: root.clone(), ..Default::default() };
+        let root = std::env::temp_dir().join(format!(
+            "forest-scheduler-recovery-{}",
+            protocol::identifier()
+        ));
+        let config = Config {
+            data_dir: root.clone(),
+            ..Default::default()
+        };
         let db = Database::open_postgres(&config, &url).unwrap();
         let pool = db.pg_backend().unwrap().cluster_pool();
-        let schema = crate::db_pg::PgConfig::new(&url, root.to_str(), false, Some(4)).unwrap().schema.unwrap();
+        let schema = crate::db_pg::PgConfig::new(&url, root.to_str(), false, Some(4))
+            .unwrap()
+            .schema
+            .unwrap();
         let holder = Cluster::new(Some(pool.clone()));
         holder.recover().await.unwrap();
         let cluster = Cluster::new(Some(pool.clone()));
         cluster.start();
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        assert!(!cluster.is_ready(), "scheduler must not steal a live master's advisory lock");
+        assert!(
+            !cluster.is_ready(),
+            "scheduler must not steal a live master's advisory lock"
+        );
         drop(holder);
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while !cluster.is_ready() { tokio::time::sleep(std::time::Duration::from_millis(50)).await; }
-        }).await.unwrap();
+            while !cluster.is_ready() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
 
         let enrollment = cluster.enroll("worker_15", "test-admin").await.unwrap();
-        let auth = cluster.connect_worker("worker_15", &enrollment).await.unwrap();
+        let auth = cluster
+            .connect_worker("worker_15", &enrollment)
+            .await
+            .unwrap();
         let (sender, _receiver) = tokio::sync::mpsc::channel(4);
-        cluster.transports.insert("worker_15".into(), (auth.session_id.clone(), sender));
+        cluster
+            .transports
+            .insert("worker_15".into(), (auth.session_id.clone(), sender));
         let pid: i32 = {
             let ownership = cluster.ownership.lock().await;
-            ownership.as_ref().unwrap().client().query_one("SELECT pg_backend_pid()", &[]).await.unwrap().get(0)
+            ownership
+                .as_ref()
+                .unwrap()
+                .client()
+                .query_one("SELECT pg_backend_pid()", &[])
+                .await
+                .unwrap()
+                .get(0)
         };
         let killer = pool.acquire().await.unwrap();
-        let terminated: bool = killer.client().query_one("SELECT pg_terminate_backend($1)", &[&pid]).await.unwrap().get(0);
-        assert!(terminated, "test must terminate the retained advisory-lock connection");
+        let terminated: bool = killer
+            .client()
+            .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(
+            terminated,
+            "test must terminate the retained advisory-lock connection"
+        );
         drop(killer);
 
         let mut saw_unready = false;
         tokio::time::timeout(std::time::Duration::from_secs(20), async {
             loop {
-                if !cluster.is_ready() { saw_unready = true; }
-                if saw_unready && cluster.is_ready() { break; }
+                if !cluster.is_ready() {
+                    saw_unready = true;
+                }
+                if saw_unready && cluster.is_ready() {
+                    break;
+                }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
-        }).await.unwrap();
-        assert!(cluster.transports.is_empty(), "reacquisition must discard stale runtime senders");
+        })
+        .await
+        .unwrap();
+        assert!(
+            cluster.transports.is_empty(),
+            "reacquisition must discard stale runtime senders"
+        );
         let connection = pool.acquire().await.unwrap();
-        let status: String = connection.client().query_one("SELECT status FROM worker_sessions WHERE session_id=$1", &[&auth.session_id]).await.unwrap().get(0);
-        assert_eq!(status, "fenced", "recovery must fence old sessions even when owner_id is unchanged");
-        let owner: String = connection.client().query_one("SELECT owner_id FROM cluster_master WHERE singleton", &[]).await.unwrap().get(0);
+        let status: String = connection
+            .client()
+            .query_one(
+                "SELECT status FROM worker_sessions WHERE session_id=$1",
+                &[&auth.session_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            status, "fenced",
+            "recovery must fence old sessions even when owner_id is unchanged"
+        );
+        let owner: String = connection
+            .client()
+            .query_one("SELECT owner_id FROM cluster_master WHERE singleton", &[])
+            .await
+            .unwrap()
+            .get(0);
         assert_eq!(owner, cluster.owner);
         drop(connection);
 
         drop(cluster);
         drop(db);
         let cleanup = pool.acquire().await.unwrap();
-        cleanup.client().batch_execute(&format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE")).await.unwrap();
+        cleanup
+            .client()
+            .batch_execute(&format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"))
+            .await
+            .unwrap();
         drop(cleanup);
         drop(pool);
         let _ = std::fs::remove_dir_all(root);

@@ -1,7 +1,8 @@
 pub mod bench;
-mod healthcheck;
+mod admin;
 pub mod common;
 pub mod daemon;
+mod healthcheck;
 pub mod media;
 pub mod mitm;
 pub mod models;
@@ -24,6 +25,7 @@ Core Commands:
   run                      Run 9Router AI gateway in foreground (default without arguments)
   serve                    Alias for run (same gateway defaults)
   worker <command>         init | run | status | install-service | uninstall-service
+  admin recover-mfa        Recover a lost admin authenticator using local DB authority
   start [-d] [--port <p>]  Start gateway in background daemon mode (-d) or foreground
   status                   Show running gateway daemon status (PID, port, memory RSS, logs)
   stop                     Stop the background gateway daemon
@@ -112,6 +114,10 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<bool> {
             crate::worker::dispatch(&args[1..]).await?;
             Ok(true)
         }
+        "admin" => {
+            admin::dispatch(&args[1..]).await?;
+            Ok(true)
+        }
         "start" => {
             let mut daemon = true;
             let mut port = None;
@@ -142,11 +148,22 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<bool> {
             if !daemon {
                 // If foreground explicitly requested, check if port is already running
                 let target_port = port.unwrap_or_else(|| {
-                    std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(20127)
+                    std::env::var("PORT")
+                        .ok()
+                        .and_then(|p| p.parse().ok())
+                        .unwrap_or(20127)
                 });
                 let check_addr: std::net::SocketAddr = ([127, 0, 0, 1], target_port).into();
-                if std::net::TcpStream::connect_timeout(&check_addr, std::time::Duration::from_millis(100)).is_ok() {
-                    eprintln!("\x1b[31mError:\x1b[0m Port {} is already in use by an active 9Router instance or service.", target_port);
+                if std::net::TcpStream::connect_timeout(
+                    &check_addr,
+                    std::time::Duration::from_millis(100),
+                )
+                .is_ok()
+                {
+                    eprintln!(
+                        "\x1b[31mError:\x1b[0m Port {} is already in use by an active 9Router instance or service.",
+                        target_port
+                    );
                     return Ok(true);
                 }
                 Ok(false)
@@ -227,17 +244,25 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<bool> {
                 let a = &args[i];
                 if a == "--tools" {
                     i += 1;
-                    if i < args.len() { tools_arg = Some(args[i].clone()); }
+                    if i < args.len() {
+                        tools_arg = Some(args[i].clone());
+                    }
                 } else if a == "--api-key" {
                     i += 1;
-                    if i < args.len() { api_key = Some(args[i].clone()); }
+                    if i < args.len() {
+                        api_key = Some(args[i].clone());
+                    }
                 } else if a == "--model" {
                     i += 1;
-                    if i < args.len() { model = Some(args[i].clone()); }
+                    if i < args.len() {
+                        model = Some(args[i].clone());
+                    }
                 } else if a == "--reset" {
                     reset = true;
                 } else if a == "-h" || a == "--help" {
-                    println!("Usage: 9r connect [url] [--tools <list>] [--api-key <key>] [--model <model>] [--reset]");
+                    println!(
+                        "Usage: 9r connect [url] [--tools <list>] [--api-key <key>] [--model <model>] [--reset]"
+                    );
                     return Ok(true);
                 } else if !a.starts_with('-') && url.is_none() {
                     url = Some(a.clone());
@@ -256,7 +281,9 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<bool> {
                 let a = &args[i];
                 if a == "--tools" {
                     i += 1;
-                    if i < args.len() { tools_arg = Some(args[i].clone()); }
+                    if i < args.len() {
+                        tools_arg = Some(args[i].clone());
+                    }
                 } else if a == "--json" {
                     json = true;
                 } else if a == "-h" || a == "--help" {
@@ -321,7 +348,10 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<bool> {
                     println!("Usage: 9r service [install|uninstall|status]");
                 }
                 other => {
-                    eprintln!("Unknown service command: {}. Available: install, uninstall, status", other);
+                    eprintln!(
+                        "Unknown service command: {}. Available: install, uninstall, status",
+                        other
+                    );
                 }
             }
             Ok(true)
@@ -336,7 +366,10 @@ pub async fn dispatch(args: &[String]) -> anyhow::Result<bool> {
                 eprintln!("Unknown flag: {}. Run '9r --help' for usage.", first);
                 std::process::exit(1);
             }
-            eprintln!("Unknown command: '{}'. Run '9r --help' for a list of available commands.", first);
+            eprintln!(
+                "Unknown command: '{}'. Run '9r --help' for a list of available commands.",
+                first
+            );
             std::process::exit(1);
         }
     }
@@ -356,42 +389,106 @@ mod tests {
 
     #[tokio::test]
     async fn test_dispatch_models_help() {
-        assert!(dispatch(&["models".to_string(), "--help".to_string()]).await.unwrap());
-        assert!(dispatch(&["ls".to_string(), "-h".to_string()]).await.unwrap());
+        assert!(
+            dispatch(&["models".to_string(), "--help".to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            dispatch(&["ls".to_string(), "-h".to_string()])
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
     async fn test_dispatch_tokens_help() {
-        assert!(dispatch(&["tokens".to_string(), "--help".to_string()]).await.unwrap());
-        assert!(dispatch(&["refresh-tokens".to_string(), "-h".to_string()]).await.unwrap());
+        assert!(
+            dispatch(&["tokens".to_string(), "--help".to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            dispatch(&["refresh-tokens".to_string(), "-h".to_string()])
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
     async fn test_dispatch_test_help() {
-        assert!(dispatch(&["test".to_string(), "--help".to_string()]).await.unwrap());
-        assert!(dispatch(&["bench".to_string(), "-h".to_string()]).await.unwrap());
+        assert!(
+            dispatch(&["test".to_string(), "--help".to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            dispatch(&["bench".to_string(), "-h".to_string()])
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
     async fn test_dispatch_mitm_help() {
-        assert!(dispatch(&["mitm".to_string(), "--help".to_string()]).await.unwrap());
-        assert!(dispatch(&["mitm".to_string(), "-h".to_string()]).await.unwrap());
+        assert!(
+            dispatch(&["mitm".to_string(), "--help".to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            dispatch(&["mitm".to_string(), "-h".to_string()])
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
     async fn test_dispatch_update_help() {
-        assert!(dispatch(&["update".to_string(), "--help".to_string()]).await.unwrap());
-        assert!(dispatch(&["upgrade".to_string(), "-h".to_string()]).await.unwrap());
+        assert!(
+            dispatch(&["update".to_string(), "--help".to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            dispatch(&["upgrade".to_string(), "-h".to_string()])
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
     async fn test_dispatch_media_help() {
-        assert!(dispatch(&["chat".to_string(), "--help".to_string()]).await.unwrap());
-        assert!(dispatch(&["chat".to_string(), "-h".to_string()]).await.unwrap());
-        assert!(dispatch(&["image".to_string(), "--help".to_string()]).await.unwrap());
-        assert!(dispatch(&["speech".to_string(), "--help".to_string()]).await.unwrap());
-        assert!(dispatch(&["transcribe".to_string(), "--help".to_string()]).await.unwrap());
-        assert!(dispatch(&["video".to_string(), "--help".to_string()]).await.unwrap());
+        assert!(
+            dispatch(&["chat".to_string(), "--help".to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            dispatch(&["chat".to_string(), "-h".to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            dispatch(&["image".to_string(), "--help".to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            dispatch(&["speech".to_string(), "--help".to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            dispatch(&["transcribe".to_string(), "--help".to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            dispatch(&["video".to_string(), "--help".to_string()])
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -402,10 +499,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_live_gateway_models_and_bench_integration() {
-        use std::sync::Arc;
-        use crate::db::{ApiKey, Database};
         use crate::config::Config;
+        use crate::db::{ApiKey, Database};
         use crate::proxy::ProxyService;
+        use std::sync::Arc;
 
         let db = Database::open_in_memory().unwrap();
         let test_key = ApiKey {
@@ -470,54 +567,70 @@ mod tests {
         });
 
         // 1. Test models command against live test server
-        assert!(dispatch(&[
-            "models".to_string(),
-            "--port".to_string(),
-            port.to_string(),
-            "--api-key".to_string(),
-            "sk-cli-integration-key".to_string(),
-        ]).await.unwrap());
+        assert!(
+            dispatch(&[
+                "models".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+                "--api-key".to_string(),
+                "sk-cli-integration-key".to_string(),
+            ])
+            .await
+            .unwrap()
+        );
 
         // 2. Test models --json command against live test server
-        assert!(dispatch(&[
-            "ls".to_string(),
-            "--port".to_string(),
-            port.to_string(),
-            "--api-key".to_string(),
-            "sk-cli-integration-key".to_string(),
-            "--json".to_string(),
-        ]).await.unwrap());
+        assert!(
+            dispatch(&[
+                "ls".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+                "--api-key".to_string(),
+                "sk-cli-integration-key".to_string(),
+                "--json".to_string(),
+            ])
+            .await
+            .unwrap()
+        );
 
         // 3. Test test/bench command against live test server
-        assert!(dispatch(&[
-            "test".to_string(),
-            "--port".to_string(),
-            port.to_string(),
-            "--count".to_string(),
-            "3".to_string(),
-            "--api-key".to_string(),
-            "sk-cli-integration-key".to_string(),
-        ]).await.unwrap());
+        assert!(
+            dispatch(&[
+                "test".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+                "--count".to_string(),
+                "3".to_string(),
+                "--api-key".to_string(),
+                "sk-cli-integration-key".to_string(),
+            ])
+            .await
+            .unwrap()
+        );
 
         // 4. Test bench --json command against live test server
-        assert!(dispatch(&[
-            "bench".to_string(),
-            "--port".to_string(),
-            port.to_string(),
-            "--count".to_string(),
-            "3".to_string(),
-            "--api-key".to_string(),
-            "sk-cli-integration-key".to_string(),
-            "--json".to_string(),
-        ]).await.unwrap());
+        assert!(
+            dispatch(&[
+                "bench".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+                "--count".to_string(),
+                "3".to_string(),
+                "--api-key".to_string(),
+                "sk-cli-integration-key".to_string(),
+                "--json".to_string(),
+            ])
+            .await
+            .unwrap()
+        );
     }
 
     #[tokio::test]
     async fn test_live_gateway_media_commands_integration() {
-        use axum::routing::post;
         use axum::Router;
-        use axum::response::IntoResponse;
         use axum::http::header;
+        use axum::response::IntoResponse;
+        use axum::routing::post;
         use serde_json::json;
 
         let mock_app = Router::new()
@@ -608,79 +721,110 @@ mod tests {
             let _ = axum::serve(listener, mock_app).await;
         });
 
-        let temp_dir = std::env::temp_dir().join(format!("9r-cli-media-test-{}", std::process::id()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("9r-cli-media-test-{}", std::process::id()));
         std::fs::create_dir_all(&temp_dir).unwrap();
 
         let img_path = temp_dir.join("test_img.png").to_string_lossy().to_string();
-        let audio_path = temp_dir.join("test_speech.mp3").to_string_lossy().to_string();
-        let video_path = temp_dir.join("test_video.mp4").to_string_lossy().to_string();
+        let audio_path = temp_dir
+            .join("test_speech.mp3")
+            .to_string_lossy()
+            .to_string();
+        let video_path = temp_dir
+            .join("test_video.mp4")
+            .to_string_lossy()
+            .to_string();
 
         // 1. Test chat non-streaming
-        assert!(dispatch(&[
-            "chat".to_string(),
-            "--port".to_string(),
-            port.to_string(),
-            "What is the speed of light?".to_string(),
-        ]).await.unwrap());
+        assert!(
+            dispatch(&[
+                "chat".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+                "What is the speed of light?".to_string(),
+            ])
+            .await
+            .unwrap()
+        );
 
         // 2. Test chat streaming
-        assert!(dispatch(&[
-            "chat".to_string(),
-            "--port".to_string(),
-            port.to_string(),
-            "--stream".to_string(),
-            "Write a short poem".to_string(),
-        ]).await.unwrap());
+        assert!(
+            dispatch(&[
+                "chat".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+                "--stream".to_string(),
+                "Write a short poem".to_string(),
+            ])
+            .await
+            .unwrap()
+        );
 
         // 3. Test image generation
-        assert!(dispatch(&[
-            "image".to_string(),
-            "--port".to_string(),
-            port.to_string(),
-            "-o".to_string(),
-            img_path.clone(),
-            "-s".to_string(),
-            "512x512".to_string(),
-            "A cute puppy".to_string(),
-        ]).await.unwrap());
+        assert!(
+            dispatch(&[
+                "image".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+                "-o".to_string(),
+                img_path.clone(),
+                "-s".to_string(),
+                "512x512".to_string(),
+                "A cute puppy".to_string(),
+            ])
+            .await
+            .unwrap()
+        );
         assert!(std::path::Path::new(&img_path).exists());
 
         // 4. Test speech synthesis
-        assert!(dispatch(&[
-            "speech".to_string(),
-            "--port".to_string(),
-            port.to_string(),
-            "-o".to_string(),
-            audio_path.clone(),
-            "-v".to_string(),
-            "alloy".to_string(),
-            "Welcome to 9Router".to_string(),
-        ]).await.unwrap());
+        assert!(
+            dispatch(&[
+                "speech".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+                "-o".to_string(),
+                audio_path.clone(),
+                "-v".to_string(),
+                "alloy".to_string(),
+                "Welcome to 9Router".to_string(),
+            ])
+            .await
+            .unwrap()
+        );
         assert!(std::path::Path::new(&audio_path).exists());
 
         // 5. Test transcription (using the audio file generated in step 4)
-        assert!(dispatch(&[
-            "transcribe".to_string(),
-            "--port".to_string(),
-            port.to_string(),
-            "-m".to_string(),
-            "whisper-1".to_string(),
-            audio_path.clone(),
-        ]).await.unwrap());
+        assert!(
+            dispatch(&[
+                "transcribe".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+                "-m".to_string(),
+                "whisper-1".to_string(),
+                audio_path.clone(),
+            ])
+            .await
+            .unwrap()
+        );
 
         // 6. Test video generation
-        assert!(dispatch(&[
-            "video".to_string(),
-            "--port".to_string(),
-            port.to_string(),
-            "-o".to_string(),
-            video_path.clone(),
-            "-d".to_string(),
-            "5".to_string(),
-            "-a".to_string(),
-            "16:9".to_string(),
-            "Sunset timelapse over mountains".to_string(),
-        ]).await.unwrap());
+        assert!(
+            dispatch(&[
+                "video".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+                "-o".to_string(),
+                video_path.clone(),
+                "-d".to_string(),
+                "5".to_string(),
+                "-a".to_string(),
+                "16:9".to_string(),
+                "Sunset timelapse over mountains".to_string(),
+            ])
+            .await
+            .unwrap()
+        );
         assert!(std::path::Path::new(&video_path).exists());
 
         let _ = std::fs::remove_dir_all(&temp_dir);

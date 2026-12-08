@@ -359,14 +359,20 @@ async fn worker_cli_initializes_tls_provider_and_rejects_untrusted_control_certi
         .with_no_client_auth()
         .with_single_cert(
             vec![certificate.cert.der().clone()],
-            rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()).into(),
-        ).unwrap();
+            rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der())
+                .into(),
+        )
+        .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = fixture.config.clone();
     config.control_url = format!("wss://{}/ws/v1/workers", listener.local_addr().unwrap());
     let config_path = fixture.root.join("config/worker.json");
     std::fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
-    secrets::store_token(&fixture.root.join("config/worker.token"), b"synthetic-cli-enrollment").unwrap();
+    secrets::store_token(
+        &fixture.root.join("config/worker.token"),
+        b"synthetic-cli-enrollment",
+    )
+    .unwrap();
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_9r"))
         .args(["worker", "run", "--config"])
         .arg(&config_path)
@@ -374,18 +380,32 @@ async fn worker_cli_initializes_tls_provider_and_rejects_untrusted_control_certi
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .spawn().unwrap();
+        .spawn()
+        .unwrap();
     let handshake = tokio::time::timeout(Duration::from_secs(8), async {
         let (socket, _) = listener.accept().await.unwrap();
-        tokio_rustls::TlsAcceptor::from(Arc::new(tls)).accept(socket).await
-    }).await.expect("worker must reach TLS handshake in its fresh CLI process");
-    assert!(handshake.is_err(), "untrusted control certificate must be rejected");
-    assert!(child.try_wait().unwrap().is_none(), "worker should retry a TLS failure instead of panicking");
+        tokio_rustls::TlsAcceptor::from(Arc::new(tls))
+            .accept(socket)
+            .await
+    })
+    .await
+    .expect("worker must reach TLS handshake in its fresh CLI process");
+    assert!(
+        handshake.is_err(),
+        "untrusted control certificate must be rejected"
+    );
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "worker should retry a TLS failure instead of panicking"
+    );
     child.start_kill().unwrap();
     let output = child.wait_with_output().await.unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!stderr.contains("panicked"), "{stderr}");
-    assert!(!stderr.contains("Could not automatically determine"), "{stderr}");
+    assert!(
+        !stderr.contains("Could not automatically determine"),
+        "{stderr}"
+    );
 }
 
 #[tokio::test]

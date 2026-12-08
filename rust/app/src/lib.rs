@@ -2,8 +2,8 @@ pub mod auth;
 pub mod cache;
 pub mod circuit_breaker;
 pub mod cli;
-pub mod cluster;
 pub mod cli_tools_api;
+pub mod cluster;
 pub mod combo_router;
 pub mod config;
 pub mod custom_adapter;
@@ -25,6 +25,8 @@ pub mod routes;
 pub mod sidecars_api;
 pub mod sse;
 pub mod sso_misc_api;
+#[cfg(test)]
+mod test_env;
 pub mod token_refresh;
 pub mod token_saver;
 pub mod translator;
@@ -32,5 +34,3 @@ pub mod tunnel;
 pub mod usage_extra_api;
 pub mod v1beta;
 pub mod worker;
-#[cfg(test)]
-mod test_env;

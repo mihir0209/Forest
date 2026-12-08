@@ -1,9 +1,9 @@
 use axum::{
+    Json,
     body::Body,
     extract::{Path, State},
-    http::{header, HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
-    Json,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -95,11 +95,7 @@ pub struct GeminiGenerateContentResponse {
     pub model_version: Option<String>,
 }
 
-fn authenticate_gemini(
-    headers: &HeaderMap,
-    uri: &Uri,
-    db: &Database,
-) -> Result<ApiKey, Response> {
+fn authenticate_gemini(headers: &HeaderMap, uri: &Uri, db: &Database) -> Result<ApiKey, Response> {
     let mut raw_key = auth::extract_api_key(headers);
 
     if raw_key.is_none() {
@@ -202,7 +198,9 @@ pub async fn gemini_models_handler(
 
     // Connected custom provider models
     for node in &provider_nodes {
-        let has_conn = active_conns.iter().any(|c| c.provider == node.id || c.provider == node.prefix);
+        let has_conn = active_conns
+            .iter()
+            .any(|c| c.provider == node.id || c.provider == node.prefix);
         if !has_conn && !active_conns.is_empty() {
             continue;
         }
@@ -221,7 +219,8 @@ pub async fn gemini_models_handler(
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
         Json(json!({ "models": models })),
-    ).into_response()
+    )
+        .into_response()
 }
 
 pub async fn gemini_model_get_handler(
@@ -250,7 +249,8 @@ pub async fn gemini_model_get_handler(
             "outputTokenLimit": 8192,
             "supportedGenerationMethods": ["generateContent", "streamGenerateContent"]
         })),
-    ).into_response()
+    )
+        .into_response()
 }
 
 pub async fn gemini_action_handler(
@@ -338,10 +338,13 @@ pub async fn gemini_action_handler(
                     "content": text_buf
                 }));
             } else {
-                part_contents.insert(0, json!({
-                    "type": "text",
-                    "text": text_buf
-                }));
+                part_contents.insert(
+                    0,
+                    json!({
+                        "type": "text",
+                        "text": text_buf
+                    }),
+                );
                 messages.push(json!({
                     "role": role,
                     "content": part_contents
@@ -384,12 +387,10 @@ pub async fn gemini_action_handler(
         }
     }
 
-    let payload_bytes = axum::body::Bytes::from(serde_json::to_vec(&openai_payload).unwrap_or_default());
-    let internal_resp = crate::routes::chat_completions_handler(
-        State(state),
-        chat_headers,
-        payload_bytes,
-    ).await;
+    let payload_bytes =
+        axum::body::Bytes::from(serde_json::to_vec(&openai_payload).unwrap_or_default());
+    let internal_resp =
+        crate::routes::chat_completions_handler(State(state), chat_headers, payload_bytes).await;
 
     if is_stream {
         transform_stream_to_gemini(internal_resp, target_model).await
@@ -410,7 +411,8 @@ async fn transform_json_to_gemini(resp: Response, model_name: String) -> Respons
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": { "code": 500, "message": e.to_string() } })),
-            ).into_response();
+            )
+                .into_response();
         }
     };
 
@@ -427,14 +429,22 @@ async fn transform_json_to_gemini(resp: Response, model_name: String) -> Respons
                 (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
             ],
             Json(openai_res),
-        ).into_response();
+        )
+            .into_response();
     }
 
-    let choice = openai_res.get("choices").and_then(|c| c.as_array()).and_then(|a| a.first());
+    let choice = openai_res
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first());
     let mut gemini_parts = Vec::new();
 
     if let Some(ch) = choice {
-        if let Some(reasoning) = ch.get("message").and_then(|m| m.get("reasoning_content")).and_then(|r| r.as_str()) {
+        if let Some(reasoning) = ch
+            .get("message")
+            .and_then(|m| m.get("reasoning_content"))
+            .and_then(|r| r.as_str())
+        {
             if !reasoning.is_empty() {
                 gemini_parts.push(GeminiPart {
                     text: Some(reasoning.to_string()),
@@ -445,7 +455,11 @@ async fn transform_json_to_gemini(resp: Response, model_name: String) -> Respons
                 });
             }
         }
-        let content_text = ch.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_str()).unwrap_or("");
+        let content_text = ch
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(|c| c.as_str())
+            .unwrap_or("");
         gemini_parts.push(GeminiPart {
             text: Some(content_text.to_string()),
             thought: None,
@@ -469,9 +483,13 @@ async fn transform_json_to_gemini(resp: Response, model_name: String) -> Respons
     let usage = openai_res.get("usage");
     let usage_metadata = usage.map(|u| {
         let pt = u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        let ct = u.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        let ct = u
+            .get("completion_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
         let tt = u.get("total_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        let thought = u.get("completion_tokens_details")
+        let thought = u
+            .get("completion_tokens_details")
             .and_then(|d| d.get("reasoning_tokens"))
             .and_then(|v| v.as_u64())
             .map(|t| t as u32);
@@ -494,7 +512,13 @@ async fn transform_json_to_gemini(resp: Response, model_name: String) -> Respons
             index: 0,
         }],
         usage_metadata,
-        model_version: Some(openai_res.get("model").and_then(|v| v.as_str()).unwrap_or(&model_name).to_string()),
+        model_version: Some(
+            openai_res
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&model_name)
+                .to_string(),
+        ),
     };
 
     (
@@ -504,7 +528,8 @@ async fn transform_json_to_gemini(resp: Response, model_name: String) -> Respons
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
         Json(gemini_resp),
-    ).into_response()
+    )
+        .into_response()
 }
 
 async fn transform_stream_to_gemini(resp: Response, model_name: String) -> Response {
@@ -647,11 +672,21 @@ mod tests {
             }
         }"#;
 
-        let req: GeminiGenerateContentRequest = serde_json::from_str(raw_json).expect("deserialize Gemini request");
+        let req: GeminiGenerateContentRequest =
+            serde_json::from_str(raw_json).expect("deserialize Gemini request");
         assert_eq!(req.contents.len(), 1);
-        assert_eq!(req.contents[0].parts[0].text.as_deref(), Some("Hello world"));
-        assert_eq!(req.system_instruction.unwrap().parts[0].text.as_deref(), Some("You are a helpful assistant"));
-        assert_eq!(req.generation_config.as_ref().unwrap().max_output_tokens, Some(2048));
+        assert_eq!(
+            req.contents[0].parts[0].text.as_deref(),
+            Some("Hello world")
+        );
+        assert_eq!(
+            req.system_instruction.unwrap().parts[0].text.as_deref(),
+            Some("You are a helpful assistant")
+        );
+        assert_eq!(
+            req.generation_config.as_ref().unwrap().max_output_tokens,
+            Some(2048)
+        );
     }
 
     #[test]
@@ -691,9 +726,15 @@ mod tests {
 
         let val = serde_json::to_value(&resp).expect("serialize response");
         assert_eq!(val["candidates"][0]["content"]["role"], "model");
-        assert_eq!(val["candidates"][0]["content"]["parts"][0]["text"], "Reasoning step");
+        assert_eq!(
+            val["candidates"][0]["content"]["parts"][0]["text"],
+            "Reasoning step"
+        );
         assert_eq!(val["candidates"][0]["content"]["parts"][0]["thought"], true);
-        assert_eq!(val["candidates"][0]["content"]["parts"][1]["text"], "Final answer");
+        assert_eq!(
+            val["candidates"][0]["content"]["parts"][1]["text"],
+            "Final answer"
+        );
         assert_eq!(val["candidates"][0]["finishReason"], "STOP");
         assert_eq!(val["usageMetadata"]["promptTokenCount"], 15);
         assert_eq!(val["usageMetadata"]["candidatesTokenCount"], 42);

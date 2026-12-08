@@ -36,9 +36,7 @@ pub fn active_models(config: &WorkerConfig) -> Result<ActiveModels> {
     let path = config.root.join("state/active-models.json");
     let active: ActiveModels = if path.exists() {
         serde_json::from_slice(&lifecycle_fs::read(&path, 65536)?)?
-    } else {
-        ActiveModels::default()
-    };
+    } else { ActiveModels::default() };
     for model in [&active.current, &active.previous].into_iter().flatten() {
         signing::identity(&model.model_id)?;
         signing::identity(&model.version)?;
@@ -66,7 +64,11 @@ pub fn is_active(config: &WorkerConfig, model: &str, version: &str) -> bool {
                             configured.model_id == model && configured.version == version
                         })
                     })))
-            || (!active.drained && config.openai_compatible.iter().any(|profile| profile.model_id == model && profile.version == version))
+            || (!active.drained
+                && config
+                    .openai_compatible
+                    .iter()
+                    .any(|profile| profile.model_id == model && profile.version == version))
     })
 }
 
@@ -81,8 +83,18 @@ pub fn verify_operation(config: &WorkerConfig, signed: &SignedOperation) -> Resu
         &config.worker_id,
         chrono::Utc::now().timestamp(),
     )?;
-    for grant in signed.operation.sources.values() {
-        signing::approved_url(&grant.url, &config.lifecycle.repository_bases)?;
+    if signed.operation.action == Action::UpdateAgent {
+        for grant in signed.operation.sources.values() {
+            signing::https_url(&grant.url)?;
+        }
+    } else if matches!(signed.operation.action, Action::FetchPackage | Action::SyncPackage) {
+        for grant in signed.operation.sources.values() {
+            super::super::cluster::packages::source_allowed(&grant.url, &config.lifecycle.repository_bases)?;
+        }
+    } else {
+        for grant in signed.operation.sources.values() {
+            signing::approved_url(&grant.url, &config.lifecycle.repository_bases)?;
+        }
     }
     Ok(())
 }
@@ -231,8 +243,16 @@ pub(super) fn accept(
 ) -> Result<BeginOutcome> {
     verify_operation(config, signed)?;
     let operation = &signed.operation;
-    if let Some(command) = &operation.command { super::command_config::CommandProfile::resolve(config, command)?; }
-    ensure!(operation.manifest.as_ref().is_none_or(|signed| signed.manifest.runtime != "openai-compatible"), "Endpoint profiles are approved locally; remote model lifecycle cannot modify them");
+    if let Some(command) = &operation.command {
+        super::command_config::CommandProfile::resolve(config, command)?;
+    }
+    ensure!(
+        operation
+            .manifest
+            .as_ref()
+            .is_none_or(|signed| signed.manifest.runtime != "openai-compatible"),
+        "Endpoint profiles are approved locally; remote model lifecycle cannot modify them"
+    );
     journal.begin(
         &operation.operation_id,
         &operation.nonce,
@@ -248,7 +268,7 @@ pub(super) async fn run(
     cancel: CancellationToken,
     output: mpsc::Sender<Value>,
 ) -> (Runtime, Result<Value>) {
-    run_with_redactions(config,runtime,signed,cancel,output,Vec::new()).await
+    run_with_redactions(config, runtime, signed, cancel, output, Vec::new()).await
 }
 
 pub(super) async fn run_with_redactions(
@@ -271,6 +291,8 @@ pub(super) async fn run_with_redactions(
         let result=if let Err(error)=verify_operation(&config,&signed) {Err(error)} else {tokio::select! {biased; _=cancel.cancelled()=>Err(anyhow::anyhow!("Operation interrupted")), _=deadline=>Err(anyhow::anyhow!("Operation authorization expired")), result=async {
             if operation.action == Action::ExecuteCommand {
                 super::commands::run(&config,operation.command.as_ref().context("Missing command")?,&redactions).await
+            } else if operation.action == Action::SyncPackage {
+                super::lan_sync::sync_from_source(&config, &signed, &output, &mut journal).await
             } else { execute(&config,&mut runtime,&signed,&mut journal,&output,None).await }
         }=>result}};
         if cancel.is_cancelled() {
@@ -282,6 +304,9 @@ pub(super) async fn run_with_redactions(
             return Err(anyhow::anyhow!("Operation interrupted"));
         }
         if result.as_ref().is_ok_and(|value| value["restart_agent"] == true) {
+            if operation.action == Action::UpdateAgent {
+                runtime.stop().await;
+            }
             journal.request_restart(&operation.operation_id)?;
             return result;
         }
@@ -322,7 +347,9 @@ pub(super) async fn execute(
     let operation = &signed.operation;
     let mut active = active_models(config)?;
     match operation.action {
-        Action::ExecuteCommand => anyhow::bail!("Commands require the durable single-operation runner"),
+        Action::ExecuteCommand => {
+            anyhow::bail!("Commands require the durable single-operation runner")
+        }
         Action::GetStatus => Ok(
             json!({"worker_id":config.worker_id,"runtime_context_limit":config.runtime_templates.max_context,"active":active,"inventory":runtime.inventory()}),
         ),
@@ -548,6 +575,30 @@ pub(super) async fn execute(
             Ok(
                 json!({"restart_agent":true,"restart_mode":"worker_subsystem","os_process_restarted":false}),
             )
+        }
+        Action::UpdateAgent => super::release_update::prepare(config, signed).await,
+        Action::FetchPackage | Action::SyncPackage => {
+            let transfer = operation.transfer.as_ref().context("Missing package transfer")?;
+            transfer.validate()?;
+            if operation.action == Action::SyncPackage {
+                return super::lan_sync::sync_from_source(config, signed, output, journal).await;
+            }
+            let placement = super::package_store::prepare(config, transfer, &operation.operation_id)?;
+            let downloader = Downloader::new()?;
+            let mut downloaded = 0u64;
+            if !placement.existing {
+                for file in &transfer.recipe.files {
+                    let source_id = crate::cluster::packages::file_source_id(&file.path);
+                    let grant = operation.sources.get(&source_id).context("Missing signed package source")?;
+                    ensure!(grant.url == file.url, "Package source does not match recipe");
+                    let model_file = signing::ModelFile { path:file.path.clone(), bytes:file.bytes, sha256:file.sha256.clone(), source_id };
+                    downloader.download(config, journal, &operation.operation_id, &model_file, grant, &placement.staging.join(&file.path)).await?;
+                    downloaded += file.bytes;
+                    progress(journal, output, &operation.operation_id, "downloading", downloaded, Some(transfer.recipe.bytes())).await?;
+                }
+            }
+            let receipt = super::package_store::finish(config, transfer, placement, downloaded, journal)?;
+            Ok(json!({"downloaded":true,"receipt":receipt}))
         }
     }
 }

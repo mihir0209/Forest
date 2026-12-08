@@ -18,11 +18,32 @@ pub async fn embedding(
     crate::cluster::embeddings::request(input)?;
     let started = std::time::Instant::now();
     let operation = async {
-        let response = client.post(format!("http://127.0.0.1:{port}/v1/embeddings")).json(input).send().await?;
-        ensure!(response.status().is_success(), "Runtime rejected embedding request");
-        ensure!(response.headers().get("content-type").and_then(|value| value.to_str().ok()).is_some_and(|value| value.split(';').next().is_some_and(|value| value.trim() == "application/json")), "Runtime did not return embedding JSON");
+        let response = client
+            .post(format!("http://127.0.0.1:{port}/v1/embeddings"))
+            .json(input)
+            .send()
+            .await?;
+        ensure!(
+            response.status().is_success(),
+            "Runtime rejected embedding request"
+        );
+        ensure!(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value
+                    .split(';')
+                    .next()
+                    .is_some_and(|value| value.trim() == "application/json")),
+            "Runtime did not return embedding JSON"
+        );
         let value = super::bounded_json(response, crate::cluster::embeddings::RESULT_LIMIT).await?;
-        crate::cluster::embeddings::result(&value, input, input["model"].as_str().context("Verified model missing")?)
+        crate::cluster::embeddings::result(
+            &value,
+            input,
+            input["model"].as_str().context("Verified model missing")?,
+        )
     };
     tokio::pin!(operation);
     let mut timer = tokio::time::interval(Duration::from_millis(30));

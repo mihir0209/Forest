@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use dashmap::DashMap;
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
-    IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    Issuer, KeyPair, KeyUsagePurpose,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -116,8 +116,8 @@ impl CertificateAuthority {
             .with_context(|| format!("Failed to read {}", key_path.display()))?;
 
         let ca_cert_der = pem_to_der(&ca_cert_pem)?;
-        let ca_key = KeyPair::from_pem(&ca_key_pem)
-            .context("Failed to parse Root CA private key PEM")?;
+        let ca_key =
+            KeyPair::from_pem(&ca_key_pem).context("Failed to parse Root CA private key PEM")?;
 
         Ok(Self {
             ca_cert_pem,
@@ -141,8 +141,7 @@ impl CertificateAuthority {
         ca_params.distinguished_name = dn;
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
 
-        let ca_key = KeyPair::generate()
-            .context("Failed to generate Root CA key pair")?;
+        let ca_key = KeyPair::generate().context("Failed to generate Root CA key pair")?;
         let ca_cert = ca_params
             .self_signed(&ca_key)
             .context("Failed to self-sign Root CA certificate")?;
@@ -181,14 +180,15 @@ impl CertificateAuthority {
             return Ok(Arc::clone(existing.value()));
         }
 
-        let san_list = if domain_clean == "localhost" || domain_clean.parse::<std::net::IpAddr>().is_ok() {
-            vec![domain_clean.to_string()]
-        } else {
-            vec![domain_clean.to_string(), format!("*.{}", domain_clean)]
-        };
+        let san_list =
+            if domain_clean == "localhost" || domain_clean.parse::<std::net::IpAddr>().is_ok() {
+                vec![domain_clean.to_string()]
+            } else {
+                vec![domain_clean.to_string(), format!("*.{}", domain_clean)]
+            };
 
-        let mut leaf_params = CertificateParams::new(san_list)
-            .context("Failed to create leaf CertificateParams")?;
+        let mut leaf_params =
+            CertificateParams::new(san_list).context("Failed to create leaf CertificateParams")?;
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, domain_clean);
         leaf_params.distinguished_name = dn;
@@ -202,8 +202,7 @@ impl CertificateAuthority {
             ExtendedKeyUsagePurpose::ClientAuth,
         ];
 
-        let leaf_key = KeyPair::generate()
-            .context("Failed to generate leaf key pair")?;
+        let leaf_key = KeyPair::generate().context("Failed to generate leaf key pair")?;
 
         let issuer = Issuer::from_ca_cert_pem(&self.ca_cert_pem, &self.ca_key)
             .context("Failed to construct Issuer from Root CA")?;
@@ -218,8 +217,10 @@ impl CertificateAuthority {
         ];
         let key_der = PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into());
 
-        let signing_key = rustls::crypto::ring::sign::any_supported_type(&key_der)
-            .map_err(|e| anyhow::anyhow!("Failed to create signing key from private key: {:?}", e))?;
+        let signing_key =
+            rustls::crypto::ring::sign::any_supported_type(&key_der).map_err(|e| {
+                anyhow::anyhow!("Failed to create signing key from private key: {:?}", e)
+            })?;
 
         let certified_key = Arc::new(CertifiedKey::new(cert_chain, signing_key));
         self.cert_cache
@@ -265,7 +266,11 @@ impl ResolvesServerCert for DynamicCertResolver {
         match self.ca.get_or_generate_leaf_cert(domain) {
             Ok(key) => Some(key),
             Err(e) => {
-                tracing::error!("Error generating leaf certificate for SNI {}: {}", domain, e);
+                tracing::error!(
+                    "Error generating leaf certificate for SNI {}: {}",
+                    domain,
+                    e
+                );
                 Some(Arc::clone(&self.default_key))
             }
         }
@@ -276,9 +281,9 @@ impl ResolvesServerCert for DynamicCertResolver {
 pub fn create_mitm_server_config(ca: Arc<CertificateAuthority>) -> Result<rustls::ServerConfig> {
     let resolver = Arc::new(DynamicCertResolver::new(ca)?);
 
-    let mut config = rustls::ServerConfig::builder_with_provider(
-        Arc::new(rustls::crypto::ring::default_provider()),
-    )
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
     .with_safe_default_protocol_versions()?
     .with_no_client_auth()
     .with_cert_resolver(resolver);
@@ -311,7 +316,14 @@ pub fn check_ca_installed(cert_path: &Path) -> bool {
             Err(_) => return false,
         };
         let out = Command::new("security")
-            .args(["find-certificate", "-a", "-c", ROOT_CA_CN, "-Z", "/Library/Keychains/System.keychain"])
+            .args([
+                "find-certificate",
+                "-a",
+                "-c",
+                ROOT_CA_CN,
+                "-Z",
+                "/Library/Keychains/System.keychain",
+            ])
             .output();
         if let Ok(output) = out {
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -369,11 +381,25 @@ pub fn install_ca_to_system(cert_path: &Path) -> Result<()> {
     {
         let cert_str = cert_path.to_str().context("Invalid cert path")?;
         let _ = Command::new("security")
-            .args(["delete-certificate", "-c", ROOT_CA_CN, "/Library/Keychains/System.keychain"])
+            .args([
+                "delete-certificate",
+                "-c",
+                ROOT_CA_CN,
+                "/Library/Keychains/System.keychain",
+            ])
             .status();
 
         let status = Command::new("sudo")
-            .args(["security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", cert_str])
+            .args([
+                "security",
+                "add-trusted-cert",
+                "-d",
+                "-r",
+                "trustRoot",
+                "-k",
+                "/Library/Keychains/System.keychain",
+                cert_str,
+            ])
             .status()
             .context("Failed to execute security command")?;
 
@@ -405,7 +431,10 @@ pub fn install_ca_to_system(cert_path: &Path) -> Result<()> {
     {
         let linux_dirs = [
             ("/usr/local/share/ca-certificates", "update-ca-certificates"),
-            ("/etc/ca-certificates/trust-source/anchors", "update-ca-trust"),
+            (
+                "/etc/ca-certificates/trust-source/anchors",
+                "update-ca-trust",
+            ),
             ("/etc/pki/ca-trust/source/anchors", "update-ca-trust"),
             ("/etc/pki/trust/anchors", "update-ca-certificates"),
         ];
@@ -456,7 +485,13 @@ pub fn uninstall_ca_from_system(_cert_path: &Path) -> Result<()> {
             Err(_) => return Ok(()),
         };
         let _ = Command::new("sudo")
-            .args(["security", "delete-certificate", "-Z", &fingerprint, "/Library/Keychains/System.keychain"])
+            .args([
+                "security",
+                "delete-certificate",
+                "-Z",
+                &fingerprint,
+                "/Library/Keychains/System.keychain",
+            ])
             .status();
         Ok(())
     }
@@ -472,10 +507,22 @@ pub fn uninstall_ca_from_system(_cert_path: &Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         let linux_dirs = [
-            ("/usr/local/share/ca-certificates/9router-root-ca.crt", "update-ca-certificates"),
-            ("/etc/ca-certificates/trust-source/anchors/9router-root-ca.crt", "update-ca-trust"),
-            ("/etc/pki/ca-trust/source/anchors/9router-root-ca.crt", "update-ca-trust"),
-            ("/etc/pki/trust/anchors/9router-root-ca.crt", "update-ca-certificates"),
+            (
+                "/usr/local/share/ca-certificates/9router-root-ca.crt",
+                "update-ca-certificates",
+            ),
+            (
+                "/etc/ca-certificates/trust-source/anchors/9router-root-ca.crt",
+                "update-ca-trust",
+            ),
+            (
+                "/etc/pki/ca-trust/source/anchors/9router-root-ca.crt",
+                "update-ca-trust",
+            ),
+            (
+                "/etc/pki/trust/anchors/9router-root-ca.crt",
+                "update-ca-certificates",
+            ),
         ];
 
         for (file, cmd) in &linux_dirs {

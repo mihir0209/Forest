@@ -1,9 +1,9 @@
-use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub const DEFAULT_HEDGED_DELAY: Duration = Duration::from_millis(800);
@@ -94,7 +94,9 @@ impl ComboTracker {
         Arc::new(Self::default())
     }
 
-    pub fn with_circuit_breakers(circuit_breakers: Arc<crate::circuit_breaker::CircuitBreakerRegistry>) -> Arc<Self> {
+    pub fn with_circuit_breakers(
+        circuit_breakers: Arc<crate::circuit_breaker::CircuitBreakerRegistry>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             rr_counters: DashMap::new(),
             sticky_models: DashMap::new(),
@@ -253,7 +255,10 @@ pub fn resolve_hedged_delay(strategy_str: Option<&str>, match_rules: Option<&str
     // 1. Check strategy string format like "hedged:500" or "race:300"
     if let Some(s) = strategy_str {
         if let Some((_, delay_part)) = s.split_once(':').or_else(|| s.split_once('=')) {
-            let digits: String = delay_part.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let digits: String = delay_part
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
             if let Ok(ms) = digits.parse::<u64>() {
                 if ms > 0 {
                     return Duration::from_millis(ms);
@@ -279,7 +284,8 @@ pub fn resolve_hedged_delay(strategy_str: Option<&str>, match_rules: Option<&str
     }
 
     // 3. Check environment variable HEDGED_DELAY_MS or HEDGED_DELAY
-    if let Ok(env_val) = std::env::var("HEDGED_DELAY_MS").or_else(|_| std::env::var("HEDGED_DELAY")) {
+    if let Ok(env_val) = std::env::var("HEDGED_DELAY_MS").or_else(|_| std::env::var("HEDGED_DELAY"))
+    {
         let digits: String = env_val.chars().take_while(|c| c.is_ascii_digit()).collect();
         if let Ok(ms) = digits.parse::<u64>() {
             if ms > 0 {
@@ -451,21 +457,9 @@ pub fn cluster_models_by_family(all_models: &[String]) -> Vec<(String, String, V
             "Auto: claude-3-5-haiku",
             vec!["claude-3-5-haiku", "claude-3.5-haiku"],
         ),
-        (
-            "gpt-4o",
-            "Auto: gpt-4o",
-            vec!["gpt-4o"],
-        ),
-        (
-            "gpt-4o-mini",
-            "Auto: gpt-4o-mini",
-            vec!["gpt-4o-mini"],
-        ),
-        (
-            "o3-mini",
-            "Auto: o3-mini",
-            vec!["o3-mini"],
-        ),
+        ("gpt-4o", "Auto: gpt-4o", vec!["gpt-4o"]),
+        ("gpt-4o-mini", "Auto: gpt-4o-mini", vec!["gpt-4o-mini"]),
+        ("o3-mini", "Auto: o3-mini", vec!["o3-mini"]),
         (
             "deepseek-chat",
             "Auto: deepseek-chat",
@@ -517,8 +511,14 @@ mod tests {
     #[test]
     fn test_combo_strategy_parse() {
         assert_eq!(ComboStrategy::parse("fallback"), ComboStrategy::Fallback);
-        assert_eq!(ComboStrategy::parse("round-robin"), ComboStrategy::RoundRobin);
-        assert_eq!(ComboStrategy::parse("roundrobin"), ComboStrategy::RoundRobin);
+        assert_eq!(
+            ComboStrategy::parse("round-robin"),
+            ComboStrategy::RoundRobin
+        );
+        assert_eq!(
+            ComboStrategy::parse("roundrobin"),
+            ComboStrategy::RoundRobin
+        );
         assert_eq!(ComboStrategy::parse("sticky"), ComboStrategy::Sticky);
         assert_eq!(ComboStrategy::parse("capacity"), ComboStrategy::Capacity);
         assert_eq!(ComboStrategy::parse("fusion"), ComboStrategy::Fusion);
@@ -590,7 +590,8 @@ mod tests {
             // Record errors on node-erroring
             tracker.record_error("node-erroring");
 
-            let ordered = tracker.order_candidates("my-combo", &candidates, ComboStrategy::Capacity);
+            let ordered =
+                tracker.order_candidates("my-combo", &candidates, ComboStrategy::Capacity);
             // node-fast has score 0, node-erroring has score 100, node-busy has score 2000
             assert_eq!(ordered[0], "node-fast");
             assert_eq!(ordered[1], "node-erroring");
@@ -614,21 +615,49 @@ mod tests {
         ];
 
         let clusters = cluster_models_by_family(&models);
-        assert!(clusters.iter().any(|(slug, _, c)| slug == "claude-3-5-sonnet" && c.len() == 2));
-        assert!(clusters.iter().any(|(slug, _, c)| slug == "gpt-4o" && c.len() == 2));
-        assert!(clusters.iter().any(|(slug, _, c)| slug == "gpt-4o-mini" && c.len() == 2));
-        assert!(!clusters.iter().any(|(slug, _, _)| slug == "single-model-without-cluster"));
+        assert!(
+            clusters
+                .iter()
+                .any(|(slug, _, c)| slug == "claude-3-5-sonnet" && c.len() == 2)
+        );
+        assert!(
+            clusters
+                .iter()
+                .any(|(slug, _, c)| slug == "gpt-4o" && c.len() == 2)
+        );
+        assert!(
+            clusters
+                .iter()
+                .any(|(slug, _, c)| slug == "gpt-4o-mini" && c.len() == 2)
+        );
+        assert!(
+            !clusters
+                .iter()
+                .any(|(slug, _, _)| slug == "single-model-without-cluster")
+        );
     }
 
     #[test]
     fn test_combo_strategy_parse_hedged_and_race() {
         assert_eq!(ComboStrategy::parse("hedged"), ComboStrategy::HedgedRacing);
         assert_eq!(ComboStrategy::parse("race"), ComboStrategy::HedgedRacing);
-        assert_eq!(ComboStrategy::parse("hedged-racing"), ComboStrategy::HedgedRacing);
-        assert_eq!(ComboStrategy::parse("hedged_racing"), ComboStrategy::HedgedRacing);
+        assert_eq!(
+            ComboStrategy::parse("hedged-racing"),
+            ComboStrategy::HedgedRacing
+        );
+        assert_eq!(
+            ComboStrategy::parse("hedged_racing"),
+            ComboStrategy::HedgedRacing
+        );
         assert_eq!(ComboStrategy::parse("racing"), ComboStrategy::HedgedRacing);
-        assert_eq!(ComboStrategy::parse("hedged:500"), ComboStrategy::HedgedRacing);
-        assert_eq!(ComboStrategy::parse("race:250ms"), ComboStrategy::HedgedRacing);
+        assert_eq!(
+            ComboStrategy::parse("hedged:500"),
+            ComboStrategy::HedgedRacing
+        );
+        assert_eq!(
+            ComboStrategy::parse("race:250ms"),
+            ComboStrategy::HedgedRacing
+        );
         assert_eq!(ComboStrategy::HedgedRacing.as_str(), "hedged");
         assert!(ComboStrategy::HedgedRacing.is_hedged_racing());
     }
@@ -637,13 +666,28 @@ mod tests {
     fn test_resolve_hedged_delay_all_sources() {
         // Default 800ms
         assert_eq!(resolve_hedged_delay(None, None), Duration::from_millis(800));
-        assert_eq!(resolve_hedged_delay(Some("hedged"), None), Duration::from_millis(800));
-        assert_eq!(resolve_hedged_delay(Some("race"), None), Duration::from_millis(800));
+        assert_eq!(
+            resolve_hedged_delay(Some("hedged"), None),
+            Duration::from_millis(800)
+        );
+        assert_eq!(
+            resolve_hedged_delay(Some("race"), None),
+            Duration::from_millis(800)
+        );
 
         // Strategy string parameters
-        assert_eq!(resolve_hedged_delay(Some("hedged:350"), None), Duration::from_millis(350));
-        assert_eq!(resolve_hedged_delay(Some("race:120ms"), None), Duration::from_millis(120));
-        assert_eq!(resolve_hedged_delay(Some("hedged=500"), None), Duration::from_millis(500));
+        assert_eq!(
+            resolve_hedged_delay(Some("hedged:350"), None),
+            Duration::from_millis(350)
+        );
+        assert_eq!(
+            resolve_hedged_delay(Some("race:120ms"), None),
+            Duration::from_millis(120)
+        );
+        assert_eq!(
+            resolve_hedged_delay(Some("hedged=500"), None),
+            Duration::from_millis(500)
+        );
 
         // match_rules JSON
         assert_eq!(
@@ -692,8 +736,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_hedged_race_secondary_wins_and_primary_canceled() {
-        use std::sync::atomic::AtomicBool;
         use std::sync::Mutex;
+        use std::sync::atomic::AtomicBool;
 
         struct DropGuard(Arc<AtomicBool>);
         impl Drop for DropGuard {
@@ -704,7 +748,8 @@ mod tests {
 
         let primary_dropped = Arc::new(AtomicBool::new(false));
         let pd_clone = primary_dropped.clone();
-        let primary_token_holder: Arc<Mutex<Option<CancellationToken>>> = Arc::new(Mutex::new(None));
+        let primary_token_holder: Arc<Mutex<Option<CancellationToken>>> =
+            Arc::new(Mutex::new(None));
         let pth_clone = primary_token_holder.clone();
 
         let runner = move |cand: String, cancel_token: CancellationToken| {
@@ -739,15 +784,25 @@ mod tests {
         assert_eq!(val, "fast_secondary");
 
         // Verify primary was cancelled via CancellationToken AND dropped
-        let token = primary_token_holder.lock().unwrap().clone().expect("Primary token captured");
-        assert!(token.is_cancelled(), "Primary CancellationToken must be cancelled");
-        assert!(primary_dropped.load(Ordering::SeqCst), "Primary connection future must be dropped");
+        let token = primary_token_holder
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("Primary token captured");
+        assert!(
+            token.is_cancelled(),
+            "Primary CancellationToken must be cancelled"
+        );
+        assert!(
+            primary_dropped.load(Ordering::SeqCst),
+            "Primary connection future must be dropped"
+        );
     }
 
     #[tokio::test]
     async fn test_hedged_race_primary_wins_when_faster_than_secondary() {
-        use std::sync::atomic::AtomicBool;
         use std::sync::Mutex;
+        use std::sync::atomic::AtomicBool;
 
         struct DropGuard(Arc<AtomicBool>);
         impl Drop for DropGuard {
@@ -758,7 +813,8 @@ mod tests {
 
         let secondary_dropped = Arc::new(AtomicBool::new(false));
         let sd_clone = secondary_dropped.clone();
-        let secondary_token_holder: Arc<Mutex<Option<CancellationToken>>> = Arc::new(Mutex::new(None));
+        let secondary_token_holder: Arc<Mutex<Option<CancellationToken>>> =
+            Arc::new(Mutex::new(None));
         let sth_clone = secondary_token_holder.clone();
 
         let runner = move |cand: String, cancel_token: CancellationToken| {
@@ -793,9 +849,19 @@ mod tests {
         assert_eq!(val, "primary_win");
 
         // Verify secondary was cancelled via CancellationToken AND dropped
-        let token = secondary_token_holder.lock().unwrap().clone().expect("Secondary token captured");
-        assert!(token.is_cancelled(), "Secondary CancellationToken must be cancelled");
-        assert!(secondary_dropped.load(Ordering::SeqCst), "Secondary connection future must be dropped");
+        let token = secondary_token_holder
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("Secondary token captured");
+        assert!(
+            token.is_cancelled(),
+            "Secondary CancellationToken must be cancelled"
+        );
+        assert!(
+            secondary_dropped.load(Ordering::SeqCst),
+            "Secondary connection future must be dropped"
+        );
     }
 
     #[tokio::test]
@@ -825,7 +891,10 @@ mod tests {
         let (winner, val) = res.unwrap();
         assert_eq!(winner, "secondary");
         assert_eq!(val, "secondary_ok");
-        assert!(elapsed < Duration::from_millis(200), "Secondary must be dispatched immediately upon primary failure");
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "Secondary must be dispatched immediately upon primary failure"
+        );
     }
 
     #[tokio::test]
@@ -892,7 +961,10 @@ mod tests {
         assert!(res.is_ok());
         let (winner, _) = res.unwrap();
         assert_eq!(winner, "secondary");
-        assert!(primary_dropped.load(Ordering::SeqCst), "Primary future must be dropped on secondary win");
+        assert!(
+            primary_dropped.load(Ordering::SeqCst),
+            "Primary future must be dropped on secondary win"
+        );
     }
 
     #[test]
@@ -936,7 +1008,10 @@ mod tests {
         tracker.circuit_breakers.trip("cand-2");
 
         let ordered = tracker.order_candidates("test_combo", &candidates, ComboStrategy::Fallback);
-        assert!(ordered.is_empty(), "All candidates tripped -> return empty immediately without socket connection");
+        assert!(
+            ordered.is_empty(),
+            "All candidates tripped -> return empty immediately without socket connection"
+        );
     }
 
     #[test]
@@ -947,7 +1022,9 @@ mod tests {
             rolling_window: Duration::from_secs(60),
             canary_timeout: Duration::from_secs(30),
         };
-        let registry = Arc::new(crate::circuit_breaker::CircuitBreakerRegistry::new(cb_config));
+        let registry = Arc::new(crate::circuit_breaker::CircuitBreakerRegistry::new(
+            cb_config,
+        ));
         let tracker = ComboTracker::with_circuit_breakers(registry);
         let candidates = vec!["cand-1".to_string(), "cand-2".to_string()];
 
@@ -959,21 +1036,33 @@ mod tests {
         std::thread::sleep(Duration::from_millis(60));
 
         // 1st call to order_candidates: transitions cand-1 to HalfOpen and allocates 1 canary probe
-        let ordered_first = tracker.order_candidates("test_combo", &candidates, ComboStrategy::Fallback);
-        assert_eq!(ordered_first, vec!["cand-1".to_string(), "cand-2".to_string()]);
+        let ordered_first =
+            tracker.order_candidates("test_combo", &candidates, ComboStrategy::Fallback);
+        assert_eq!(
+            ordered_first,
+            vec!["cand-1".to_string(), "cand-2".to_string()]
+        );
 
         // 2nd concurrent call to order_candidates: cand-1 canary is already in flight,
         // so traffic is diverted to cand-2!
-        let ordered_second = tracker.order_candidates("test_combo", &candidates, ComboStrategy::Fallback);
+        let ordered_second =
+            tracker.order_candidates("test_combo", &candidates, ComboStrategy::Fallback);
         assert_eq!(ordered_second, vec!["cand-2".to_string()]);
 
         // When canary succeeds:
         tracker.record_success("test_combo", "cand-1");
-        assert_eq!(tracker.circuit_breakers.state("cand-1"), crate::circuit_breaker::CircuitState::Closed);
+        assert_eq!(
+            tracker.circuit_breakers.state("cand-1"),
+            crate::circuit_breaker::CircuitState::Closed
+        );
 
         // Now both candidates are healthy again
-        let ordered_after_success = tracker.order_candidates("test_combo", &candidates, ComboStrategy::Fallback);
-        assert_eq!(ordered_after_success, vec!["cand-1".to_string(), "cand-2".to_string()]);
+        let ordered_after_success =
+            tracker.order_candidates("test_combo", &candidates, ComboStrategy::Fallback);
+        assert_eq!(
+            ordered_after_success,
+            vec!["cand-1".to_string(), "cand-2".to_string()]
+        );
     }
 
     #[test]
@@ -984,14 +1073,24 @@ mod tests {
             rolling_window: Duration::from_secs(60),
             canary_timeout: Duration::from_secs(30),
         };
-        let registry = Arc::new(crate::circuit_breaker::CircuitBreakerRegistry::new(cb_config));
+        let registry = Arc::new(crate::circuit_breaker::CircuitBreakerRegistry::new(
+            cb_config,
+        ));
         let tracker = ComboTracker::with_circuit_breakers(registry);
-        let candidates = vec!["failing-provider".to_string(), "backup-provider".to_string()];
+        let candidates = vec![
+            "failing-provider".to_string(),
+            "backup-provider".to_string(),
+        ];
 
         // 2 errors do not trip
         tracker.record_error("failing-provider");
         tracker.record_error("failing-provider");
-        assert_eq!(tracker.order_candidates("test_combo", &candidates, ComboStrategy::Fallback).len(), 2);
+        assert_eq!(
+            tracker
+                .order_candidates("test_combo", &candidates, ComboStrategy::Fallback)
+                .len(),
+            2
+        );
 
         // 3rd error trips to Open
         tracker.record_error("failing-provider");

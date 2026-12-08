@@ -18,14 +18,14 @@ use std::{
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-#[path = "inference.rs"]
-mod inference;
-#[path = "openai.rs"]
-mod openai;
 #[path = "endpoint_startup.rs"]
 mod endpoint_startup;
+#[path = "inference.rs"]
+mod inference;
 #[path = "runtime_logs.rs"]
 pub(super) mod logs;
+#[path = "openai.rs"]
+mod openai;
 
 #[derive(Default, Debug)]
 pub struct OffloadEvidence {
@@ -132,7 +132,13 @@ pub fn verify_inventory(config: &WorkerConfig) -> Result<Vec<ApprovedModel>> {
         }
     }
     for model in managed {
-        ensure!(!models.iter().any(|existing|existing.model_id==model.model_id && existing.version==model.version), "Managed and configured model identity conflict");
+        ensure!(
+            !models
+                .iter()
+                .any(|existing| existing.model_id == model.model_id
+                    && existing.version == model.version),
+            "Managed and configured model identity conflict"
+        );
         models.push(model);
     }
     Ok(models)
@@ -142,10 +148,13 @@ pub struct Runtime {
     media_control_url: String,
     config: WorkerConfig,
     inventory: Vec<ApprovedModel>,
-    managed: Vec<(crate::cluster::signing::SignedManifest,bool)>,
+    managed: Vec<(crate::cluster::signing::SignedManifest, bool)>,
     workflows: Vec<super::config::ApprovedWorkflow>,
     endpoints: Vec<openai::EndpointRuntime>,
-    startup_services: std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<endpoint_startup::StartupSupervisor>>>,
+    startup_services: std::collections::HashMap<
+        String,
+        std::sync::Arc<tokio::sync::Mutex<endpoint_startup::StartupSupervisor>>,
+    >,
     endpoint_loaded: bool,
     comfy: Option<super::comfyui::ComfyRuntime>,
     child: Option<SupervisedChild>,
@@ -162,15 +171,31 @@ impl Runtime {
     pub async fn new(config: WorkerConfig, healthy: Arc<AtomicBool>) -> Result<Self> {
         let checked = config.clone();
         let inventory = tokio::task::spawn_blocking(move || verify_inventory(&checked)).await??;
-        let managed = super::operations::managed(&config,false)?;
+        let managed = super::operations::managed(&config, false)?;
         let workflows = super::comfyui::verified_workflows(&config, &managed)?;
         let comfy = config
             .comfyui
             .clone()
             .map(|settings| super::comfyui::ComfyRuntime::new(&config, settings))
             .transpose()?;
-        let endpoints = config.openai_compatible.iter().map(|profile| openai::EndpointRuntime::new(&config.root, profile.clone())).collect::<Result<Vec<_>>>()?;
-        let startup_services = config.openai_compatible.iter().filter_map(|profile| profile.startup.as_ref()).map(|startup| (startup.id.clone(), std::sync::Arc::new(tokio::sync::Mutex::new(endpoint_startup::StartupSupervisor::new(startup.clone()))))).collect();
+        let endpoints = config
+            .openai_compatible
+            .iter()
+            .map(|profile| openai::EndpointRuntime::new(&config.root, profile.clone()))
+            .collect::<Result<Vec<_>>>()?;
+        let startup_services = config
+            .openai_compatible
+            .iter()
+            .filter_map(|profile| profile.startup.as_ref())
+            .map(|startup| {
+                (
+                    startup.id.clone(),
+                    std::sync::Arc::new(tokio::sync::Mutex::new(
+                        endpoint_startup::StartupSupervisor::new(startup.clone()),
+                    )),
+                )
+            })
+            .collect();
         Ok(Self {
             media_control_url: config.control_url.clone(),
             config,
@@ -206,12 +231,16 @@ impl Runtime {
         let mut records = self.inventory.iter().map(|model| json!({"model_id":model.model_id,"version":model.version,"workload":model.workload,"manifest_sha256":model.manifest_sha256,"runtime_version":runtime_version,"verified":true,"active":super::operations::is_active(&self.config,&model.model_id,&model.version),"is_loaded":self.loaded.as_ref().is_some_and(|loaded| loaded.0 == model.model_id && loaded.1 == model.version)})).collect::<Vec<_>>();
         for (signed, active) in &self.managed {
             let model = &signed.manifest;
-            if model.runtime == "openai-compatible" { continue; }
+            if model.runtime == "openai-compatible" {
+                continue;
+            }
             if model.runtime == "llama.cpp"
                 && (model.workload == "embedding"
-                    || self.config.llama.as_ref().is_some_and(|runtime| {
-                        runtime.runtime_version != model.runtime_version
-                    }))
+                    || self
+                        .config
+                        .llama
+                        .as_ref()
+                        .is_some_and(|runtime| runtime.runtime_version != model.runtime_version))
             {
                 // Embeddings require the verified executable/model inventory above.
                 continue;
@@ -247,13 +276,15 @@ impl Runtime {
     }
 
     pub fn requires_gpu_for(&self, model: &str, version: &str) -> bool {
-        !self.endpoints.iter().any(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version)
+        !self.endpoints.iter().any(|endpoint| {
+            endpoint.profile.model_id == model && endpoint.profile.version == version
+        })
     }
 
     pub async fn refresh_inventory(&mut self) -> Result<()> {
-        let config=self.config.clone();
-        self.inventory=tokio::task::spawn_blocking(move ||verify_inventory(&config)).await??;
-        self.managed=super::operations::managed(&self.config,false)?;
+        let config = self.config.clone();
+        self.inventory = tokio::task::spawn_blocking(move || verify_inventory(&config)).await??;
+        self.managed = super::operations::managed(&self.config, false)?;
         self.workflows = super::comfyui::verified_workflows(&self.config, &self.managed)?;
         Ok(())
     }
@@ -265,8 +296,10 @@ impl Runtime {
     }
 
     pub fn supports(&self, model: &str, version: &str) -> bool {
-        self.endpoints.iter().any(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version)
-            || self.inventory
+        self.endpoints.iter().any(|endpoint| {
+            endpoint.profile.model_id == model && endpoint.profile.version == version
+        }) || self
+            .inventory
             .iter()
             .any(|entry| entry.model_id == model && entry.version == version)
             || self
@@ -276,11 +309,17 @@ impl Runtime {
     }
 
     pub fn supports_workload(&self, workload: &str, model: &str, version: &str) -> bool {
-        if self.endpoints.iter().any(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version && endpoint.profile.supports(workload)) { return true; }
+        if self.endpoints.iter().any(|endpoint| {
+            endpoint.profile.model_id == model
+                && endpoint.profile.version == version
+                && endpoint.profile.supports(workload)
+        }) {
+            return true;
+        }
         if matches!(workload, "text" | "embedding") {
-            self.inventory
-                .iter()
-                .any(|entry| entry.model_id == model && entry.version == version && entry.workload == workload)
+            self.inventory.iter().any(|entry| {
+                entry.model_id == model && entry.version == version && entry.workload == workload
+            })
         } else {
             self.workflows.iter().any(|workflow| {
                 workflow.workload == workload
@@ -301,11 +340,12 @@ impl Runtime {
             .is_some_and(super::comfyui::ComfyRuntime::healthy);
         let live = llama_live || comfy_live || self.endpoint_loaded;
         let healthy = live
-            && (self.endpoint_loaded || !self
-                .evidence
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .fault)
+            && (self.endpoint_loaded
+                || !self
+                    .evidence
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .fault)
             && self.healthy.load(Ordering::Acquire);
         self.healthy.store(healthy, Ordering::Release);
         if !healthy {
@@ -349,15 +389,27 @@ impl Runtime {
                 first_error.get_or_insert(error);
             }
         }
-        if let Some(error) = first_error { return Err(error); }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
         Ok(())
     }
 
     pub async fn prepare(&mut self, model_id: &str, version: &str) -> Result<()> {
-        self.prepare_scoped(model_id, version, &super::comfyui::ExecutionScope::unleased(CancellationToken::new())).await
+        self.prepare_scoped(
+            model_id,
+            version,
+            &super::comfyui::ExecutionScope::unleased(CancellationToken::new()),
+        )
+        .await
     }
 
-    async fn prepare_scoped(&mut self, model_id: &str, version: &str, scope: &super::comfyui::ExecutionScope) -> Result<()> {
+    async fn prepare_scoped(
+        &mut self,
+        model_id: &str,
+        version: &str,
+        scope: &super::comfyui::ExecutionScope,
+    ) -> Result<()> {
         scope.check()?;
         if self
             .loaded
@@ -367,9 +419,21 @@ impl Runtime {
         {
             return Ok(());
         }
-        if let Some(endpoint) = self.endpoints.iter().find(|endpoint| endpoint.profile.model_id == model_id && endpoint.profile.version == version).cloned() {
+        if let Some(endpoint) = self
+            .endpoints
+            .iter()
+            .find(|endpoint| {
+                endpoint.profile.model_id == model_id && endpoint.profile.version == version
+            })
+            .cloned()
+        {
             self.stop().await;
-            let startup = endpoint.profile.startup.as_ref().and_then(|profile| self.startup_services.get(&profile.id)).cloned();
+            let startup = endpoint
+                .profile
+                .startup
+                .as_ref()
+                .and_then(|profile| self.startup_services.get(&profile.id))
+                .cloned();
             if let Some(startup) = &startup {
                 startup.lock().await.ensure_ready(&endpoint, || {}).await?;
             } else {
@@ -379,7 +443,8 @@ impl Runtime {
             self.endpoint_loaded = true;
             self.loaded = Some((model_id.into(), version.into()));
             self.healthy.store(true, Ordering::Release);
-            self.loaded_models.send_replace(json!([self.endpoint_record(&endpoint.profile)]));
+            self.loaded_models
+                .send_replace(json!([self.endpoint_record(&endpoint.profile)]));
             let healthy = self.healthy.clone();
             let loaded = self.loaded_models.clone();
             let profile = endpoint.profile.clone();
@@ -388,10 +453,14 @@ impl Runtime {
                 loop {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     let result = if let Some(startup) = &startup {
-                        startup.lock().await.ensure_ready(&endpoint, || {
-                            healthy.store(false, Ordering::Release);
-                            loaded.send_replace(json!([]));
-                        }).await
+                        startup
+                            .lock()
+                            .await
+                            .ensure_ready(&endpoint, || {
+                                healthy.store(false, Ordering::Release);
+                                loaded.send_replace(json!([]));
+                            })
+                            .await
                     } else {
                         endpoint.probe().await
                     };
@@ -622,8 +691,17 @@ impl Runtime {
             let input = json!({"model":served_model,"input":"Forest readiness probe"});
             let probe = tokio::time::timeout(
                 Duration::from_secs(10),
-                inference::embedding(&self.client, self.config.runtime_templates.llama_port, &input, &mut self.child, &self.evidence),
-            ).await.context("Embedding readiness probe timed out").and_then(|result| result);
+                inference::embedding(
+                    &self.client,
+                    self.config.runtime_templates.llama_port,
+                    &input,
+                    &mut self.child,
+                    &self.evidence,
+                ),
+            )
+            .await
+            .context("Embedding readiness probe timed out")
+            .and_then(|result| result);
             if let Err(error) = probe {
                 self.stop().await;
                 return Err(error);
@@ -685,21 +763,39 @@ impl Runtime {
         deadline: tokio::time::Instant,
         output: mpsc::Sender<Value>,
     ) -> Result<Value> {
-        if let Some(endpoint) = self.endpoints.iter().find(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version).cloned() {
+        if let Some(endpoint) = self
+            .endpoints
+            .iter()
+            .find(|endpoint| {
+                endpoint.profile.model_id == model && endpoint.profile.version == version
+            })
+            .cloned()
+        {
             let mut lease = lease;
             let operation = async {
                 let started = std::time::Instant::now();
                 self.prepare(model, version).await?;
                 let load_ms = super::timing::elapsed(started);
-                let mut result = if input.get("messages").is_some() { endpoint.execute(input, &output).await? } else { endpoint.embedding(input).await? };
-                if let Some(load_ms) = load_ms { result["_forest_timing"]["load_ms"] = json!(load_ms); }
+                let mut result = if input.get("messages").is_some() {
+                    endpoint.execute(input, &output).await?
+                } else {
+                    endpoint.embedding(input).await?
+                };
+                if let Some(load_ms) = load_ms {
+                    result["_forest_timing"]["load_ms"] = json!(load_ms);
+                }
                 Ok(result)
             };
             let result = tokio::select! { biased; _ = cancel.cancelled() => Err(anyhow::anyhow!("Attempt cancelled")), _ = lease_expired(&mut lease, deadline) => Err(anyhow::anyhow!("Attempt lease/deadline expired")), result = operation => result };
-            if result.is_err() { self.stop().await; }
+            if result.is_err() {
+                self.stop().await;
+            }
             return result;
         }
-        self.execute_llama("text", model, version, input, cancel, lease, deadline, output).await
+        self.execute_llama(
+            "text", model, version, input, cancel, lease, deadline, output,
+        )
+        .await
     }
 
     pub async fn execute_embedding(
@@ -712,8 +808,24 @@ impl Runtime {
         deadline: tokio::time::Instant,
         output: mpsc::Sender<Value>,
     ) -> Result<Value> {
-        if self.endpoints.iter().any(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version) { return self.execute(model, version, input, cancel, lease, deadline, output).await; }
-        self.execute_llama("embedding", model, version, input, cancel, lease, deadline, output).await
+        if self.endpoints.iter().any(|endpoint| {
+            endpoint.profile.model_id == model && endpoint.profile.version == version
+        }) {
+            return self
+                .execute(model, version, input, cancel, lease, deadline, output)
+                .await;
+        }
+        self.execute_llama(
+            "embedding",
+            model,
+            version,
+            input,
+            cancel,
+            lease,
+            deadline,
+            output,
+        )
+        .await
     }
 
     async fn execute_llama(
@@ -728,8 +840,13 @@ impl Runtime {
         output: mpsc::Sender<Value>,
     ) -> Result<Value> {
         let operation = async {
-            ensure!(self.supports_workload(workload, model, version), "Exact llama.cpp workload unavailable");
-            if workload == "embedding" { crate::cluster::embeddings::request(&input)?; }
+            ensure!(
+                self.supports_workload(workload, model, version),
+                "Exact llama.cpp workload unavailable"
+            );
+            if workload == "embedding" {
+                crate::cluster::embeddings::request(&input)?;
+            }
             let prepare_started = std::time::Instant::now();
             self.prepare(model, version).await?;
             let load_ms = super::timing::elapsed(prepare_started);
@@ -745,19 +862,30 @@ impl Runtime {
                     ),
                 );
             let mut result = if workload == "embedding" {
-                let mut result = inference::embedding(&self.client, self.config.runtime_templates.llama_port, &input, &mut self.child, &self.evidence).await?;
+                let mut result = inference::embedding(
+                    &self.client,
+                    self.config.runtime_templates.llama_port,
+                    &input,
+                    &mut self.child,
+                    &self.evidence,
+                )
+                .await?;
                 result["model"] = json!(format!("cluster/{model}@{version}"));
                 result
-            } else { inference::stream(
-                &self.client,
-                self.config.runtime_templates.llama_port,
-                input,
-                &output,
-                &mut self.child,
-                &self.evidence,
-            )
-            .await? };
-            if let Some(load_ms) = load_ms { result["_forest_timing"]["load_ms"] = json!(load_ms); }
+            } else {
+                inference::stream(
+                    &self.client,
+                    self.config.runtime_templates.llama_port,
+                    input,
+                    &output,
+                    &mut self.child,
+                    &self.evidence,
+                )
+                .await?
+            };
+            if let Some(load_ms) = load_ms {
+                result["_forest_timing"]["load_ms"] = json!(load_ms);
+            }
             Ok(result)
         };
         let result = tokio::select! {
@@ -773,19 +901,55 @@ impl Runtime {
     }
 
     pub async fn execute_media(
-        &mut self, model: &str, version: &str, input: Value, job: &str, attempt: &str,
-        worker: &str, session: &str, token: &str, cancel: CancellationToken,
-        lease: watch::Receiver<tokio::time::Instant>, deadline: tokio::time::Instant, output: mpsc::Sender<Value>,
+        &mut self,
+        model: &str,
+        version: &str,
+        input: Value,
+        job: &str,
+        attempt: &str,
+        worker: &str,
+        session: &str,
+        token: &str,
+        cancel: CancellationToken,
+        lease: watch::Receiver<tokio::time::Instant>,
+        deadline: tokio::time::Instant,
+        output: mpsc::Sender<Value>,
     ) -> Result<Value> {
-        let workload = self.endpoints.iter().find(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version).map(|endpoint| endpoint.profile.workload.clone())
-            .or_else(|| self.workflows.iter().find(|workflow| workflow.model_id == model && workflow.version == version).map(|workflow| workflow.workload.clone())).context("Exact media workload unavailable")?;
-        self.execute_media_workload(&workload, model, version, input, job, attempt, worker, session, token, cancel, lease, deadline, output).await
+        let workload = self
+            .endpoints
+            .iter()
+            .find(|endpoint| {
+                endpoint.profile.model_id == model && endpoint.profile.version == version
+            })
+            .map(|endpoint| endpoint.profile.workload.clone())
+            .or_else(|| {
+                self.workflows
+                    .iter()
+                    .find(|workflow| workflow.model_id == model && workflow.version == version)
+                    .map(|workflow| workflow.workload.clone())
+            })
+            .context("Exact media workload unavailable")?;
+        self.execute_media_workload(
+            &workload, model, version, input, job, attempt, worker, session, token, cancel, lease,
+            deadline, output,
+        )
+        .await
     }
 
     /// Explicit test transport, scoped to this runtime; production configuration remains WSS-only.
     pub(crate) fn loopback_media_transport(&mut self, control: &str) -> Result<()> {
         let url = url::Url::parse(control)?;
-        ensure!(url.scheme() == "ws" && url.host_str().and_then(|host| host.parse::<std::net::IpAddr>().ok()).is_some_and(|ip| ip.is_loopback()) && url.username().is_empty() && url.query().is_none() && url.fragment().is_none(), "Loopback test media transport required");
+        ensure!(
+            url.scheme() == "ws"
+                && url
+                    .host_str()
+                    .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+                    .is_some_and(|ip| ip.is_loopback())
+                && url.username().is_empty()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "Loopback test media transport required"
+        );
         self.media_control_url = control.into();
         Ok(())
     }
@@ -817,11 +981,36 @@ impl Runtime {
             self.prepare_scoped(model, version, &scope).await?;
             let load_ms = super::timing::elapsed(prepare_started);
             let inference_started = std::time::Instant::now();
-            let artifacts = if let Some(endpoint) = self.endpoints.iter().find(|endpoint| endpoint.profile.model_id == model && endpoint.profile.version == version).cloned() {
-                endpoint.media(workload, input.clone(), &self.config.root, job, attempt, &output).await?
+            let artifacts = if let Some(endpoint) = self
+                .endpoints
+                .iter()
+                .find(|endpoint| {
+                    endpoint.profile.model_id == model && endpoint.profile.version == version
+                })
+                .cloned()
+            {
+                endpoint
+                    .media(
+                        workload,
+                        input.clone(),
+                        &self.config.root,
+                        job,
+                        attempt,
+                        &output,
+                    )
+                    .await?
             } else {
-                let workflow = self.workflows.iter().find(|workflow| workflow.model_id == model && workflow.version == version).context("Exact ComfyUI workload not installed")?.clone();
-                self.comfy.as_mut().context("ComfyUI runtime is not configured")?.execute(&workflow, &input, job, attempt, output, scope.clone()).await?
+                let workflow = self
+                    .workflows
+                    .iter()
+                    .find(|workflow| workflow.model_id == model && workflow.version == version)
+                    .context("Exact ComfyUI workload not installed")?
+                    .clone();
+                self.comfy
+                    .as_mut()
+                    .context("ComfyUI runtime is not configured")?
+                    .execute(&workflow, &input, job, attempt, output, scope.clone())
+                    .await?
             };
             let inference_ms = super::timing::elapsed(inference_started);
             let mut upload_config = self.config.clone();
@@ -837,8 +1026,12 @@ impl Runtime {
             )
             .await?;
             let mut timing = json!({});
-            if let Some(load_ms) = load_ms { timing["load_ms"] = json!(load_ms); }
-            if let Some(inference_ms) = inference_ms { timing["inference_ms"] = json!(inference_ms); }
+            if let Some(load_ms) = load_ms {
+                timing["load_ms"] = json!(load_ms);
+            }
+            if let Some(inference_ms) = inference_ms {
+                timing["inference_ms"] = json!(inference_ms);
+            }
             result["_forest_timing"] = timing;
             Ok(result)
         };
@@ -940,4 +1133,8 @@ pub async fn bounded_json(response: reqwest::Response, limit: usize) -> Result<V
 }
 
 struct EndpointOutputCleanup(std::path::PathBuf);
-impl Drop for EndpointOutputCleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+impl Drop for EndpointOutputCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

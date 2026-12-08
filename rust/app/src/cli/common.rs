@@ -1,5 +1,5 @@
-use std::path::PathBuf;
 use crate::cli::daemon::DaemonManager;
+use std::path::PathBuf;
 
 /// Resolves the gateway base URL from command line flags, active daemon PID file,
 /// environment variables, or falls back to the default port 20127.
@@ -35,7 +35,8 @@ pub fn resolve_gateway_url(port_opt: Option<u16>, url_opt: Option<String>) -> St
     // Auto-detect whether 20128 or 20127 is active
     for test_port in [20128, 20127] {
         let addr: std::net::SocketAddr = ([127, 0, 0, 1], test_port).into();
-        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(50)).is_ok() {
+        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(50)).is_ok()
+        {
             return format!("http://127.0.0.1:{}", test_port);
         }
     }
@@ -46,7 +47,10 @@ pub fn resolve_gateway_url(port_opt: Option<u16>, url_opt: Option<String>) -> St
 /// Resolves an API key for gateway queries by checking CLI arguments,
 /// standard environment variables, or looking up active keys in the local SQLite database
 /// within the provided base directory.
-pub fn resolve_api_key_from_dir(key_opt: Option<String>, base_dir: &std::path::Path) -> Option<String> {
+pub fn resolve_api_key_from_dir(
+    key_opt: Option<String>,
+    base_dir: &std::path::Path,
+) -> Option<String> {
     if let Some(k) = key_opt {
         let trimmed = k.trim().to_string();
         if !trimmed.is_empty() {
@@ -54,7 +58,12 @@ pub fn resolve_api_key_from_dir(key_opt: Option<String>, base_dir: &std::path::P
         }
     }
 
-    for env_var in &["NINEROUTER_API_KEY", "NINE_ROUTER_API_KEY", "ROUTER_API_KEY", "API_KEY"] {
+    for env_var in &[
+        "NINEROUTER_API_KEY",
+        "NINE_ROUTER_API_KEY",
+        "ROUTER_API_KEY",
+        "API_KEY",
+    ] {
         if let Ok(val) = std::env::var(env_var) {
             let trimmed = val.trim().to_string();
             if !trimmed.is_empty() {
@@ -77,7 +86,9 @@ pub fn resolve_api_key_from_dir(key_opt: Option<String>, base_dir: &std::path::P
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             ) {
                 let stmt = conn
-                    .prepare("SELECT key FROM apiKeys WHERE isActive = 1 ORDER BY createdAt ASC LIMIT 1")
+                    .prepare(
+                        "SELECT key FROM apiKeys WHERE isActive = 1 ORDER BY createdAt ASC LIMIT 1",
+                    )
                     .ok();
                 if let Some(mut s) = stmt {
                     if let Ok(k) = s.query_row([], |row| row.get::<_, String>(0)) {
@@ -183,7 +194,8 @@ mod tests {
             INSERT INTO apiKeys (id, key, isActive, createdAt)
             VALUES ('1', 'sk-autodiscovered-default', 1, '2026-01-01T00:00:00Z');
             "#,
-        ).unwrap();
+        )
+        .unwrap();
 
         let discovered = resolve_api_key_from_dir(None, &temp_dir);
         let _ = std::fs::remove_dir_all(&temp_dir);

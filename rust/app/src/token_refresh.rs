@@ -187,7 +187,12 @@ pub fn extract_refresh_token(conn: &ProviderConnection) -> Option<String> {
     }
 
     // 2. Check nested providerSpecificData in extra
-    if let Some(psd) = conn.data.extra.get("providerSpecificData").and_then(|v| v.as_object()) {
+    if let Some(psd) = conn
+        .data
+        .extra
+        .get("providerSpecificData")
+        .and_then(|v| v.as_object())
+    {
         for key in &["refreshToken", "refresh_token"] {
             if let Some(s) = psd.get(*key).and_then(|v| v.as_str()) {
                 let trimmed = s.trim();
@@ -275,7 +280,12 @@ pub fn extract_token_expiry(conn: &ProviderConnection) -> Option<DateTime<Utc>> 
     }
 
     // 2. Check providerSpecificData
-    if let Some(psd) = conn.data.extra.get("providerSpecificData").and_then(|v| v.as_object()) {
+    if let Some(psd) = conn
+        .data
+        .extra
+        .get("providerSpecificData")
+        .and_then(|v| v.as_object())
+    {
         for key in &check_keys {
             if let Some(val) = psd.get(*key) {
                 if let Some(dt) = parse_json_timestamp(val) {
@@ -515,10 +525,14 @@ pub fn update_connection_tokens(
 
     // Update ConnectionData fields
     conn.data.api_key = Some(new_access_token.to_string());
-    conn.data.extra.insert("accessToken".to_string(), json!(new_access_token));
+    conn.data
+        .extra
+        .insert("accessToken".to_string(), json!(new_access_token));
 
     if let Some(rt) = new_refresh_token {
-        conn.data.extra.insert("refreshToken".to_string(), json!(rt));
+        conn.data
+            .extra
+            .insert("refreshToken".to_string(), json!(rt));
     }
     if let Some(exp) = new_expires_at {
         conn.data.extra.insert("expiresAt".to_string(), json!(exp));
@@ -597,7 +611,10 @@ pub async fn refresh_oauth_token(
                 new_access_token: None,
                 new_refresh_token: None,
                 new_expires_at: None,
-                error: Some(format!("No OAuth token refresh endpoint resolved for provider '{}'", conn.provider)),
+                error: Some(format!(
+                    "No OAuth token refresh endpoint resolved for provider '{}'",
+                    conn.provider
+                )),
             };
         }
     };
@@ -641,9 +658,8 @@ pub async fn refresh_oauth_token(
                         .or_else(|| body.get("expiresIn"))
                         .and_then(|v| v.as_i64());
 
-                    let new_exp = expires_in.map(|secs| {
-                        (Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339()
-                    });
+                    let new_exp = expires_in
+                        .map(|secs| (Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339());
 
                     if let Some(acc) = &new_acc {
                         if let Err(e) = update_connection_tokens(
@@ -928,13 +944,9 @@ impl TokenRefreshWorker {
 
             // 2. Run model catalog sync if enabled
             if self.config.model_catalog_sync {
-                let cat_res = sync_model_catalog(
-                    &self.client,
-                    &self.data_dir,
-                    &self.config,
-                    etag.as_deref(),
-                )
-                .await;
+                let cat_res =
+                    sync_model_catalog(&self.client, &self.data_dir, &self.config, etag.as_deref())
+                        .await;
                 if cat_res.status == "updated" && cat_res.etag.is_some() {
                     etag = cat_res.etag;
                 }
@@ -1109,13 +1121,25 @@ pub mod tests {
     #[test]
     fn test_token_refresh_config_env_parsing() {
         let mut env_map = HashMap::new();
-        env_map.insert("DISABLE_BACKGROUND_TOKEN_REFRESH".to_string(), "1".to_string());
+        env_map.insert(
+            "DISABLE_BACKGROUND_TOKEN_REFRESH".to_string(),
+            "1".to_string(),
+        );
         env_map.insert("BG_REFRESH_DELAY_MS".to_string(), "2500".to_string());
-        env_map.insert("BG_REFRESH_GOOGLE_DELAY_MS".to_string(), "15000".to_string());
-        env_map.insert("TOKEN_REFRESH_SCAN_INTERVAL_SECS".to_string(), "60".to_string());
+        env_map.insert(
+            "BG_REFRESH_GOOGLE_DELAY_MS".to_string(),
+            "15000".to_string(),
+        );
+        env_map.insert(
+            "TOKEN_REFRESH_SCAN_INTERVAL_SECS".to_string(),
+            "60".to_string(),
+        );
         env_map.insert("TOKEN_EXPIRY_THRESHOLD_SECS".to_string(), "600".to_string());
         env_map.insert("MODEL_CATALOG_SYNC".to_string(), "off".to_string());
-        env_map.insert("MODEL_CATALOG_URL".to_string(), "https://example.com/catalog.json".to_string());
+        env_map.insert(
+            "MODEL_CATALOG_URL".to_string(),
+            "https://example.com/catalog.json".to_string(),
+        );
 
         let cfg = TokenRefreshConfig::load_from(|k| env_map.get(k).cloned());
         assert!(cfg.disabled);
@@ -1138,20 +1162,39 @@ pub mod tests {
             Some("rt_google_123"),
             Some("2026-11-22T18:00:00Z"),
         );
-        assert_eq!(extract_refresh_token(&conn1), Some("rt_google_123".to_string()));
-        assert_eq!(extract_access_token(&conn1), Some("current-access-token".to_string()));
+        assert_eq!(
+            extract_refresh_token(&conn1),
+            Some("rt_google_123".to_string())
+        );
+        assert_eq!(
+            extract_access_token(&conn1),
+            Some("current-access-token".to_string())
+        );
         let exp1 = extract_token_expiry(&conn1).expect("parsed expiry");
         assert_eq!(exp1.to_rfc3339(), "2026-11-22T18:00:00+00:00");
 
         // Numeric milliseconds in extra
         let mut conn2 = mock_connection("c2", "codex", "oauth", true, Some("rt_codex_456"), None);
-        conn2.data.extra.insert("expiresAt".to_string(), json!(1700000000000_i64));
+        conn2
+            .data
+            .extra
+            .insert("expiresAt".to_string(), json!(1700000000000_i64));
         let exp2 = extract_token_expiry(&conn2).expect("parsed millis");
         assert_eq!(exp2.timestamp_millis(), 1700000000000);
 
         // Numeric seconds in extra
-        let mut conn3 = mock_connection("c3", "anthropic", "oauth", true, Some("rt_claude_789"), None);
-        conn3.data.extra.insert("expires_at".to_string(), json!(1700000000_i64));
+        let mut conn3 = mock_connection(
+            "c3",
+            "anthropic",
+            "oauth",
+            true,
+            Some("rt_claude_789"),
+            None,
+        );
+        conn3
+            .data
+            .extra
+            .insert("expires_at".to_string(), json!(1700000000_i64));
         let exp3 = extract_token_expiry(&conn3).expect("parsed seconds");
         assert_eq!(exp3.timestamp(), 1700000000);
 
@@ -1167,21 +1210,56 @@ pub mod tests {
 
         // 1. Expiring in 2 minutes (120s <= 300s): SHOULD BE IDENTIFIED
         let exp_2m = (now + chrono::Duration::seconds(120)).to_rfc3339();
-        let conn_due = mock_connection("c_due", "google", "oauth", true, Some("rt_1"), Some(&exp_2m));
+        let conn_due = mock_connection(
+            "c_due",
+            "google",
+            "oauth",
+            true,
+            Some("rt_1"),
+            Some(&exp_2m),
+        );
 
         // 2. Already expired 30 seconds ago (-30s <= 300s): SHOULD BE IDENTIFIED
         let exp_expired = (now - chrono::Duration::seconds(30)).to_rfc3339();
-        let conn_expired = mock_connection("c_expired", "anthropic", "oauth", true, Some("rt_2"), Some(&exp_expired));
+        let conn_expired = mock_connection(
+            "c_expired",
+            "anthropic",
+            "oauth",
+            true,
+            Some("rt_2"),
+            Some(&exp_expired),
+        );
 
         // 3. Expiring in 10 minutes (600s > 300s): SHOULD NOT BE IDENTIFIED
         let exp_10m = (now + chrono::Duration::seconds(600)).to_rfc3339();
-        let conn_not_due = mock_connection("c_fresh", "google", "oauth", true, Some("rt_3"), Some(&exp_10m));
+        let conn_not_due = mock_connection(
+            "c_fresh",
+            "google",
+            "oauth",
+            true,
+            Some("rt_3"),
+            Some(&exp_10m),
+        );
 
         // 4. Inactive connection: SHOULD NOT BE IDENTIFIED
-        let conn_inactive = mock_connection("c_inactive", "google", "oauth", false, Some("rt_4"), Some(&exp_2m));
+        let conn_inactive = mock_connection(
+            "c_inactive",
+            "google",
+            "oauth",
+            false,
+            Some("rt_4"),
+            Some(&exp_2m),
+        );
 
         // 5. Non-OAuth (API Key) connection: SHOULD NOT BE IDENTIFIED
-        let conn_apikey = mock_connection("c_api", "openai", "api_key", true, Some("rt_5"), Some(&exp_2m));
+        let conn_apikey = mock_connection(
+            "c_api",
+            "openai",
+            "api_key",
+            true,
+            Some("rt_5"),
+            Some(&exp_2m),
+        );
 
         // 6. OAuth without refresh token: SHOULD NOT BE IDENTIFIED
         let conn_no_rt = mock_connection("c_nort", "google", "oauth", true, None, Some(&exp_2m));
@@ -1198,14 +1276,23 @@ pub mod tests {
         let candidates = identify_expiring_tokens(&list, now, buffer_secs);
         assert_eq!(candidates.len(), 2);
 
-        let ids: Vec<&str> = candidates.iter().map(|c| c.connection_id.as_str()).collect();
+        let ids: Vec<&str> = candidates
+            .iter()
+            .map(|c| c.connection_id.as_str())
+            .collect();
         assert!(ids.contains(&"c_due"));
         assert!(ids.contains(&"c_expired"));
 
-        let expired_cand = candidates.iter().find(|c| c.connection_id == "c_expired").unwrap();
+        let expired_cand = candidates
+            .iter()
+            .find(|c| c.connection_id == "c_expired")
+            .unwrap();
         assert!(expired_cand.is_expired);
 
-        let due_cand = candidates.iter().find(|c| c.connection_id == "c_due").unwrap();
+        let due_cand = candidates
+            .iter()
+            .find(|c| c.connection_id == "c_due")
+            .unwrap();
         assert!(!due_cand.is_expired);
     }
 
@@ -1254,16 +1341,28 @@ pub mod tests {
         )
         .unwrap();
 
-        assert_eq!(updated.data.api_key.as_deref(), Some("new_access_token_xyz"));
-        assert_eq!(extract_refresh_token(&updated), Some("rt_rotated_abc".to_string()));
+        assert_eq!(
+            updated.data.api_key.as_deref(),
+            Some("new_access_token_xyz")
+        );
+        assert_eq!(
+            extract_refresh_token(&updated),
+            Some("rt_rotated_abc".to_string())
+        );
         let exp = extract_token_expiry(&updated).expect("parsed updated expiry");
         assert_eq!(exp.to_rfc3339(), "2026-11-22T18:00:00+00:00");
 
         // Verify loaded from DB
         let reloaded = db.load_provider_connections().unwrap();
         assert_eq!(reloaded.len(), 1);
-        assert_eq!(reloaded[0].data.api_key.as_deref(), Some("new_access_token_xyz"));
-        assert_eq!(extract_refresh_token(&reloaded[0]), Some("rt_rotated_abc".to_string()));
+        assert_eq!(
+            reloaded[0].data.api_key.as_deref(),
+            Some("new_access_token_xyz")
+        );
+        assert_eq!(
+            extract_refresh_token(&reloaded[0]),
+            Some("rt_rotated_abc".to_string())
+        );
     }
 
     #[tokio::test]

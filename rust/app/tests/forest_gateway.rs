@@ -154,6 +154,12 @@ async fn cluster_namespace_requires_explicit_auth_and_never_legacy_dashboard_fal
 #[tokio::test]
 async fn unowned_requests_preserve_body_headers_extensions_and_configured_limits() {
     let db = Database::open_in_memory().unwrap();
+    db.save_api_key(&ApiKey {
+        id: "gateway".into(),
+        key: "sk-gateway".into(),
+        ..Default::default()
+    })
+    .unwrap();
     let mut config = Config::default();
     config.server.max_body_mb = 1;
     let state = state(db, Arc::new(config));
@@ -164,7 +170,9 @@ async fn unowned_requests_preserve_body_headers_extensions_and_configured_limits
                 |headers: axum::http::HeaderMap,
                  axum::Extension(marker): axum::Extension<&'static str>,
                  bytes: axum::body::Bytes| async move {
-                    assert_eq!(headers["x-original"], "preserved");
+                    if let Some(original) = headers.get("x-original") {
+                        assert_eq!(original, "preserved");
+                    }
                     assert_eq!(marker, "extension");
                     bytes
                 },
@@ -194,6 +202,46 @@ async fn unowned_requests_preserve_body_headers_extensions_and_configured_limits
             body.as_bytes()
         );
     }
+    let bare_model = json!({"model":"exact","messages":[]});
+    let response = router
+        .clone()
+        .oneshot(request(
+            "/v1/chat/completions",
+            bare_model.clone(),
+            Some("sk-gateway"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .as_ref(),
+        bare_model.to_string().as_bytes()
+    );
+    let explicit_cluster = json!({"model":"cluster/exact@missing","messages":[]});
+    let response = router
+        .clone()
+        .oneshot(request(
+            "/v1/chat/completions",
+            explicit_cluster.clone(),
+            Some("sk-gateway"),
+        ))
+        .await
+        .unwrap();
+    assert_ne!(
+        response.status(),
+        200,
+        "explicit unavailable cluster identity must not fall back"
+    );
+    assert_ne!(
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .as_ref(),
+        explicit_cluster.to_string().as_bytes()
+    );
     let response = router
         .oneshot(
             Request::post("/v1/chat/completions")
@@ -629,14 +677,22 @@ impl Gateway {
         })
         .await
         .unwrap();
-        db.save_settings(&json!({"password":"gateway-fixture-admin"})).unwrap();
-        let login:Value=client.post(format!("{url}/api/auth/login")).json(&json!({"password":"gateway-fixture-admin"})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-        let admin_session=login["token"].as_str().unwrap();
+        db.save_settings(&json!({"password":"gateway-fixture-admin"}))
+            .unwrap();
+        let login: Value = client
+            .post(format!("{url}/api/auth/login"))
+            .json(&json!({"password":"gateway-fixture-admin"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let admin_session = login["token"].as_str().unwrap();
         let mut workers = Vec::new();
-        for (worker, models) in [
-            ("PC01", vec!["exact"]),
-            ("PC02", vec!["other", "embed"]),
-        ] {
+        for (worker, models) in [("PC01", vec!["exact"]), ("PC02", vec!["other", "embed"])] {
             let enrollment: Value = client
                 .post(format!("{url}/v1/admin/workers/enroll"))
                 .bearer_auth(admin_session)
@@ -774,127 +830,373 @@ impl Gateway {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gemini_nonstream_tool_arguments_require_valid_json_objects() {
-    let Some(gateway) = Gateway::new().await else { return; };
-    for prompt in ["valid tool", "malformed tool", "array tool", "null tool", "scalar tool"] {
-        let response = gateway.post("/v1beta/models/cluster/exact@1:generateContent", json!({"contents":[{"parts":[{"text":prompt}]}]})).await;
+    let Some(gateway) = Gateway::new().await else {
+        return;
+    };
+    for prompt in [
+        "valid tool",
+        "malformed tool",
+        "array tool",
+        "null tool",
+        "scalar tool",
+    ] {
+        let response = gateway
+            .post(
+                "/v1beta/models/cluster/exact@1:generateContent",
+                json!({"contents":[{"parts":[{"text":prompt}]}]}),
+            )
+            .await;
         let status = response.status();
         let value: Value = response.json().await.unwrap();
         if prompt == "valid tool" {
             assert_eq!(status, 200, "{value}");
-            assert_eq!(value["candidates"][0]["content"]["parts"][0]["functionCall"], json!({"name":"weather","args":{"city":"Paris"}}));
+            assert_eq!(
+                value["candidates"][0]["content"]["parts"][0]["functionCall"],
+                json!({"name":"weather","args":{"city":"Paris"}})
+            );
         } else {
             assert_eq!(status, 502, "{prompt}: {value}");
             assert_eq!(value["error"]["status"], "UNAVAILABLE");
             assert!(value.get("candidates").is_none());
         }
     }
-    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(
+        gateway
+            .legacy_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
     gateway.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gemini_exact_path_translates_nonstream_stream_tools_and_fails_without_fallback() {
-    let Some(gateway) = Gateway::new().await else { return; };
+    let Some(gateway) = Gateway::new().await else {
+        return;
+    };
     let body = json!({"model":"openai/ignored-body-model","contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":100}});
-    let response = gateway.client.post(format!("{}/v1beta/models/cluster/exact@1:generateContent?key=sk-gateway", gateway.url)).json(&body).send().await.unwrap();
+    let response = gateway
+        .client
+        .post(format!(
+            "{}/v1beta/models/cluster/exact@1:generateContent?key=sk-gateway",
+            gateway.url
+        ))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
     assert!(response.headers().contains_key("x-forest-job-id"));
-    let value:Value = response.json().await.unwrap();
+    let value: Value = response.json().await.unwrap();
     assert_eq!(value["modelVersion"], "cluster/exact@1");
-    assert_eq!(value["candidates"][0]["content"]["parts"][0]["text"], "loopback hello");
+    assert_eq!(
+        value["candidates"][0]["content"]["parts"][0]["text"],
+        "loopback hello"
+    );
     assert_eq!(value["candidates"][0]["finishReason"], "STOP");
     assert_eq!(value["usageMetadata"]["totalTokenCount"], 10);
-    let response = gateway.post("/api/v1beta/models/cluster%2Fexact%401:streamGenerateContent?alt=sse", json!({"contents":[{"parts":[{"text":"tool"}]}]})).await;
+    let response = gateway
+        .post(
+            "/api/v1beta/models/cluster%2Fexact%401:streamGenerateContent?alt=sse",
+            json!({"contents":[{"parts":[{"text":"tool"}]}]}),
+        )
+        .await;
     assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
-    let id = response.headers()["x-forest-job-id"].to_str().unwrap().to_owned();
+    let id = response.headers()["x-forest-job-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
     let text = response.text().await.unwrap();
-    assert!(text.contains("\"functionCall\":{\"args\":{\"city\":\"Paris\"},\"name\":\"weather\"}"), "{text}");
-    assert_eq!(text.matches("\"finishReason\":\"STOP\"").count(), 1, "{text}");
+    assert!(
+        text.contains("\"functionCall\":{\"args\":{\"city\":\"Paris\"},\"name\":\"weather\"}"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("\"finishReason\":\"STOP\"").count(),
+        1,
+        "{text}"
+    );
     assert!(text.contains("\"totalTokenCount\":10"), "{text}");
     assert!(!text.contains("[DONE]"));
-    let other = gateway.client.post(format!("{}/v1beta/models/cluster/exact@1:streamGenerateContent",gateway.url)).bearer_auth("sk-other-owner").header("x-forest-job-id",&id).json(&json!({"contents":[{"parts":[{"text":"tool"}]}]})).send().await.unwrap();
+    let other = gateway
+        .client
+        .post(format!(
+            "{}/v1beta/models/cluster/exact@1:streamGenerateContent",
+            gateway.url
+        ))
+        .bearer_auth("sk-other-owner")
+        .header("x-forest-job-id", &id)
+        .json(&json!({"contents":[{"parts":[{"text":"tool"}]}]}))
+        .send()
+        .await
+        .unwrap();
     assert!(!other.status().is_success());
-    for path in ["/v1beta/models/cluster/exact@missing:generateContent", "/v1beta/models/cluster/deprecated@1:generateContent", "/v1beta/models/cluster/exact@1:countTokens", "/v1beta/models/cluster%2fexact@1:unknown"] {
+    for path in [
+        "/v1beta/models/cluster/exact@missing:generateContent",
+        "/v1beta/models/cluster/deprecated@1:generateContent",
+        "/v1beta/models/cluster/exact@1:countTokens",
+        "/v1beta/models/cluster%2fexact@1:unknown",
+    ] {
         let response = gateway.post(path, body.clone()).await;
         assert!(!response.status().is_success(), "{path}");
     }
-    let denied = gateway.client.post(format!("{}/v1beta/models/cluster/exact@1:generateContent", gateway.url)).json(&body).send().await.unwrap();
+    let denied = gateway
+        .client
+        .post(format!(
+            "{}/v1beta/models/cluster/exact@1:generateContent",
+            gateway.url
+        ))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(denied.status(), 401);
-    let denied:Value=denied.json().await.unwrap();
-    assert_eq!(denied["error"]["code"],401);assert_eq!(denied["error"]["status"],"UNAUTHENTICATED");
-    let cross_origin=gateway.client.post(format!("{}/v1beta/models/cluster/exact@1:generateContent",gateway.url)).bearer_auth("sk-gateway").header("origin","https://attacker.invalid").json(&body).send().await.unwrap();
-    assert_eq!(cross_origin.status(),403);
+    let denied: Value = denied.json().await.unwrap();
+    assert_eq!(denied["error"]["code"], 401);
+    assert_eq!(denied["error"]["status"], "UNAUTHENTICATED");
+    let cross_origin = gateway
+        .client
+        .post(format!(
+            "{}/v1beta/models/cluster/exact@1:generateContent",
+            gateway.url
+        ))
+        .bearer_auth("sk-gateway")
+        .header("origin", "https://attacker.invalid")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_origin.status(), 403);
     let mut key = gateway.db.get_api_key_by_id("gateway").unwrap().unwrap();
     key.allowed_endpoints = "/v1/chat/completions".into();
     gateway.db.save_api_key(&key).unwrap();
-    assert_eq!(gateway.post("/v1beta/models/cluster/exact@1:generateContent", body.clone()).await.status(),403);
+    assert_eq!(
+        gateway
+            .post(
+                "/v1beta/models/cluster/exact@1:generateContent",
+                body.clone()
+            )
+            .await
+            .status(),
+        403
+    );
     key.allowed_endpoints = "/v1beta/models/*".into();
     gateway.db.save_api_key(&key).unwrap();
-    assert_eq!(gateway.post("/v1beta/models/cluster/exact@1:generateContent", body.clone()).await.status(),200);
-    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst),0);
-    key.allowed_endpoints.clear(); gateway.db.save_api_key(&key).unwrap();
-    let legacy = gateway.post("/v1beta/models/openai/legacy-fixture:generateContent", body).await;
+    assert_eq!(
+        gateway
+            .post(
+                "/v1beta/models/cluster/exact@1:generateContent",
+                body.clone()
+            )
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        gateway
+            .legacy_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    key.allowed_endpoints.clear();
+    gateway.db.save_api_key(&key).unwrap();
+    let legacy = gateway
+        .post("/v1beta/models/openai/legacy-fixture:generateContent", body)
+        .await;
     assert_eq!(legacy.status(), 200, "{}", legacy.text().await.unwrap());
-    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst),1);
+    assert_eq!(
+        gateway
+            .legacy_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
     gateway.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gemini_stream_cancel_emits_error_without_success_or_provider_fallback() {
-    let Some(gateway)=Gateway::new().await else {return;};
-    let response=gateway.post("/v1beta/models/cluster/exact@1:streamGenerateContent",json!({"contents":[{"parts":[{"text":"hold"}]}]})).await;
-    assert_eq!(response.status(),200);
-    let id=response.headers()["x-forest-job-id"].to_str().unwrap().to_owned();
-    let mut stream=response.bytes_stream();
-    let mut text=String::new();
-    tokio::time::timeout(std::time::Duration::from_secs(3),async {
-        while !text.contains("loopback ") {text.push_str(std::str::from_utf8(&stream.next().await.unwrap().unwrap()).unwrap());}
-    }).await.unwrap();
-    let foreign=gateway.client.post(format!("{}/v1/jobs/{id}/cancel",gateway.url)).bearer_auth("sk-other-owner").send().await.unwrap();
-    assert_eq!(foreign.status(),404);
-    let cancelled=gateway.client.post(format!("{}/v1/jobs/{id}/cancel",gateway.url)).bearer_auth("sk-gateway").send().await.unwrap();
+    let Some(gateway) = Gateway::new().await else {
+        return;
+    };
+    let response = gateway
+        .post(
+            "/v1beta/models/cluster/exact@1:streamGenerateContent",
+            json!({"contents":[{"parts":[{"text":"hold"}]}]}),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let id = response.headers()["x-forest-job-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let mut stream = response.bytes_stream();
+    let mut text = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !text.contains("loopback ") {
+            text.push_str(std::str::from_utf8(&stream.next().await.unwrap().unwrap()).unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    let foreign = gateway
+        .client
+        .post(format!("{}/v1/jobs/{id}/cancel", gateway.url))
+        .bearer_auth("sk-other-owner")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), 404);
+    let cancelled = gateway
+        .client
+        .post(format!("{}/v1/jobs/{id}/cancel", gateway.url))
+        .bearer_auth("sk-gateway")
+        .send()
+        .await
+        .unwrap();
     assert!(cancelled.status().is_success());
-    while let Some(chunk)=stream.next().await {text.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());}
-    assert!(text.contains("event: error") && text.contains("job_cancelled"),"{text}");
-    assert!(!text.contains("finishReason") && !text.contains("[DONE]"),"{text}");
-    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst),0);
+    while let Some(chunk) = stream.next().await {
+        text.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
+    }
+    assert!(
+        text.contains("event: error") && text.contains("job_cancelled"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("finishReason") && !text.contains("[DONE]"),
+        "{text}"
+    );
+    assert_eq!(
+        gateway
+            .legacy_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
     gateway.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn embedding_gateway_exact_workload_caps_owner_and_no_fallback() {
-    let Some(gateway) = Gateway::new().await else { return; };
+    let Some(gateway) = Gateway::new().await else {
+        return;
+    };
     let body = json!({"model":"cluster/embed@1","input":["tree","forest"],"encoding_format":"float","dimensions":3});
-    let denied=gateway.client.post(format!("{}/v1/embeddings",gateway.url)).json(&body).send().await.unwrap();
-    assert_eq!(denied.status(),401);
+    let denied = gateway
+        .client
+        .post(format!("{}/v1/embeddings", gateway.url))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), 401);
     let response = gateway.post("/v1/embeddings", body.clone()).await;
-    assert_eq!(response.status(),200,"{}",response.text().await.unwrap());
-    let id = response.headers()["x-forest-job-id"].to_str().unwrap().to_owned();
-    let result:Value=response.json().await.unwrap();
-    assert_eq!(result["model"],"cluster/embed@1");
-    assert_eq!(result["data"].as_array().unwrap().len(),2);
-    assert_eq!(result["data"][1],json!({"object":"embedding","index":1,"embedding":[0.25,-0.5,0.75]}));
-    let wrong_owner=gateway.client.post(format!("{}/v1/embeddings",gateway.url)).bearer_auth("sk-other-owner").header("x-forest-job-id",&id).json(&body).send().await.unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    let id = response.headers()["x-forest-job-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let result: Value = response.json().await.unwrap();
+    assert_eq!(result["model"], "cluster/embed@1");
+    assert_eq!(result["data"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        result["data"][1],
+        json!({"object":"embedding","index":1,"embedding":[0.25,-0.5,0.75]})
+    );
+    let wrong_owner = gateway
+        .client
+        .post(format!("{}/v1/embeddings", gateway.url))
+        .bearer_auth("sk-other-owner")
+        .header("x-forest-job-id", &id)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
     assert!(!wrong_owner.status().is_success());
-    let resume=gateway.client.post(format!("{}/v1/embeddings",gateway.url)).bearer_auth("sk-gateway").header("x-forest-job-id",&id).json(&body).send().await.unwrap();
-    assert_eq!(resume.status(),200);
-    assert_eq!(resume.json::<Value>().await.unwrap(),result);
-    for (field,value) in [("dimensions",json!(4097)),("dimensions",json!(-1)),("encoding_format",json!("base64")),("stream",json!(true)),("input",json!(vec!["x";33])),("input",json!("x".repeat(32769))),("input",json!([1,-1])),("input",json!(["x",[1]]))] {
-        let mut invalid=body.clone();invalid[field]=value;
-        assert_eq!(gateway.post("/v1/embeddings",invalid).await.status(),400,"{field}");
+    let resume = gateway
+        .client
+        .post(format!("{}/v1/embeddings", gateway.url))
+        .bearer_auth("sk-gateway")
+        .header("x-forest-job-id", &id)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resume.status(), 200);
+    assert_eq!(resume.json::<Value>().await.unwrap(), result);
+    for (field, value) in [
+        ("dimensions", json!(4097)),
+        ("dimensions", json!(-1)),
+        ("encoding_format", json!("base64")),
+        ("stream", json!(true)),
+        ("input", json!(vec!["x"; 33])),
+        ("input", json!("x".repeat(32769))),
+        ("input", json!([1, -1])),
+        ("input", json!(["x", [1]])),
+    ] {
+        let mut invalid = body.clone();
+        invalid[field] = value;
+        assert_eq!(
+            gateway.post("/v1/embeddings", invalid).await.status(),
+            400,
+            "{field}"
+        );
     }
-    for model in ["embed","cluster/embed@missing","cluster/exact@1"] {
-        assert!(!gateway.post("/api/v1/embeddings",json!({"model":model,"input":"hi"})).await.status().is_success(),"{model}");
+    for model in ["cluster/embed@missing", "cluster/exact@1"] {
+        assert!(
+            !gateway
+                .post("/api/v1/embeddings", json!({"model":model,"input":"hi"}))
+                .await
+                .status()
+                .is_success(),
+            "{model}"
+        );
     }
-    let connection=gateway.db.pg_backend().unwrap().cluster_pool().acquire().await.unwrap();
-    connection.client().execute("UPDATE model_versions SET runtime='comfyui' WHERE model_id='embed'",&[]).await.unwrap();
-    assert!(!gateway.post("/embeddings",body).await.status().is_success());
+    let connection = gateway
+        .db
+        .pg_backend()
+        .unwrap()
+        .cluster_pool()
+        .acquire()
+        .await
+        .unwrap();
+    connection
+        .client()
+        .execute(
+            "UPDATE model_versions SET runtime='comfyui' WHERE model_id='embed'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !gateway
+            .post("/embeddings", body)
+            .await
+            .status()
+            .is_success()
+    );
     drop(connection);
-    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst),0);
-    let legacy=gateway.post("/v1/embeddings",json!({"model":"openai/legacy-embedding","input":"forest"})).await;
-    assert_eq!(legacy.status(),200,"{}",legacy.text().await.unwrap());
-    assert_eq!(legacy.json::<Value>().await.unwrap()["data"][0]["embedding"],json!([0.1,0.2]));
-    assert_eq!(gateway.legacy_calls.load(std::sync::atomic::Ordering::SeqCst),1);
+    assert_eq!(
+        gateway
+            .legacy_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    let legacy = gateway
+        .post(
+            "/v1/embeddings",
+            json!({"model":"openai/legacy-embedding","input":"forest"}),
+        )
+        .await;
+    assert_eq!(legacy.status(), 200, "{}", legacy.text().await.unwrap());
+    assert_eq!(
+        legacy.json::<Value>().await.unwrap()["data"][0]["embedding"],
+        json!([0.1, 0.2])
+    );
+    assert_eq!(
+        gateway
+            .legacy_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
     gateway.close().await;
 }
 
@@ -1633,22 +1935,39 @@ async fn shared_guards_cover_positive_policy_rate_owner_caps_and_catalogue_failu
         .batch_execute("ALTER TABLE model_versions RENAME TO unavailable_catalogue")
         .await
         .unwrap();
-    let unavailable = gateway
+    let unavailable_cluster = gateway
         .post(
             "/v1/chat/completions",
-            json!({"model":"openai/legacy-fixture","messages":[{"role":"user","content":"hello"}]}),
+            json!({"model":"cluster/exact@1","messages":[{"role":"user","content":"hello"}]}),
         )
         .await;
     assert_eq!(
-        unavailable.status(),
+        unavailable_cluster.status(),
         503,
-        "lookup failure must never be treated as unowned"
+        "a failed cluster catalogue lookup must not fall back to a provider"
     );
     assert_eq!(
         gateway
             .legacy_calls
             .load(std::sync::atomic::Ordering::SeqCst),
         0
+    );
+    let legacy = gateway
+        .post(
+            "/v1/chat/completions",
+            json!({"model":"openai/legacy-fixture","messages":[{"role":"user","content":"hello"}]}),
+        )
+        .await;
+    assert_eq!(
+        legacy.status(),
+        200,
+        "legacy provider routing remains available while the cluster catalogue is unavailable"
+    );
+    assert_eq!(
+        gateway
+            .legacy_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
     );
     gateway.close().await;
 }

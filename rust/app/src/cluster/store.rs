@@ -52,6 +52,15 @@ impl std::fmt::Display for UnsupportedWorkload {
 }
 impl std::error::Error for UnsupportedWorkload {}
 
+#[derive(Debug)]
+pub(crate) struct MediaStorageUnavailable;
+impl std::fmt::Display for MediaStorageUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("approved media storage unavailable")
+    }
+}
+impl std::error::Error for MediaStorageUnavailable {}
+
 impl Cluster {
     pub async fn enroll(&self, worker: &str, actor: &str) -> Result<String> {
         ensure!(
@@ -174,10 +183,17 @@ impl Cluster {
     }
 
     pub async fn register(&self, worker: &str, session: &str, data: &Value) -> Result<Value> {
-        let command_profiles: Vec<crate::worker::command_config::CommandInventory> = serde_json::from_value(data.get("command_profiles").cloned().unwrap_or(json!([])))?;
+        let command_profiles: Vec<crate::worker::command_config::CommandInventory> =
+            serde_json::from_value(data.get("command_profiles").cloned().unwrap_or(json!([])))?;
         ensure!(command_profiles.len() <= 128, "Excessive command inventory");
         let mut command_ids = std::collections::HashSet::new();
-        for profile in &command_profiles { profile.validate()?; ensure!(command_ids.insert(&profile.id), "Duplicate command inventory"); }
+        for profile in &command_profiles {
+            profile.validate()?;
+            ensure!(
+                command_ids.insert(&profile.id),
+                "Duplicate command inventory"
+            );
+        }
         let telemetry = super::dashboard::telemetry(data)?;
         let hostname = super::dashboard::identity(data, "hostname")?;
         let os_info = super::dashboard::identity(data, "os_info")?;
@@ -197,7 +213,10 @@ impl Cluster {
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
         session_guard(&transaction, &self.owner, worker, session, false).await?;
-        transaction.execute("UPDATE workers SET capabilities_json=capabilities_json||jsonb_build_object('command_profiles',$2::text::jsonb,'command_profiles_session',$3::text) WHERE id=$1", &[&worker,&serde_json::to_string(&command_profiles)?,&session]).await?;
+        let lan_sync = data.get("lan_sync").cloned().unwrap_or(Value::Null);
+        let storage_roots = data.get("storage_roots").cloned().unwrap_or(json!({}));
+        ensure!(storage_roots.as_object().is_some_and(|roots| roots.len() <= 32) && storage_roots.to_string().len() <= 16000, "Invalid storage inventory");
+        transaction.execute("UPDATE workers SET capabilities_json=capabilities_json||jsonb_build_object('command_profiles',$2::text::jsonb,'command_profiles_session',$3::text,'lan_sync',$4::text::jsonb,'storage_roots',$5::text::jsonb) WHERE id=$1", &[&worker,&serde_json::to_string(&command_profiles)?,&session,&lan_sync.to_string(),&storage_roots.to_string()]).await?;
         transaction
             .execute(
                 "UPDATE worker_models SET verified_at=NULL,is_loaded=false WHERE worker_id=$1",
@@ -213,22 +232,50 @@ impl Cluster {
             let runtime = string(model, "runtime_version")?;
             let approved = transaction.query_opt("SELECT workload,runtime,manifest_json::text FROM model_versions WHERE model_id=$1 AND version=$2 AND manifest_sha256=$3 AND runtime_version=$4 AND NOT deprecated", &[&model_id,&version,&hash,&runtime]).await?.context("unknown or unverified model version")?;
             if approved.get::<_, &str>(0) == "embedding" {
-                ensure!(["llama.cpp", "openai-compatible"].contains(&approved.get::<_, &str>(1)) && model["workload"] == "embedding", "Unsupported embedding inventory profile");
+                ensure!(
+                    ["llama.cpp", "openai-compatible"].contains(&approved.get::<_, &str>(1))
+                        && model["workload"] == "embedding",
+                    "Unsupported embedding inventory profile"
+                );
             }
             let manifest: Value = serde_json::from_str(approved.get(2))?;
             let endpoint = approved.get::<_, &str>(1) == "openai-compatible";
             let resource_class = if endpoint { "endpoint" } else { "gpu" };
             let metadata = if endpoint {
-                let metadata: super::signing::EndpointMetadata = serde_json::from_value(manifest["endpoint_profile"].clone())?;
+                let metadata: super::signing::EndpointMetadata =
+                    serde_json::from_value(manifest["endpoint_profile"].clone())?;
                 metadata.validate()?;
-                ensure!(capacity == 1 && model["runtime"] == "openai-compatible" && model["resource_class"] == "endpoint" && model["workload"] == approved.get::<_, &str>(0) && model["endpoint_profile"] == manifest["endpoint_profile"] && model["capabilities"] == manifest["endpoint_profile"]["capabilities"], "Endpoint inventory must match the locally pinned signed catalogue profile and single slot");
+                ensure!(
+                    capacity == 1
+                        && model["runtime"] == "openai-compatible"
+                        && model["resource_class"] == "endpoint"
+                        && model["workload"] == approved.get::<_, &str>(0)
+                        && model["endpoint_profile"] == manifest["endpoint_profile"]
+                        && model["capabilities"] == manifest["endpoint_profile"]["capabilities"],
+                    "Endpoint inventory must match the locally pinned signed catalogue profile and single slot"
+                );
                 Some(manifest["endpoint_profile"].to_string())
             } else {
-                ensure!(model.get("resource_class").is_none_or(|value| value == "gpu") && model.get("endpoint_profile").is_none(), "GPU inventory cannot claim endpoint capacity");
+                ensure!(
+                    model
+                        .get("resource_class")
+                        .is_none_or(|value| value == "gpu")
+                        && model.get("endpoint_profile").is_none(),
+                    "GPU inventory cannot claim endpoint capacity"
+                );
                 None
             };
             let loaded = false;
-            let state = if model.get("active").map(|active|active.as_bool().context("Invalid active inventory flag")).transpose()?.unwrap_or(true) {"active"} else {"installed"};
+            let state = if model
+                .get("active")
+                .map(|active| active.as_bool().context("Invalid active inventory flag"))
+                .transpose()?
+                .unwrap_or(true)
+            {
+                "active"
+            } else {
+                "installed"
+            };
             transaction.execute("INSERT INTO worker_models(worker_id,model_id,version,state,is_loaded,verified_at,resource_class,endpoint_profile) VALUES($1,$2,$3,$4,$5,now(),$6,$7::text::jsonb) ON CONFLICT(worker_id,model_id,version) DO UPDATE SET state=$4,is_loaded=$5,verified_at=now(),resource_class=$6,endpoint_profile=$7::text::jsonb", &[&worker,&model_id,&version,&state,&loaded,&resource_class,&metadata]).await?;
         }
         transaction
@@ -318,8 +365,17 @@ impl Cluster {
     }
 }
 
-async fn persist_telemetry(transaction: &Transaction<'_>, worker: &str, hostname: Option<&str>, os_info: Option<&str>, telemetry: Option<&Value>) -> Result<()> {
-    let gpu = telemetry.and_then(|telemetry| telemetry["gpus"].as_array()).and_then(|gpus| gpus.first()).and_then(|gpu| gpu["name"].as_str());
+async fn persist_telemetry(
+    transaction: &Transaction<'_>,
+    worker: &str,
+    hostname: Option<&str>,
+    os_info: Option<&str>,
+    telemetry: Option<&Value>,
+) -> Result<()> {
+    let gpu = telemetry
+        .and_then(|telemetry| telemetry["gpus"].as_array())
+        .and_then(|gpus| gpus.first())
+        .and_then(|gpu| gpu["name"].as_str());
     let snapshot = telemetry.map(Value::to_string);
     transaction.execute("UPDATE workers SET hostname=COALESCE($2,hostname),os_info=COALESCE($3,os_info),gpu_model=CASE WHEN $4::text IS NOT NULL THEN $5 ELSE gpu_model END,capabilities_json=CASE WHEN $4::text IS NULL THEN capabilities_json ELSE capabilities_json||jsonb_build_object('telemetry',$4::text::jsonb,'telemetry_observed_at',now()) END,updated_at=now() WHERE id=$1", &[&worker,&hostname,&os_info,&snapshot,&gpu]).await?;
     Ok(())
@@ -369,7 +425,7 @@ fn metric(data: &Value, name: &str, max: i64) -> Result<i64> {
 
 impl Cluster {
     pub async fn submit(&self, actor: &str, key: Option<&str>, request: &Value) -> Result<Value> {
-        self.submit_guarded(actor, key, request, None).await
+        self.submit_guarded(actor, key, request, None, true).await
     }
 
     pub(crate) async fn submit_guarded(
@@ -378,6 +434,7 @@ impl Cluster {
         key: Option<&str>,
         request: &Value,
         api_key: Option<&crate::db::ApiKey>,
+        media_ready: bool,
     ) -> Result<Value> {
         ensure!(request.to_string().len() <= 131_072, "request too large");
         let model = string(request, "model_id")?;
@@ -388,8 +445,12 @@ impl Cluster {
             "invalid workload"
         );
         ensure!(request.get("input").is_some(), "missing input");
-        if workload == "embedding" { super::embeddings::request(&request["input"])?; }
-        if workload == "audio" { super::gateway_request::speech_request(&request["input"])?; }
+        if workload == "embedding" {
+            super::embeddings::request(&request["input"])?;
+        }
+        if workload == "audio" {
+            super::gateway_request::speech_request(&request["input"])?;
+        }
         let seconds = request
             .get("deadline_seconds")
             .map(|value| {
@@ -440,25 +501,51 @@ impl Cluster {
             }
         }
         let approved = transaction.query_opt("SELECT manifest_json::text,min_vram_mb,runtime,workload FROM model_versions WHERE model_id=$1 AND version=$2 AND NOT deprecated", &[&model,&version]).await?.ok_or_else(|| anyhow::anyhow!("model/version unavailable"))?;
-        if approved.get::<_, &str>(2) != "openai-compatible" && approved.get::<_, &str>(3) != workload {
+        if approved.get::<_, &str>(2) != "openai-compatible"
+            && approved.get::<_, &str>(3) != workload
+        {
             return Err(UnsupportedWorkload.into());
         }
-        if workload == "embedding" { ensure!(["llama.cpp", "openai-compatible"].contains(&approved.get::<_, &str>(2)), "Unsupported embedding runtime"); }
+        if workload == "embedding" {
+            ensure!(
+                ["llama.cpp", "openai-compatible"].contains(&approved.get::<_, &str>(2)),
+                "Unsupported embedding runtime"
+            );
+        }
         let manifest: Value = serde_json::from_str(approved.get(0))?;
         super::scheduler::execution_vram(&manifest, approved.get(1))?;
         if approved.get::<_, &str>(2) == "openai-compatible" {
-            let profile: super::signing::EndpointMetadata = serde_json::from_value(manifest["endpoint_profile"].clone())?;
+            let profile: super::signing::EndpointMetadata =
+                serde_json::from_value(manifest["endpoint_profile"].clone())?;
             profile.validate()?;
             crate::worker::endpoint_config::validate_request(workload, &request["input"])?;
-            if !(manifest["runtime"] == "openai-compatible" && profile.supports(workload) && (request["input"]["stream"] != true || profile.capabilities.iter().any(|value| value == "chat-stream"))) {
+            if !(manifest["runtime"] == "openai-compatible"
+                && profile.supports(workload)
+                && (request["input"]["stream"] != true
+                    || profile
+                        .capabilities
+                        .iter()
+                        .any(|value| value == "chat-stream")))
+            {
                 return Err(UnsupportedWorkload.into());
             }
+        }
+        // Reject incompatible models first, but never queue paid media work
+        // when its approved delivery storage is unavailable.
+        if matches!(workload, "image" | "video" | "audio") && !media_ready {
+            return Err(MediaStorageUnavailable.into());
         }
         super::quotas::admit(&transaction, actor, &policy, request).await?;
         let id = protocol::identifier();
         let api_key_id = api_key.map(|key| key.id.as_str());
         // A lost generation response has an unknown provider outcome; never duplicate a paid mutation.
-        let max_attempts: i32 = if approved.get::<_, &str>(2) == "openai-compatible" && matches!(workload, "image" | "video" | "audio") { 1 } else { 3 };
+        let max_attempts: i32 = if approved.get::<_, &str>(2) == "openai-compatible"
+            && matches!(workload, "image" | "video" | "audio")
+        {
+            1
+        } else {
+            3
+        };
         transaction.execute("INSERT INTO jobs(id,user_id,idempotency_key,workload,model_id,model_version,request_json,deadline_at,api_key_id,max_attempts) VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,now()+$8::bigint*interval '1 second',$9,$10)", &[&id,&actor,&key,&workload,&model,&version,&request.to_string(),&seconds,&api_key_id,&max_attempts]).await?;
         event(
             &transaction,
@@ -651,13 +738,21 @@ impl Cluster {
             .await?;
         let mut payload = frame.data.clone();
         if frame.kind == "TOKEN_BATCH" {
-            payload["_observed_text"] = json!(frame.data["tokens"].as_array().is_some_and(|tokens| tokens.iter().any(protocol::has_output)));
+            payload["_observed_text"] = json!(
+                frame.data["tokens"]
+                    .as_array()
+                    .is_some_and(|tokens| tokens.iter().any(protocol::has_output))
+            );
         }
         if frame.kind == "JOB_COMPLETE" {
             let mut result = frame.data.get("result").cloned().unwrap_or(Value::Null);
             if job_row.get::<_, &str>(5) == "embedding" {
                 let request: Value = serde_json::from_str(job_row.get(6))?;
-                let model = format!("cluster/{}@{}", job_row.get::<_, &str>(3), job_row.get::<_, &str>(4));
+                let model = format!(
+                    "cluster/{}@{}",
+                    job_row.get::<_, &str>(3),
+                    job_row.get::<_, &str>(4)
+                );
                 result = super::embeddings::result(&result, &request["input"], &model)?;
             }
             super::media::settle_job_media(
@@ -705,11 +800,31 @@ impl Cluster {
         }
         if frame.kind == "JOB_FAILED" && !cancelled {
             // Classify only; worker error text can contain paths, prompts or tokens.
-            let reason = frame.data["error"].as_str().or_else(|| frame.data["reason"].as_str()).unwrap_or_default().to_ascii_lowercase();
-            let category = if ["gpu", "cuda", "oom", "vram"].iter().any(|term| reason.contains(term)) { "GPU job failure" }
-                else if ["disk", "storage", "space"].iter().any(|term| reason.contains(term)) { "disk job failure" }
-                else { "worker runtime job failure" };
-            super::alerts::enqueue(&transaction, "alert.runtime", &format!("runtime:{attempt}"), json!({"job_id":job,"worker_id":worker,"event":category})).await?;
+            let reason = frame.data["error"]
+                .as_str()
+                .or_else(|| frame.data["reason"].as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let category = if ["gpu", "cuda", "oom", "vram"]
+                .iter()
+                .any(|term| reason.contains(term))
+            {
+                "GPU job failure"
+            } else if ["disk", "storage", "space"]
+                .iter()
+                .any(|term| reason.contains(term))
+            {
+                "disk job failure"
+            } else {
+                "worker runtime job failure"
+            };
+            super::alerts::enqueue(
+                &transaction,
+                "alert.runtime",
+                &format!("runtime:{attempt}"),
+                json!({"job_id":job,"worker_id":worker,"event":category}),
+            )
+            .await?;
         }
         transaction.commit().await?;
         if frame.kind == "JOB_COMPLETE" {

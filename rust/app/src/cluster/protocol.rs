@@ -8,17 +8,21 @@ pub const STALE_SECONDS: i64 = 20;
 
 pub(crate) fn has_output(token: &Value) -> bool {
     let nonempty = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
-    nonempty(token) || token["choices"].as_array().is_some_and(|choices| {
-        choices.iter().any(|choice| {
-            let delta = &choice["delta"];
-            nonempty(&delta["content"]) || nonempty(&delta["reasoning_content"])
-                || delta["tool_calls"].as_array().is_some_and(|calls| {
-                    calls.iter().any(|call| nonempty(&call["id"])
-                        || nonempty(&call["function"]["name"])
-                        || nonempty(&call["function"]["arguments"]))
-                })
+    nonempty(token)
+        || token["choices"].as_array().is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                let delta = &choice["delta"];
+                nonempty(&delta["content"])
+                    || nonempty(&delta["reasoning_content"])
+                    || delta["tool_calls"].as_array().is_some_and(|calls| {
+                        calls.iter().any(|call| {
+                            nonempty(&call["id"])
+                                || nonempty(&call["function"]["name"])
+                                || nonempty(&call["function"]["arguments"])
+                        })
+                    })
+            })
         })
-    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,10 +41,14 @@ impl Frame {
         ensure!(text.len() <= MAX_FRAME_BYTES, "frame too large");
         let frame: Self = serde_json::from_str(text)?;
         ensure!(frame.v == 1, "unsupported protocol version");
-        ensure!(!frame.session_id.is_empty() && frame.session_id.len() <= 128, "invalid session");
+        ensure!(
+            !frame.session_id.is_empty() && frame.session_id.len() <= 128,
+            "invalid session"
+        );
         chrono::DateTime::parse_from_rfc3339(&frame.ts)?;
         match frame.kind.as_str() {
-            "AUTH_OK" | "JOB_ASSIGN" | "JOB_CANCEL" | "LEASE_RENEW" | "MODEL_OPERATION" | "DRAIN" | "RESUME" | "RECONCILE" => (),
+            "AUTH_OK" | "JOB_ASSIGN" | "JOB_CANCEL" | "LEASE_RENEW" | "MODEL_OPERATION"
+            | "DRAIN" | "RESUME" | "RECONCILE" => (),
             _ => bail!("unknown master frame type"),
         }
         Ok(frame)

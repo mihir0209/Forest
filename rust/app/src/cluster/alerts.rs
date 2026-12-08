@@ -59,17 +59,10 @@ pub(crate) async fn capture(tx: &Transaction<'_>) -> Result<()> {
 
 impl Cluster {
     pub async fn dispatch_alert_outbox(&self) -> Result<usize> {
-        if let Ok(endpoint) = std::env::var("FOREST_TELEGRAM_TEST_URL") {
-            return self.dispatch_outbox_to_fixture(&endpoint).await;
-        }
-        let Ok(token) = std::env::var("TELEGRAM_BOT_TOKEN") else {
+        let Some((endpoint, token)) = transport()? else {
             return Ok(0);
         };
-        if token.is_empty() {
-            return Ok(0);
-        }
-        let endpoint = production_endpoint(&token)?;
-        self.dispatch_outbox(&endpoint, Some(&token)).await
+        self.dispatch_outbox(&endpoint, token.as_deref()).await
     }
 
     pub async fn dispatch_outbox_to_fixture(&self, endpoint: &str) -> Result<usize> {
@@ -77,30 +70,8 @@ impl Cluster {
     }
 
     async fn dispatch_outbox(&self, endpoint: &str, bot_token: Option<&str>) -> Result<usize> {
-        let url = url::Url::parse(endpoint)?;
-        let valid_fixture = url.scheme() == "http"
-            && url
-                .host_str()
-                .is_some_and(|host| matches!(host, "127.0.0.1" | "[::1]" | "localhost"))
-            && url.path().trim_matches('/').is_empty();
-        let valid_production = bot_token.is_some_and(|token| {
-            url.scheme() == "https"
-                && url.host_str() == Some("api.telegram.org")
-                && url.path() == format!("/bot{token}")
-                && telegram_token_valid(token)
-        });
-        ensure!(
-            (valid_fixture || valid_production)
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none(),
-            "invalid Telegram transport configuration"
-        );
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(5))
-            .build()?;
+        validate_transport(endpoint, bot_token)?;
+        let client = bot_client()?;
         let mut processed = 0;
         for _ in 0..16 {
             let mut connection = self.pool()?.acquire().await?;
@@ -175,23 +146,99 @@ impl Cluster {
     }
 }
 
-async fn bounded_response_ok(mut response: reqwest::Response) -> bool {
-    if response
-        .content_length()
-        .is_some_and(|length| length > 65_536)
-    {
-        return false;
+fn validate_transport(endpoint: &str, bot_token: Option<&str>) -> Result<()> {
+    let url = url::Url::parse(endpoint)?;
+    let valid_fixture = url.scheme() == "http"
+        && url
+            .host_str()
+            .is_some_and(|host| matches!(host, "127.0.0.1" | "[::1]" | "localhost"))
+        && url.path().trim_matches('/').is_empty();
+    let valid_production = bot_token.is_some_and(|token| {
+        url.scheme() == "https"
+            && url.host_str() == Some("api.telegram.org")
+            && url.path() == format!("/bot{token}")
+            && telegram_token_valid(token)
+    });
+    ensure!(
+        (valid_fixture || valid_production)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "invalid Telegram transport configuration"
+    );
+    Ok(())
+}
+
+fn bot_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?)
+}
+
+pub(super) fn transport() -> Result<Option<(String, Option<String>)>> {
+    if let Ok(endpoint) = std::env::var("FOREST_TELEGRAM_TEST_URL") {
+        validate_transport(&endpoint, None)?;
+        return Ok(Some((endpoint, None)));
     }
+    let token = std::env::var("TELEGRAM_BOT_TOKEN").unwrap_or_default();
+    if token.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((production_endpoint(&token)?, Some(token))))
+}
+
+// The endpoint never comes from a request. Do not propagate reqwest errors:
+// they can contain the private token embedded in the Telegram URL.
+pub(super) async fn bot_request(method: &str, body: &Value) -> Result<Value> {
+    ensure!(
+        matches!(method, "getMe" | "getWebhookInfo" | "setWebhook"),
+        "invalid Telegram method"
+    );
+    let (endpoint, _) =
+        transport()?.ok_or_else(|| anyhow::anyhow!("Telegram is not configured"))?;
+    let response = bot_client()?
+        .post(format!("{}/{method}", endpoint.trim_end_matches('/')))
+        .json(body)
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Telegram API unavailable"))?;
+    ensure!(
+        response.status().is_success(),
+        "Telegram API rejected request"
+    );
+    let value = bounded_response(response).await?;
+    ensure!(
+        value["ok"] == true && value.get("result").is_some(),
+        "Telegram API rejected request"
+    );
+    Ok(value["result"].clone())
+}
+
+async fn bounded_response_ok(response: reqwest::Response) -> bool {
+    bounded_response(response)
+        .await
+        .is_ok_and(|body| body["ok"] == true)
+}
+
+async fn bounded_response(mut response: reqwest::Response) -> Result<Value> {
+    ensure!(
+        !response
+            .content_length()
+            .is_some_and(|length| length > 65_536),
+        "Telegram response too large"
+    );
     let mut bytes = Vec::with_capacity(4096);
     loop {
         match response.chunk().await {
             Ok(Some(chunk)) if bytes.len().saturating_add(chunk.len()) <= 65_536 => {
                 bytes.extend_from_slice(&chunk)
             }
-            Ok(Some(_)) | Err(_) => return false,
+            Ok(Some(_)) | Err(_) => anyhow::bail!("invalid Telegram response"),
             Ok(None) => {
-                return serde_json::from_slice::<Value>(&bytes)
-                    .is_ok_and(|body| body["ok"] == true);
+                return serde_json::from_slice(&bytes)
+                    .map_err(|_| anyhow::anyhow!("invalid Telegram response"));
             }
         }
     }

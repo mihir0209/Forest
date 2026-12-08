@@ -72,19 +72,32 @@ impl EndpointRuntime {
             .as_array()
             .filter(|models| models.len() <= 32_768)
             .context("Endpoint model list malformed")?;
-        ensure!(models.iter().all(|model| model["id"].as_str().is_some_and(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(|character| character.is_control() || character.is_whitespace()))), "Endpoint model list malformed");
         ensure!(
-            self.profile.model_discovery == crate::worker::endpoint_config::ModelDiscovery::Declared
-                || models
+            models
                 .iter()
-                .any(|model| model["id"].as_str() == Some(&self.profile.upstream_model)),
+                .all(|model| model["id"].as_str().is_some_and(|id| !id.is_empty()
+                    && id.len() <= 256
+                    && !id
+                        .chars()
+                        .any(|character| character.is_control() || character.is_whitespace()))),
+            "Endpoint model list malformed"
+        );
+        ensure!(
+            self.profile.model_discovery
+                == crate::worker::endpoint_config::ModelDiscovery::Declared
+                || models
+                    .iter()
+                    .any(|model| model["id"].as_str() == Some(&self.profile.upstream_model)),
             "Endpoint does not list the exact requested model"
         );
         Ok(())
     }
 
     pub async fn execute(&self, mut input: Value, output: &mpsc::Sender<Value>) -> Result<Value> {
-        ensure!(self.profile.supports("text"), "Endpoint chat capability unavailable");
+        ensure!(
+            self.profile.supports("text"),
+            "Endpoint chat capability unavailable"
+        );
         let request = input
             .as_object_mut()
             .context("Endpoint requires a chat request object")?;

@@ -4,12 +4,12 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::{
+    Json, Router,
     body::Body,
     extract::{Query, State},
-    http::{header, HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
-    Json, Router,
 };
 use base64::Engine;
 use futures_util::StreamExt;
@@ -18,7 +18,7 @@ use ring::hmac;
 use ring::rand::SecureRandom;
 use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::auth;
 use crate::db::ProviderConnection;
@@ -40,10 +40,8 @@ const LOCALE_COOKIE_MAX_AGE_SECS: i64 = 365 * 24 * 60 * 60;
 const SAML_CLOCK_SKEW_SECS: i64 = 60;
 const VOICES_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
-const EDGE_TTS_VOICES_URL: &str =
-    "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=6A5AA1D4EAFF4E9FB37E23D68491D6F4";
-const EDGE_TTS_UA: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const EDGE_TTS_VOICES_URL: &str = "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+const EDGE_TTS_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const DEEPGRAM_MODELS_URL: &str = "https://api.deepgram.com/v1/models";
 const ELEVENLABS_VOICES_URL: &str = "https://api.elevenlabs.io/v1/voices";
@@ -63,9 +61,9 @@ const TRANSLATOR_ALLOWED_FILES: &[&str] = &[
 ];
 
 const SUPPORTED_LOCALES: &[&str] = &[
-    "en", "vi", "zh-CN", "zh-TW", "ja", "pt-BR", "pt-PT", "ko", "es", "de", "fr", "he", "ar",
-    "ru", "pl", "cs", "nl", "tr", "uk", "tl", "id", "km", "th", "hi", "bn", "ur", "ro", "sv",
-    "it", "el", "hu", "fi", "da", "no", "fa",
+    "en", "vi", "zh-CN", "zh-TW", "ja", "pt-BR", "pt-PT", "ko", "es", "de", "fr", "he", "ar", "ru",
+    "pl", "cs", "nl", "tr", "uk", "tl", "id", "km", "th", "hi", "bn", "ur", "ro", "sv", "it", "el",
+    "hu", "fi", "da", "no", "fa",
 ];
 
 const PREBUILT_GEMINI_VOICES: &[(&str, &str, &str)] = &[
@@ -213,10 +211,7 @@ pub fn sso_misc_router() -> Router<AppState> {
             get(v1_audio_voices_handler).options(v1_audio_voices_options_handler),
         )
         // Misc endpoints
-        .route(
-            "/api/tags",
-            get(tags_handler).options(tags_options_handler),
-        )
+        .route("/api/tags", get(tags_handler).options(tags_options_handler))
         .route(
             "/api/locale",
             post(locale_handler).options(routes::options_handler),
@@ -331,7 +326,12 @@ pub fn get_public_origin(headers: &HeaderMap, uri: &Uri, default_port: u16) -> S
     format!("http://localhost:{}", default_port)
 }
 
-fn get_saml_base_url(headers: &HeaderMap, uri: &Uri, settings: &Value, default_port: u16) -> String {
+fn get_saml_base_url(
+    headers: &HeaderMap,
+    uri: &Uri,
+    settings: &Value,
+    default_port: u16,
+) -> String {
     if let Some(base) = settings.get("baseUrl").and_then(|v| v.as_str()) {
         let trimmed = trim_trailing_slashes(base);
         if !trimmed.is_empty() {
@@ -342,9 +342,7 @@ fn get_saml_base_url(headers: &HeaderMap, uri: &Uri, settings: &Value, default_p
 }
 
 fn should_use_secure_cookie(headers: &HeaderMap) -> bool {
-    let force_secure = std::env::var("AUTH_COOKIE_SECURE")
-        .map(|v| v == "true")
-        .unwrap_or(false);
+    let force_secure = crate::auth::secure_cookie_enabled();
     let forwarded_https = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
@@ -510,7 +508,11 @@ fn is_local_request(headers: &HeaderMap) -> bool {
     true
 }
 
-fn verify_always_protected_auth(headers: &HeaderMap, jwt_secret: &str, db: &crate::db::Database) -> bool {
+fn verify_always_protected_auth(
+    headers: &HeaderMap,
+    jwt_secret: &str,
+    db: &crate::db::Database,
+) -> bool {
     if db.pg_backend().is_some() {
         return auth::verify_internal_auth(headers, jwt_secret, db).is_ok();
     }
@@ -621,13 +623,21 @@ pub fn build_oidc_authorization_url(
 }
 
 async fn fetch_oidc_discovery(client: &reqwest::Client, issuer_url: &str) -> Result<Value, String> {
-    let discovery_url = format!("{}/.well-known/openid-configuration", trim_trailing_slashes(issuer_url));
+    let discovery_url = format!(
+        "{}/.well-known/openid-configuration",
+        trim_trailing_slashes(issuer_url)
+    );
     let res = client
         .get(&discovery_url)
         .header(header::CACHE_CONTROL, "no-store")
         .send()
         .await
-        .map_err(|e| format!("Failed to load OIDC discovery document from {}: {}", discovery_url, e))?;
+        .map_err(|e| {
+            format!(
+                "Failed to load OIDC discovery document from {}: {}",
+                discovery_url, e
+            )
+        })?;
     if !res.status().is_success() {
         return Err(format!(
             "Failed to load OIDC discovery document from {}",
@@ -871,10 +881,7 @@ pub async fn verify_oidc_id_token(
     }
 
     if !expected_nonce.is_empty() {
-        let token_nonce = payload
-            .get("nonce")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let token_nonce = payload.get("nonce").and_then(|v| v.as_str()).unwrap_or("");
         if token_nonce != expected_nonce {
             return Err("OIDC nonce mismatch".to_string());
         }
@@ -968,7 +975,13 @@ pub async fn oidc_start_handler(
     redirect_with_cookies(
         &auth_url,
         vec![
-            format_cookie("oidc_state", &oidc_state, SSO_COOKIE_MAX_AGE_SECS, true, secure),
+            format_cookie(
+                "oidc_state",
+                &oidc_state,
+                SSO_COOKIE_MAX_AGE_SECS,
+                true,
+                secure,
+            ),
             format_cookie("oidc_nonce", &nonce, SSO_COOKIE_MAX_AGE_SECS, true, secure),
             format_cookie(
                 "oidc_code_verifier",
@@ -1138,7 +1151,10 @@ pub async fn oidc_callback_handler(
     };
 
     // Best-effort userinfo enrichment if email is missing in id_token
-    let verified_subject=payload["sub"].as_str().filter(|subject|!subject.is_empty()&&subject.len()<=256).map(str::to_owned);
+    let verified_subject = payload["sub"]
+        .as_str()
+        .filter(|subject| !subject.is_empty() && subject.len() <= 256)
+        .map(str::to_owned);
     if pick_oidc_email(&payload).is_empty() {
         if let (Some(userinfo_ep), Some(access_token)) = (
             discovery.get("userinfo_endpoint").and_then(|v| v.as_str()),
@@ -1166,13 +1182,22 @@ pub async fn oidc_callback_handler(
     }
 
     if state.db.pg_backend().is_some() {
-        return match crate::cluster::security::oidc_session(&state,discovered_issuer,verified_subject.as_deref().unwrap_or_default()).await {
-            Ok(session)=>{
-                let mut cookies=clear_oidc_cookies(secure);
+        return match crate::cluster::security::oidc_session(
+            &state,
+            discovered_issuer,
+            verified_subject.as_deref().unwrap_or_default(),
+        )
+        .await
+        {
+            Ok(session) => {
+                let mut cookies = clear_oidc_cookies(secure);
                 cookies.push(crate::cluster::security_api::session_cookie(&session));
-                redirect_with_cookies(&format!("{origin}/dashboard"),cookies)
-            },
-            Err(_)=>json_response(StatusCode::UNAUTHORIZED,json!({"error":"SSO identity is not bound to an active cluster user"})),
+                redirect_with_cookies(&format!("{origin}/dashboard"), cookies)
+            }
+            Err(_) => json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({"error":"SSO identity is not bound to an active cluster user"}),
+            ),
         };
     }
     let email = pick_oidc_email(&payload);
@@ -1334,8 +1359,8 @@ pub fn build_saml_authorize_url(
     let deflated = deflate_raw_stored(authn_request_xml.as_bytes());
     let saml_request_b64 = base64::engine::general_purpose::STANDARD.encode(&deflated);
 
-    let mut url = url::Url::parse(entry_point)
-        .map_err(|e| format!("Invalid samlEntryPoint URL: {}", e))?;
+    let mut url =
+        url::Url::parse(entry_point).map_err(|e| format!("Invalid samlEntryPoint URL: {}", e))?;
     url.query_pairs_mut()
         .append_pair("SAMLRequest", &saml_request_b64);
 
@@ -1415,9 +1440,17 @@ fn get_client_ip(headers: &HeaderMap) -> String {
             }
         }
     }
-    if std::env::var("TRUST_PROXY").map(|v| v == "true").unwrap_or(false) {
+    if std::env::var("TRUST_PROXY")
+        .map(|v| v == "true")
+        .unwrap_or(false)
+    {
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(first) = xff
+                .split(',')
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 return first.to_string();
             }
         }
@@ -1895,8 +1928,8 @@ pub fn validate_saml_response_xml(
         }
     }
 
-    let signed_info_raw = find_xml_tag_block(sig_block, "SignedInfo")
-        .ok_or("SAML Signature missing SignedInfo")?;
+    let signed_info_raw =
+        find_xml_tag_block(sig_block, "SignedInfo").ok_or("SAML Signature missing SignedInfo")?;
     let sig_value_block = find_xml_tag_block(sig_block, "SignatureValue")
         .ok_or("SAML Signature missing SignatureValue")?;
     let sig_b64: String = extract_xml_inner_text(sig_value_block)
@@ -1914,8 +1947,13 @@ pub fn validate_saml_response_xml(
     // Verify SignedInfo against the configured IdP certificate public key, trying both
     // the exact SignedInfo slice and with inherited namespace declaration injected.
     let signed_info_with_ns = inject_inherited_xmlns(signed_info_raw, xml);
-    if verify_cert_signature(&pub_key, sig_method_uri, signed_info_raw.as_bytes(), &sig_bytes)
-        .is_err()
+    if verify_cert_signature(
+        &pub_key,
+        sig_method_uri,
+        signed_info_raw.as_bytes(),
+        &sig_bytes,
+    )
+    .is_err()
         && verify_cert_signature(
             &pub_key,
             sig_method_uri,
@@ -2107,7 +2145,12 @@ pub async fn saml_acs_handler(
     uri: Uri,
     body: axum::body::Bytes,
 ) -> Response {
-    if state.db.pg_backend().is_some() { return json_response(StatusCode::UNAUTHORIZED,json!({"error":"cluster SAML identity binding is not configured; use authorized OIDC"})); }
+    if state.db.pg_backend().is_some() {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"cluster SAML identity binding is not configured; use authorized OIDC"}),
+        );
+    }
     let settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
     let origin = get_saml_base_url(&headers, &uri, &settings, state.config.port);
     let ip = get_client_ip(&headers);
@@ -2203,7 +2246,13 @@ pub async fn saml_acs_handler(
         &format!("{}/dashboard", origin),
         vec![
             clear_saml_cookie,
-            format_cookie("auth_token", &session_jwt, SESSION_MAX_AGE_SECS, true, secure),
+            format_cookie(
+                "auth_token",
+                &session_jwt,
+                SESSION_MAX_AGE_SECS,
+                true,
+                secure,
+            ),
         ],
     )
 }
@@ -2212,11 +2261,11 @@ pub async fn saml_acs_handler(
 // 3. Auth: Reset Password
 // ============================================================================
 
-pub async fn reset_password_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if state.db.pg_backend().is_none() && !auth::verify_admin_api_token(&headers) && !is_local_request(&headers) {
+pub async fn reset_password_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if state.db.pg_backend().is_none()
+        && !auth::verify_admin_api_token(&headers)
+        && !is_local_request(&headers)
+    {
         return json_response(
             StatusCode::FORBIDDEN,
             json!({ "error": "Local only: CLI token required" }),
@@ -2254,7 +2303,11 @@ pub async fn reset_password_handler(
 // ============================================================================
 
 fn lang_display_name(code: &str) -> String {
-    let base = code.split(['-', '_']).next().unwrap_or(code).to_ascii_lowercase();
+    let base = code
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(code)
+        .to_ascii_lowercase();
     match base.as_str() {
         "af" => "Afrikaans",
         "am" => "Amharic",
@@ -2474,7 +2527,10 @@ async fn fetch_edge_tts_voices_from_url(
         .await
         .map_err(|e| format!("Edge TTS voices fetch failed: {}", e))?;
     if !res.status().is_success() {
-        return Err(format!("Edge TTS voices fetch failed: {}", res.status().as_u16()));
+        return Err(format!(
+            "Edge TTS voices fetch failed: {}",
+            res.status().as_u16()
+        ));
     }
     let raw: Vec<Value> = res
         .json()
@@ -2503,7 +2559,10 @@ async fn fetch_local_device_voices() -> Vec<Value> {
                 let mut voices = Vec::new();
                 for line in text.lines() {
                     let parts: Vec<&str> = line.split_whitespace().collect();
-                    if let Some(locale_idx) = parts.iter().position(|p| p.len() == 5 && p.as_bytes()[2] == b'_') {
+                    if let Some(locale_idx) = parts
+                        .iter()
+                        .position(|p| p.len() == 5 && p.as_bytes()[2] == b'_')
+                    {
                         let name = parts[..locale_idx].join(" ");
                         let locale = parts[locale_idx];
                         let (lang, country) = locale.split_once('_').unwrap_or((locale, ""));
@@ -2792,7 +2851,12 @@ async fn fetch_deepgram_grouped_voices(
         .header(header::AUTHORIZATION, format!("Token {}", api_key))
         .send()
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Deepgram API failed: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Deepgram API failed: {}", e),
+            )
+        })?;
 
     if !res.status().is_success() {
         let status = res.status().as_u16();
@@ -2808,10 +2872,12 @@ async fn fetch_deepgram_grouped_voices(
         ));
     }
 
-    let data: Value = res
-        .json()
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Invalid Deepgram JSON: {}", e)))?;
+    let data: Value = res.json().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("Invalid Deepgram JSON: {}", e),
+        )
+    })?;
     let tts_models = data
         .get("tts")
         .and_then(|v| v.as_array())
@@ -2825,7 +2891,11 @@ async fn fetch_deepgram_grouped_voices(
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let m_name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let voice_id = if canonical.is_empty() { m_name } else { canonical };
+        let voice_id = if canonical.is_empty() {
+            m_name
+        } else {
+            canonical
+        };
         if voice_id.is_empty() {
             continue;
         }
@@ -2834,12 +2904,14 @@ async fn fetch_deepgram_grouped_voices(
                 .iter()
                 .filter_map(|x| x.as_str().map(ToString::to_string))
                 .collect(),
-            _ => vec![canonical
-                .rsplit('-')
-                .next()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("en")
-                .to_string()],
+            _ => vec![
+                canonical
+                    .rsplit('-')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("en")
+                    .to_string(),
+            ],
         };
         let gender = m
             .get("metadata")
@@ -2942,7 +3014,12 @@ async fn fetch_inworld_grouped_voices(
         .header(header::AUTHORIZATION, format!("Basic {}", api_key))
         .send()
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Inworld API failed: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Inworld API failed: {}", e),
+            )
+        })?;
 
     if !res.status().is_success() {
         let status = res.status().as_u16();
@@ -2958,10 +3035,12 @@ async fn fetch_inworld_grouped_voices(
         ));
     }
 
-    let data: Value = res
-        .json()
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Invalid Inworld JSON: {}", e)))?;
+    let data: Value = res.json().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("Invalid Inworld JSON: {}", e),
+        )
+    })?;
     let voices = data
         .get("voices")
         .and_then(|v| v.as_array())
@@ -3123,7 +3202,12 @@ async fn fetch_minimax_grouped_voices(
         .json(&json!({ "voice_type": voice_type }))
         .send()
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("MiniMax API failed: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("MiniMax API failed: {}", e),
+            )
+        })?;
 
     let status = res.status();
     let raw_text = res.text().await.unwrap_or_default();
@@ -3358,7 +3442,13 @@ pub async fn v1_audio_voices_handler(
     }
 
     let provider = query.provider.as_deref().unwrap_or("");
-    let supported = ["elevenlabs", "deepgram", "inworld", "edge-tts", "local-device"];
+    let supported = [
+        "elevenlabs",
+        "deepgram",
+        "inworld",
+        "edge-tts",
+        "local-device",
+    ];
     if !supported.contains(&provider) {
         return (
             StatusCode::BAD_REQUEST,
@@ -3405,13 +3495,8 @@ pub async fn v1_audio_voices_handler(
         },
         "deepgram" => match first_active_provider_api_key(&state.db, "deepgram") {
             Some(key) => {
-                fetch_deepgram_grouped_voices(
-                    state.proxy.client(),
-                    DEEPGRAM_MODELS_URL,
-                    &key,
-                    lang,
-                )
-                .await
+                fetch_deepgram_grouped_voices(state.proxy.client(), DEEPGRAM_MODELS_URL, &key, lang)
+                    .await
             }
             None => Err((
                 StatusCode::BAD_REQUEST,
@@ -3420,13 +3505,8 @@ pub async fn v1_audio_voices_handler(
         },
         "inworld" => match first_active_provider_api_key(&state.db, "inworld") {
             Some(key) => {
-                fetch_inworld_grouped_voices(
-                    state.proxy.client(),
-                    INWORLD_VOICES_URL,
-                    &key,
-                    lang,
-                )
-                .await
+                fetch_inworld_grouped_voices(state.proxy.client(), INWORLD_VOICES_URL, &key, lang)
+                    .await
             }
             None => Err((
                 StatusCode::BAD_REQUEST,
@@ -3559,11 +3639,17 @@ pub async fn locale_handler(body: axum::body::Bytes) -> Response {
     };
 
     let Some(locale) = payload.get("locale").and_then(|v| v.as_str()) else {
-        return json_response(StatusCode::BAD_REQUEST, json!({ "error": "Invalid locale" }));
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Invalid locale" }),
+        );
     };
 
     if !SUPPORTED_LOCALES.contains(&locale) {
-        return json_response(StatusCode::BAD_REQUEST, json!({ "error": "Invalid locale" }));
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Invalid locale" }),
+        );
     }
 
     let normalized = normalize_locale(locale);
@@ -3672,28 +3758,32 @@ pub async fn dev_shutdown_handler(headers: HeaderMap) -> Response {
     )
 }
 
-pub async fn version_update_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn version_update_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if !verify_always_protected_auth(&headers, &state.config.jwt_secret, &state.db) {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "Unauthorized" }));
     }
 
     if state.db.pg_backend().is_some() {
         let assured = async {
-            let actor = crate::cluster::security::resolve(&state.db, &state.config.jwt_secret, &headers)?;
-            let session = actor.session_hash.as_deref().ok_or_else(|| anyhow::anyhow!("user session required"))?;
+            let actor =
+                crate::cluster::security::resolve(&state.db, &state.config.jwt_secret, &headers)?;
+            let session = actor
+                .session_hash
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("user session required"))?;
             let pool = crate::cluster::security::pool(&state.db)?;
             let mut connection = pool.acquire().await?;
             let tx = connection.client_mut().transaction().await?;
             crate::cluster::security::require_admin(&tx, &actor.id).await?;
             crate::cluster::security_api::require_assurance(&tx, &actor.id, session).await?;
-            tx.commit().await
-                .map_err(anyhow::Error::from)
-        }.await;
+            tx.commit().await.map_err(anyhow::Error::from)
+        }
+        .await;
         if assured.is_err() {
-            return json_response(StatusCode::FORBIDDEN, json!({"error":"fresh actor-bound admin MFA assurance required"}));
+            return json_response(
+                StatusCode::FORBIDDEN,
+                json!({"error":"fresh actor-bound admin MFA assurance required"}),
+            );
         }
     }
 
@@ -3893,7 +3983,10 @@ fn target_format_for_provider(provider: &str) -> &'static str {
     }
 }
 
-fn resolve_translator_provider_model(db: &crate::db::Database, raw_model: &str) -> (String, String) {
+fn resolve_translator_provider_model(
+    db: &crate::db::Database,
+    raw_model: &str,
+) -> (String, String) {
     let aliases = db.load_model_aliases().unwrap_or_default();
     let candidate = aliases
         .get(raw_model)
@@ -3969,18 +4062,27 @@ fn build_provider_target_url_and_headers(
         if let Some(ref k) = conn.data.api_key {
             hdrs.insert("x-api-key".to_string(), json!(k));
         } else if let Some(ref tok) = access_token {
-            hdrs.insert("Authorization".to_string(), json!(format!("Bearer {}", tok)));
+            hdrs.insert(
+                "Authorization".to_string(),
+                json!(format!("Bearer {}", tok)),
+            );
         }
     } else if p == "gemini" || p == "google" {
         if let Some(ref k) = conn.data.api_key {
             hdrs.insert("x-goog-api-key".to_string(), json!(k));
         } else if let Some(ref tok) = access_token {
-            hdrs.insert("Authorization".to_string(), json!(format!("Bearer {}", tok)));
+            hdrs.insert(
+                "Authorization".to_string(),
+                json!(format!("Bearer {}", tok)),
+            );
         }
     } else if let Some(ref k) = conn.data.api_key {
         hdrs.insert("Authorization".to_string(), json!(format!("Bearer {}", k)));
     } else if let Some(ref tok) = access_token {
-        hdrs.insert("Authorization".to_string(), json!(format!("Bearer {}", tok)));
+        hdrs.insert(
+            "Authorization".to_string(),
+            json!(format!("Bearer {}", tok)),
+        );
     }
 
     if let Some(ref custom) = conn.data.headers {
@@ -4060,20 +4162,20 @@ pub async fn translator_translate_handler(
                         }
                     }
                     match serde_json::from_value::<ClaudeMessageRequest>(normalized) {
-                    Ok(mut claude_req) => {
-                        if !model.is_empty() {
-                            claude_req.model = model;
+                        Ok(mut claude_req) => {
+                            if !model.is_empty() {
+                                claude_req.model = model;
+                            }
+                            claude_req.stream = Some(stream);
+                            let chat = translator::claude_to_openai_request(&claude_req);
+                            serde_json::to_value(chat).unwrap_or_else(|_| client_body.clone())
                         }
-                        claude_req.stream = Some(stream);
-                        let chat = translator::claude_to_openai_request(&claude_req);
-                        serde_json::to_value(chat).unwrap_or_else(|_| client_body.clone())
-                    }
-                    Err(e) => {
-                        return json_response(
-                            StatusCode::BAD_REQUEST,
-                            json!({ "success": false, "error": format!("Invalid Claude request: {}", e) }),
-                        );
-                    }
+                        Err(e) => {
+                            return json_response(
+                                StatusCode::BAD_REQUEST,
+                                json!({ "success": false, "error": format!("Invalid Claude request: {}", e) }),
+                            );
+                        }
                     }
                 }
                 "openai-responses" => {
@@ -4082,11 +4184,14 @@ pub async fn translator_translate_handler(
                             if !model.is_empty() {
                                 resp_req.model = model;
                             }
-                            responses::normalize_responses_request(&mut serde_json::to_value(&resp_req).unwrap_or_default());
+                            responses::normalize_responses_request(
+                                &mut serde_json::to_value(&resp_req).unwrap_or_default(),
+                            );
                             match responses::responses_to_chat_request(&resp_req) {
                                 Ok((mut chat, _)) => {
                                     chat.stream = Some(stream);
-                                    serde_json::to_value(chat).unwrap_or_else(|_| client_body.clone())
+                                    serde_json::to_value(chat)
+                                        .unwrap_or_else(|_| client_body.clone())
                                 }
                                 Err(e) => {
                                     return json_response(
@@ -4212,7 +4317,10 @@ pub async fn translator_send_handler(
         return resp;
     }
 
-    let provider = payload.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+    let provider = payload
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let model = payload.get("model").and_then(|v| v.as_str()).unwrap_or("");
     let Some(body) = payload.get("body") else {
         return json_response(
@@ -4280,7 +4388,8 @@ pub async fn translator_send_handler(
     }
 
     if !resp.status().is_success() {
-        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let status =
+            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         let details = resp.text().await.unwrap_or_default();
         return json_response(
             status,
@@ -4404,7 +4513,13 @@ mod tests {
             .expect("save api key");
     }
 
-    fn insert_provider_conn(db: &Database, id: &str, provider: &str, api_key: &str, base_url: Option<&str>) {
+    fn insert_provider_conn(
+        db: &Database,
+        id: &str,
+        provider: &str,
+        api_key: &str,
+        base_url: Option<&str>,
+    ) {
         let conn = ProviderConnection {
             id: id.to_string(),
             provider: provider.to_string(),
@@ -4424,7 +4539,8 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: "2026-01-01T00:00:00Z".to_string(),
         };
-        db.save_provider_connection(&conn).expect("save provider conn");
+        db.save_provider_connection(&conn)
+            .expect("save provider conn");
     }
 
     #[tokio::test]
@@ -4527,7 +4643,12 @@ mod tests {
             std::env::set_var("CRON_SECRET", "s3cret-value");
         }
         // Reject missing/wrong/prefix
-        for auth_hdr in [None, Some("Bearer nope"), Some("Bearer s3cret"), Some("Bearer s3cret-value-extra")] {
+        for auth_hdr in [
+            None,
+            Some("Bearer nope"),
+            Some("Bearer s3cret"),
+            Some("Bearer s3cret-value-extra"),
+        ] {
             let mut req = Request::post("/api/cron/flush");
             if let Some(h) = auth_hdr {
                 req = req.header(header::AUTHORIZATION, h);
@@ -4572,7 +4693,11 @@ mod tests {
             std::env::remove_var("CRON_SECRET");
         }
         let open_resp = app
-            .oneshot(Request::post("/api/cron/flush").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::post("/api/cron/flush")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(open_resp.status(), StatusCode::OK);
@@ -4806,8 +4931,8 @@ mod tests {
                         );
                         let signing_input = format!("{}.{}", hdr, pld);
                         let sig = kp.sign(&rng, signing_input.as_bytes()).unwrap();
-                        let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                            .encode(sig.as_ref());
+                        let sig_b64 =
+                            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig.as_ref());
                         Json(json!({
                             "access_token": "at-xyz",
                             "token_type": "Bearer",
@@ -4885,13 +5010,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad_cb.status(), StatusCode::TEMPORARY_REDIRECT);
-        assert!(bad_cb
-            .headers()
-            .get(header::LOCATION)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("oidc_invalid_state"));
+        assert!(
+            bad_cb
+                .headers()
+                .get(header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("oidc_invalid_state")
+        );
 
         // 3. /api/auth/oidc/callback valid -> issues auth_token cookie and redirects to /dashboard
         let ok_cb = app
@@ -4932,31 +5059,100 @@ mod tests {
 
         // Exercise the same verified provider response against durable cluster
         // identity binding, including an issuer collision and restricted role.
-        if let Ok(database_url)=std::env::var("TEST_DATABASE_URL") {
-            let root=std::env::temp_dir().join(format!("forest-oidc-http-{}",crate::cluster::protocol::identifier()));
+        if let Ok(database_url) = std::env::var("TEST_DATABASE_URL") {
+            let root = std::env::temp_dir().join(format!(
+                "forest-oidc-http-{}",
+                crate::cluster::protocol::identifier()
+            ));
             std::fs::create_dir_all(&root).unwrap();
-            let config=Arc::new(crate::config::Config{data_dir:root,..(*state.config).clone()});
-            let db=crate::db::Database::open_postgres(&config,&database_url).unwrap();
-            db.save_settings(&state.db.load_settings().unwrap()).unwrap();
-            let mut cluster_state=state.clone();cluster_state.db=db.clone();cluster_state.config=config;
-            let cluster_app=sso_misc_router().with_state(cluster_state.clone());
-            let callback_request=||Request::get(format!("/api/auth/oidc/callback?code=auth-code-cluster&state={oidc_state}"))
-                .header(header::HOST,"localhost:20127").header(header::COOKIE,cookies_kv.join("; ")).body(Body::empty()).unwrap();
-            assert_eq!(cluster_app.clone().oneshot(callback_request()).await.unwrap().status(),StatusCode::UNAUTHORIZED);
-            let pool=db.pg_backend().unwrap().cluster_pool();
-            pool.execute("INSERT INTO users(id,email)VALUES('oidc-operator','alice@example.com')".into(),vec![]).unwrap();
-            pool.execute("INSERT INTO user_roles(user_id,role_id)VALUES('oidc-operator','operator')".into(),vec![]).unwrap();
+            let config = Arc::new(crate::config::Config {
+                data_dir: root,
+                ..(*state.config).clone()
+            });
+            let db = crate::db::Database::open_postgres(&config, &database_url).unwrap();
+            db.save_settings(&state.db.load_settings().unwrap())
+                .unwrap();
+            let mut cluster_state = state.clone();
+            cluster_state.db = db.clone();
+            cluster_state.config = config;
+            let cluster_app = sso_misc_router().with_state(cluster_state.clone());
+            let callback_request = || {
+                Request::get(format!(
+                    "/api/auth/oidc/callback?code=auth-code-cluster&state={oidc_state}"
+                ))
+                .header(header::HOST, "localhost:20127")
+                .header(header::COOKIE, cookies_kv.join("; "))
+                .body(Body::empty())
+                .unwrap()
+            };
+            assert_eq!(
+                cluster_app
+                    .clone()
+                    .oneshot(callback_request())
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            let pool = db.pg_backend().unwrap().cluster_pool();
+            pool.execute(
+                "INSERT INTO users(id,email)VALUES('oidc-operator','alice@example.com')".into(),
+                vec![],
+            )
+            .unwrap();
+            pool.execute(
+                "INSERT INTO user_roles(user_id,role_id)VALUES('oidc-operator','operator')".into(),
+                vec![],
+            )
+            .unwrap();
             pool.execute("INSERT INTO cluster_identities(issuer,subject,user_id)VALUES('https://other-issuer.test','user-42','oidc-operator')".into(),vec![]).unwrap();
-            assert_eq!(cluster_app.clone().oneshot(callback_request()).await.unwrap().status(),StatusCode::UNAUTHORIZED,"same subject at another issuer must not bind");
+            assert_eq!(
+                cluster_app
+                    .clone()
+                    .oneshot(callback_request())
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::UNAUTHORIZED,
+                "same subject at another issuer must not bind"
+            );
             pool.execute("INSERT INTO cluster_identities(issuer,subject,user_id)VALUES($1,'user-42','oidc-operator')".into(),vec![issuer.into()]).unwrap();
-            let bound=cluster_app.oneshot(callback_request()).await.unwrap();
-            assert_eq!(bound.status(),StatusCode::TEMPORARY_REDIRECT);assert_eq!(bound.headers()[header::LOCATION],"http://localhost:20127/dashboard");
-            let token=bound.headers().get_all(header::SET_COOKIE).iter().filter_map(|value|value.to_str().ok()).find_map(|value|value.split(';').next()?.strip_prefix("auth_token=")).unwrap();
-            assert!(!auth::verify_dashboard_jwt(token,&cluster_state.config.jwt_secret));
-            let mut headers=HeaderMap::new();headers.insert(header::AUTHORIZATION,format!("Bearer {token}").parse().unwrap());
-            let principal=crate::cluster::security::resolve(&db,&cluster_state.config.jwt_secret,&headers).unwrap();assert_eq!(principal.id,"oidc-operator");assert_eq!(principal.role,"operator");
-            pool.execute("UPDATE users SET status='disabled' WHERE id='oidc-operator'".into(),vec![]).unwrap();
-            assert!(crate::cluster::security::resolve(&db,&cluster_state.config.jwt_secret,&headers).is_err());
+            let bound = cluster_app.oneshot(callback_request()).await.unwrap();
+            assert_eq!(bound.status(), StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(
+                bound.headers()[header::LOCATION],
+                "http://localhost:20127/dashboard"
+            );
+            let token = bound
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .find_map(|value| value.split(';').next()?.strip_prefix("auth_token="))
+                .unwrap();
+            assert!(!auth::verify_dashboard_jwt(
+                token,
+                &cluster_state.config.jwt_secret
+            ));
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {token}").parse().unwrap(),
+            );
+            let principal =
+                crate::cluster::security::resolve(&db, &cluster_state.config.jwt_secret, &headers)
+                    .unwrap();
+            assert_eq!(principal.id, "oidc-operator");
+            assert_eq!(principal.role, "operator");
+            pool.execute(
+                "UPDATE users SET status='disabled' WHERE id='oidc-operator'".into(),
+                vec![],
+            )
+            .unwrap();
+            assert!(
+                crate::cluster::security::resolve(&db, &cluster_state.config.jwt_secret, &headers)
+                    .is_err()
+            );
         }
     }
 
@@ -4965,7 +5161,8 @@ mod tests {
         let state = make_test_state();
 
         // Generate real self-signed ECDSA P-256 cert via rcgen and matching ring keypair
-        let cert_key = rcgen::generate_simple_self_signed(vec!["idp.example.com".to_string()]).unwrap();
+        let cert_key =
+            rcgen::generate_simple_self_signed(vec!["idp.example.com".to_string()]).unwrap();
         let cert_pem = cert_key.cert.pem();
         let key_der = cert_key.signing_key.serialize_der();
 
@@ -5000,9 +5197,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(meta_resp.status(), StatusCode::OK);
-        let meta_xml =
-            String::from_utf8(to_bytes(meta_resp.into_body(), usize::MAX).await.unwrap().to_vec())
-                .unwrap();
+        let meta_xml = String::from_utf8(
+            to_bytes(meta_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
         assert!(meta_xml.contains(r#"entityID="urn:9router:sp""#));
         assert!(meta_xml.contains(r#"Location="http://localhost:20127/api/auth/saml/acs""#));
 
@@ -5080,13 +5281,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad_acs.status(), StatusCode::TEMPORARY_REDIRECT);
-        assert!(bad_acs
-            .headers()
-            .get(header::LOCATION)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("InResponseTo"));
+        assert!(
+            bad_acs
+                .headers()
+                .get(header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("InResponseTo")
+        );
 
         // 5. Valid ACS issues auth_token cookie
         let ok_acs = app
@@ -5102,7 +5305,12 @@ mod tests {
             .unwrap();
         assert_eq!(ok_acs.status(), StatusCode::TEMPORARY_REDIRECT);
         assert_eq!(
-            ok_acs.headers().get(header::LOCATION).unwrap().to_str().unwrap(),
+            ok_acs
+                .headers()
+                .get(header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "http://localhost:20127/dashboard"
         );
         let issued_jwt = ok_acs
@@ -5120,7 +5328,9 @@ mod tests {
 
     #[test]
     fn test_saml_helper_contracts() {
-        let formatted = format_x509_certificate("MIIC1234567890123456789012345678901234567890123456789012345678901234567890");
+        let formatted = format_x509_certificate(
+            "MIIC1234567890123456789012345678901234567890123456789012345678901234567890",
+        );
         assert!(formatted.contains("-----BEGIN CERTIFICATE-----"));
         assert!(formatted.contains("\n1234567890\n"));
         assert_eq!(format_x509_certificate("   "), "");
@@ -5129,7 +5339,9 @@ mod tests {
             "samlEntryPoint": "https://idp.example.com/sso",
             "samlCert": "dummy"
         })));
-        assert!(!is_saml_configured(&json!({ "samlEntryPoint": "https://idp.example.com/sso" })));
+        assert!(!is_saml_configured(
+            &json!({ "samlEntryPoint": "https://idp.example.com/sso" })
+        ));
 
         let profile = json!({
             "email": "user@example.com",
@@ -5167,7 +5379,12 @@ mod tests {
                 .oneshot(Request::get(path).body(Body::empty()).unwrap())
                 .await
                 .unwrap();
-            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "expected 400 for {}", path);
+            assert_eq!(
+                r.status(),
+                StatusCode::BAD_REQUEST,
+                "expected 400 for {}",
+                path
+            );
         }
 
         // 2. Gemini voices via /api/media-providers/tts/voices?provider=gemini
@@ -5200,7 +5417,10 @@ mod tests {
         assert_eq!(bad_pub.status(), StatusCode::BAD_REQUEST);
 
         // 4. Auth check on /v1/audio/voices when requireLogin=true
-        state.db.save_settings(&json!({ "requireLogin": true })).unwrap();
+        state
+            .db
+            .save_settings(&json!({ "requireLogin": true }))
+            .unwrap();
         let unauth_pub = app
             .clone()
             .oneshot(
@@ -5291,7 +5511,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(dg_res["byLang"]["en"]["voices"][0]["id"], "aura-2-thalia-en");
+        assert_eq!(
+            dg_res["byLang"]["en"]["voices"][0]["id"],
+            "aura-2-thalia-en"
+        );
 
         let el_res = fetch_elevenlabs_grouped_voices(
             &client,
@@ -5302,7 +5525,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(el_res["byLang"]["en"]["voices"][0]["free_users_allowed"], true);
+        assert_eq!(
+            el_res["byLang"]["en"]["voices"][0]["free_users_allowed"],
+            true
+        );
 
         let iw_res = fetch_inworld_grouped_voices(
             &client,

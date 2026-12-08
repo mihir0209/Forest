@@ -1,8 +1,8 @@
 use axum::{
-    body::Body,
-    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri},
-    response::{IntoResponse, Response},
     Json,
+    body::Body,
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
 };
 use rust_embed::RustEmbed;
 use serde_json::json;
@@ -30,10 +30,16 @@ pub fn get_embedded_build_id() -> &'static str {
         .unwrap_or("9router-production-build")
 }
 
-fn make_rsc_response(data: std::borrow::Cow<'static, [u8]>, deployment_id: &HeaderValue) -> Response {
+fn make_rsc_response(
+    data: std::borrow::Cow<'static, [u8]>,
+    deployment_id: &HeaderValue,
+) -> Response {
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, HeaderValue::from_static("text/x-component"))
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/x-component"),
+        )
         .header(
             header::VARY,
             HeaderValue::from_static("RSC, Next-Router-State-Tree, Next-Router-Prefetch, Next-Url"),
@@ -42,12 +48,18 @@ fn make_rsc_response(data: std::borrow::Cow<'static, [u8]>, deployment_id: &Head
             header::CACHE_CONTROL,
             HeaderValue::from_static("public, max-age=3600, stale-while-revalidate=86400"),
         )
-        .header(HeaderName::from_static("x-nextjs-deployment-id"), deployment_id.clone())
+        .header(
+            HeaderName::from_static("x-nextjs-deployment-id"),
+            deployment_id.clone(),
+        )
         .body(Body::from(data))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-fn make_html_response(data: std::borrow::Cow<'static, [u8]>, deployment_id: &HeaderValue) -> Response {
+fn make_html_response(
+    data: std::borrow::Cow<'static, [u8]>,
+    deployment_id: &HeaderValue,
+) -> Response {
     Response::builder()
         .status(StatusCode::OK)
         .header(
@@ -55,7 +67,10 @@ fn make_html_response(data: std::borrow::Cow<'static, [u8]>, deployment_id: &Hea
             HeaderValue::from_static("text/html; charset=utf-8"),
         )
         .header(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))
-        .header(HeaderName::from_static("x-nextjs-deployment-id"), deployment_id.clone())
+        .header(
+            HeaderName::from_static("x-nextjs-deployment-id"),
+            deployment_id.clone(),
+        )
         .body(Body::from(data))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
@@ -66,10 +81,9 @@ fn url_decode(input: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(
-                std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""),
-                16,
-            ) {
+            if let Ok(b) =
+                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
+            {
                 out.push(b);
                 i += 3;
                 continue;
@@ -103,9 +117,7 @@ pub async fn static_handler_with_headers(uri: Uri, req_headers: Option<&HeaderMa
     let deployment_header_val = req_headers
         .and_then(|h| h.get("x-nextjs-deployment-id"))
         .cloned()
-        .unwrap_or_else(|| {
-            HeaderValue::from_static(get_embedded_build_id())
-        });
+        .unwrap_or_else(|| HeaderValue::from_static(get_embedded_build_id()));
 
     let decoded_path = url_decode(raw_path);
     let path = decoded_path.trim_start_matches('/');
@@ -132,14 +144,17 @@ pub async fn static_handler_with_headers(uri: Uri, req_headers: Option<&HeaderMa
         return Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, content_type)
-            .header(header::CACHE_CONTROL, HeaderValue::from_static(cache_header))
+            .header(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(cache_header),
+            )
             .body(Body::from(file.data))
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
     // 2. React Server Component (RSC) payload request (Next.js client-side navigation)
-    let is_rsc_request = uri.query().map(|q| q.contains("_rsc=")).unwrap_or(false)
-        || path.ends_with(".rsc");
+    let is_rsc_request =
+        uri.query().map(|q| q.contains("_rsc=")).unwrap_or(false) || path.ends_with(".rsc");
     let clean_path = path.trim_end_matches('/').trim_end_matches(".rsc");
 
     if is_rsc_request {
@@ -151,7 +166,9 @@ pub async fn static_handler_with_headers(uri: Uri, req_headers: Option<&HeaderMa
 
         // Dynamic provider detail RSC fallback
         if clean_path.starts_with("dashboard/providers/") {
-            if let Some(file) = Assets::get("dashboard/providers/custom.rsc").or_else(|| Assets::get("dashboard/providers/openai.rsc")) {
+            if let Some(file) = Assets::get("dashboard/providers/custom.rsc")
+                .or_else(|| Assets::get("dashboard/providers/openai.rsc"))
+            {
                 return make_rsc_response(file.data, &deployment_header_val);
             }
         }
@@ -176,8 +193,14 @@ pub async fn static_handler_with_headers(uri: Uri, req_headers: Option<&HeaderMa
         // Prevent RSC requests from falling through to HTML pages
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
-            .header(header::CONTENT_TYPE, HeaderValue::from_static("text/x-component"))
-            .header(HeaderName::from_static("x-nextjs-deployment-id"), deployment_header_val.clone())
+            .header(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/x-component"),
+            )
+            .header(
+                HeaderName::from_static("x-nextjs-deployment-id"),
+                deployment_header_val.clone(),
+            )
             .body(Body::empty())
             .unwrap_or_else(|_| StatusCode::NOT_FOUND.into_response());
     }
@@ -191,7 +214,9 @@ pub async fn static_handler_with_headers(uri: Uri, req_headers: Option<&HeaderMa
     // 4. Dynamic route template fallbacks
     // Providers: if /dashboard/providers/:id is not an exact pre-rendered file, serve the provider detail template
     if clean_path.starts_with("dashboard/providers/") {
-        if let Some(file) = Assets::get("dashboard/providers/custom.html").or_else(|| Assets::get("dashboard/providers/openai.html")) {
+        if let Some(file) = Assets::get("dashboard/providers/custom.html")
+            .or_else(|| Assets::get("dashboard/providers/openai.html"))
+        {
             return make_html_response(file.data, &deployment_header_val);
         }
     }
@@ -260,45 +285,71 @@ mod tests {
         // 1. Root / should return HTML
         let resp = static_handler("/".parse().unwrap()).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get("content-type").unwrap(), "text/html; charset=utf-8");
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "text/html; charset=utf-8"
+        );
 
         // 2. /dashboard should map to dashboard.html
         let resp = static_handler("/dashboard".parse().unwrap()).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get("content-type").unwrap(), "text/html; charset=utf-8");
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "text/html; charset=utf-8"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body_str = String::from_utf8_lossy(&body);
         assert!(body_str.contains("9Router") || body_str.contains("dashboard"));
 
         // 3. /dashboard/providers should map to dashboard/providers.html
         let resp = static_handler("/dashboard/providers".parse().unwrap()).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get("content-type").unwrap(), "text/html; charset=utf-8");
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "text/html; charset=utf-8"
+        );
 
         // 4. /dashboard/combos should map to dashboard/combos.html
         let resp = static_handler("/dashboard/combos".parse().unwrap()).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get("content-type").unwrap(), "text/html; charset=utf-8");
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "text/html; charset=utf-8"
+        );
 
         // 5. /login should map to login.html
         let resp = static_handler("/login".parse().unwrap()).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get("content-type").unwrap(), "text/html; charset=utf-8");
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "text/html; charset=utf-8"
+        );
 
         // 6. Unknown API route should 404 with JSON
         let resp = static_handler("/api/unknown".parse().unwrap()).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-        assert_eq!(resp.headers().get("content-type").unwrap(), "application/json");
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "application/json"
+        );
 
         // 7. Dynamic provider detail HTML
         let resp = static_handler("/dashboard/providers/openai".parse().unwrap()).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get("content-type").unwrap(), "text/html; charset=utf-8");
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "text/html; charset=utf-8"
+        );
 
         // 8. Dynamic provider detail RSC payload
         let resp = static_handler("/dashboard/providers/openai?_rsc=1".parse().unwrap()).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get("content-type").unwrap(), "text/x-component");
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "text/x-component"
+        );
 
         // 9. Percent-encoded chunk lookup for bracketed routes
         let bracketed_chunk = Assets::iter()
@@ -320,7 +371,10 @@ mod tests {
         // 9b. Profile page contains Rate Limiting & Quotas controls
         let resp = static_handler("/dashboard/profile".parse().unwrap()).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get("content-type").unwrap(), "text/html; charset=utf-8");
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "text/html; charset=utf-8"
+        );
 
         // 10. Deployment ID header injection
         let resp = static_handler("/dashboard".parse().unwrap()).await;

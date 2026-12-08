@@ -356,9 +356,7 @@ pub enum ClaudeBlock {
         cache_control: Option<serde_json::Value>,
     },
     #[serde(rename = "image")]
-    Image {
-        source: ClaudeImageSource,
-    },
+    Image { source: ClaudeImageSource },
     #[serde(rename = "tool_use")]
     ToolUse {
         id: String,
@@ -580,7 +578,10 @@ pub fn normalize_openai_strict_schema(schema: &serde_json::Value) -> serde_json:
             || obj.contains_key("properties");
         if is_object_type {
             if !obj.contains_key("additionalProperties") {
-                obj.insert("additionalProperties".to_string(), serde_json::Value::Bool(false));
+                obj.insert(
+                    "additionalProperties".to_string(),
+                    serde_json::Value::Bool(false),
+                );
             }
             if let Some(props) = obj.get("properties").and_then(|p| p.as_object()) {
                 let prop_keys: Vec<String> = props.keys().cloned().collect();
@@ -674,10 +675,7 @@ pub fn downgrade_json_schema_to_json_object(req: &mut ChatCompletionRequest) {
     }
 }
 
-pub fn apply_structured_output_mode(
-    req: &mut ChatCompletionRequest,
-    mode: StructuredOutputMode,
-) {
+pub fn apply_structured_output_mode(req: &mut ChatCompletionRequest, mode: StructuredOutputMode) {
     match mode {
         StructuredOutputMode::Passthrough => {
             // Preserve raw response schemas verbatim
@@ -856,13 +854,28 @@ pub fn repair_json_string(raw: &str) -> Result<String, String> {
             let mut in_s = false;
             let mut esc = false;
             for ch in fixed.chars() {
-                if esc { esc = false; continue; }
-                if ch == '\\' { if in_s { esc = true; } continue; }
-                if ch == '"' { in_s = !in_s; continue; }
+                if esc {
+                    esc = false;
+                    continue;
+                }
+                if ch == '\\' {
+                    if in_s {
+                        esc = true;
+                    }
+                    continue;
+                }
+                if ch == '"' {
+                    in_s = !in_s;
+                    continue;
+                }
                 if !in_s {
-                    if ch == '{' { s.push('}'); }
-                    else if ch == '[' { s.push(']'); }
-                    else if ch == '}' || ch == ']' { s.pop(); }
+                    if ch == '{' {
+                        s.push('}');
+                    } else if ch == '[' {
+                        s.push(']');
+                    } else if ch == '}' || ch == ']' {
+                        s.pop();
+                    }
                 }
             }
             while let Some(c) = s.pop() {
@@ -970,10 +983,9 @@ impl KiroToolCallRepairBuffer {
     }
 
     pub fn finalize_tool_call(&mut self, tool_id: &str) -> Result<ChatToolCall, ToolRepairError> {
-        let tool = self
-            .tools
-            .remove(tool_id)
-            .ok_or_else(|| ToolRepairError::InvalidTool(format!("Tool {} not found in buffer", tool_id)))?;
+        let tool = self.tools.remove(tool_id).ok_or_else(|| {
+            ToolRepairError::InvalidTool(format!("Tool {} not found in buffer", tool_id))
+        })?;
 
         self.buffered_bytes = self.buffered_bytes.saturating_sub(tool.input_bytes);
 
@@ -987,7 +999,10 @@ impl KiroToolCallRepairBuffer {
         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&final_arguments) {
             if tool.name == "tool_call" {
                 if let Some(actual_name) = parsed.get("name").and_then(|n| n.as_str()) {
-                    let inner_args = parsed.get("arguments").cloned().unwrap_or(serde_json::Value::Null);
+                    let inner_args = parsed
+                        .get("arguments")
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
                     let inner_args_str = if inner_args.is_string() {
                         inner_args.as_str().unwrap().to_string()
                     } else {
@@ -1113,10 +1128,7 @@ pub fn tail_only_cursor_messages(messages: &[ChatMessage]) -> Vec<ChatMessage> {
         .cloned()
         .collect();
 
-    let chat_messages: Vec<&ChatMessage> = messages
-        .iter()
-        .filter(|m| m.role != "system")
-        .collect();
+    let chat_messages: Vec<&ChatMessage> = messages.iter().filter(|m| m.role != "system").collect();
 
     if chat_messages.is_empty() {
         return system_messages;
@@ -1313,9 +1325,10 @@ pub fn openai_to_claude_request_with_mode(
             }
             "tool" => {
                 let tool_use_id = msg.tool_call_id.clone().unwrap_or_default();
-                let content_val = msg.content.as_ref().map(|c| {
-                    serde_json::Value::String(c.as_text())
-                });
+                let content_val = msg
+                    .content
+                    .as_ref()
+                    .map(|c| serde_json::Value::String(c.as_text()));
                 let b = vec![ClaudeBlock::ToolResult {
                     tool_use_id,
                     content: content_val,
@@ -1413,10 +1426,7 @@ pub fn openai_to_claude_request_with_mode(
         StopCondition::Multiple(vec_val) => vec_val.clone(),
     });
 
-    let max_tokens = req
-        .max_tokens
-        .or(req.max_completion_tokens)
-        .unwrap_or(4096);
+    let max_tokens = req.max_tokens.or(req.max_completion_tokens).unwrap_or(4096);
 
     ClaudeMessageRequest {
         model: req.model.clone(),
@@ -1829,14 +1839,20 @@ mod tests {
         let openai_req = claude_to_openai_request(&claude_req);
         assert_eq!(openai_req.model, "claude-3-5-sonnet");
         assert_eq!(openai_req.messages[0].role, "system");
-        assert_eq!(openai_req.messages[0].content.as_ref().unwrap().as_text(), "Be concise.");
+        assert_eq!(
+            openai_req.messages[0].content.as_ref().unwrap().as_text(),
+            "Be concise."
+        );
         assert_eq!(openai_req.messages[1].role, "user");
         assert_eq!(openai_req.messages[2].role, "assistant");
         let tc = openai_req.messages[2].tool_calls.as_ref().unwrap();
         assert_eq!(tc[0].id, "call_123");
         assert_eq!(tc[0].function.name, "get_weather");
         assert_eq!(openai_req.messages[3].role, "tool");
-        assert_eq!(openai_req.messages[3].tool_call_id.as_deref(), Some("call_123"));
+        assert_eq!(
+            openai_req.messages[3].tool_call_id.as_deref(),
+            Some("call_123")
+        );
 
         let tools = openai_req.tools.unwrap();
         assert_eq!(tools.len(), 1);
@@ -1867,8 +1883,14 @@ mod tests {
 
         let openai_resp = claude_to_openai_response(&claude_resp);
         assert_eq!(openai_resp.id, "chatcmpl-12345");
-        assert_eq!(openai_resp.choices[0].message.content.as_deref(), Some("Hello there!"));
-        assert_eq!(openai_resp.choices[0].finish_reason.as_deref(), Some("stop"));
+        assert_eq!(
+            openai_resp.choices[0].message.content.as_deref(),
+            Some("Hello there!")
+        );
+        assert_eq!(
+            openai_resp.choices[0].finish_reason.as_deref(),
+            Some("stop")
+        );
         assert_eq!(openai_resp.usage.as_ref().unwrap().prompt_tokens, 10);
         assert_eq!(openai_resp.usage.as_ref().unwrap().completion_tokens, 5);
 
@@ -1932,7 +1954,12 @@ mod tests {
 
         let nested = &normalized["properties"]["nested"];
         assert_eq!(nested["additionalProperties"], false);
-        assert!(nested["required"].as_array().unwrap().contains(&serde_json::json!("count")));
+        assert!(
+            nested["required"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("count"))
+        );
     }
 
     #[test]
@@ -1976,7 +2003,14 @@ mod tests {
         );
         assert_eq!(req_fallback.messages.len(), 2);
         assert_eq!(req_fallback.messages[0].role, "system");
-        assert!(req_fallback.messages[0].content.as_ref().unwrap().as_text().contains("strictly follows this JSON schema"));
+        assert!(
+            req_fallback.messages[0]
+                .content
+                .as_ref()
+                .unwrap()
+                .as_text()
+                .contains("strictly follows this JSON schema")
+        );
     }
 
     #[test]
@@ -1996,15 +2030,20 @@ mod tests {
             ..Default::default()
         };
 
-        let claude_req = openai_to_claude_request_with_mode(&req, StructuredOutputMode::Passthrough);
+        let claude_req =
+            openai_to_claude_request_with_mode(&req, StructuredOutputMode::Passthrough);
         assert!(claude_req.system.is_none());
         assert!(claude_req.metadata.is_some());
         let meta = claude_req.metadata.as_ref().unwrap();
         assert_eq!(meta["response_format"]["type"], "json_schema");
-        assert_eq!(meta["response_format"]["json_schema"]["name"], "supplier_schema");
+        assert_eq!(
+            meta["response_format"]["json_schema"]["name"],
+            "supplier_schema"
+        );
 
         // Convert back to openai
-        let back_openai = claude_to_openai_request_with_mode(&claude_req, StructuredOutputMode::Passthrough);
+        let back_openai =
+            claude_to_openai_request_with_mode(&claude_req, StructuredOutputMode::Passthrough);
         assert_eq!(back_openai.response_format.unwrap()["type"], "json_schema");
     }
 
@@ -2032,7 +2071,8 @@ mod tests {
         assert!(sys_text.contains("\"additionalProperties\": false"));
 
         // Fallback mode runs JSON schema conversion
-        let claude_fallback = openai_to_claude_request_with_mode(&req, StructuredOutputMode::Fallback);
+        let claude_fallback =
+            openai_to_claude_request_with_mode(&req, StructuredOutputMode::Fallback);
         let fallback_sys = claude_fallback.system.as_ref().unwrap().as_text();
         assert!(fallback_sys.contains("strictly follows this JSON schema"));
     }
@@ -2040,7 +2080,10 @@ mod tests {
     #[test]
     fn test_kiro_tool_call_repair_buffer_streaming_fragments() {
         let mut buffer = KiroToolCallRepairBuffer::new();
-        assert_eq!(buffer.max_bytes, DEFAULT_KIRO_TOOL_CALL_REPAIR_BUFFER_MAX_BYTES);
+        assert_eq!(
+            buffer.max_bytes,
+            DEFAULT_KIRO_TOOL_CALL_REPAIR_BUFFER_MAX_BYTES
+        );
         assert_eq!(buffer.buffered_bytes(), 0);
 
         // Feed fragments of a tool call
@@ -2059,7 +2102,8 @@ mod tests {
         let tool_call = buffer.finalize_tool_call("call_1").unwrap();
         assert_eq!(tool_call.id, "call_1");
         assert_eq!(tool_call.function.name, "get_stock");
-        let parsed: serde_json::Value = serde_json::from_str(&tool_call.function.arguments).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&tool_call.function.arguments).unwrap();
         assert_eq!(parsed["symbol"], "GOOG");
         assert_eq!(parsed["currency"], "USD");
         assert_eq!(buffer.buffered_bytes(), 0);
@@ -2160,7 +2204,14 @@ mod tests {
         assert_eq!(trimmed[0].role, "system");
         assert_eq!(trimmed[0].content.as_ref().unwrap().as_text(), "be helpful");
         assert_eq!(trimmed[1].role, "system");
-        assert!(trimmed[1].content.as_ref().unwrap().as_text().contains("94 messages trimmed"));
+        assert!(
+            trimmed[1]
+                .content
+                .as_ref()
+                .unwrap()
+                .as_text()
+                .contains("94 messages trimmed")
+        );
         assert_eq!(trimmed[2].role, "user");
         assert_eq!(trimmed[2].content.as_ref().unwrap().as_text(), "final ask");
 
@@ -2168,7 +2219,12 @@ mod tests {
         let re_trimmed = tail_only_cursor_messages(&trimmed);
         let note_count = re_trimmed
             .iter()
-            .filter(|m| m.content.as_ref().map(|c| c.as_text().contains("[9router]")).unwrap_or(false))
+            .filter(|m| {
+                m.content
+                    .as_ref()
+                    .map(|c| c.as_text().contains("[9router]"))
+                    .unwrap_or(false)
+            })
             .count();
         assert_eq!(note_count, 1);
     }
@@ -2178,9 +2234,15 @@ mod tests {
         let config = CursorRetryConfig::default();
         assert_eq!(config.max_retries, DEFAULT_CURSOR_EMPTY_TURN_MAX_RETRIES);
         assert_eq!(config.max_retries, 3);
-        assert_eq!(config.tail_only_threshold, DEFAULT_CURSOR_TAIL_ONLY_THRESHOLD);
+        assert_eq!(
+            config.tail_only_threshold,
+            DEFAULT_CURSOR_TAIL_ONLY_THRESHOLD
+        );
         assert_eq!(config.tail_only_threshold, 80);
-        assert_eq!(config.retry_delay_ms, DEFAULT_CURSOR_EMPTY_TURN_RETRY_DELAY_MS);
+        assert_eq!(
+            config.retry_delay_ms,
+            DEFAULT_CURSOR_EMPTY_TURN_RETRY_DELAY_MS
+        );
         assert_eq!(config.retry_delay_ms, 400);
 
         // Verification of threshold check

@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::db::Database;
 use crate::token_refresh::{
-    get_pacing_delay_ms, identify_expiring_tokens, refresh_oauth_token, TokenRefreshConfig,
+    TokenRefreshConfig, get_pacing_delay_ms, identify_expiring_tokens, refresh_oauth_token,
 };
 
 pub fn print_tokens_help() {
@@ -55,7 +55,10 @@ pub async fn run_tokens(args: &[String]) -> anyhow::Result<()> {
                 json_output = true;
             }
             other => {
-                eprintln!("Unknown option '{}'. Run '9r tokens --help' for usage.", other);
+                eprintln!(
+                    "Unknown option '{}'. Run '9r tokens --help' for usage.",
+                    other
+                );
                 return Ok(());
             }
         }
@@ -91,7 +94,10 @@ pub async fn run_tokens(args: &[String]) -> anyhow::Result<()> {
                 }))?
             );
         } else {
-            println!("\x1b[33m•\x1b[0m Database not found at {}. Start 9Router or specify DATA_DIR.", db_path.display());
+            println!(
+                "\x1b[33m•\x1b[0m Database not found at {}. Start 9Router or specify DATA_DIR.",
+                db_path.display()
+            );
         }
         return Ok(());
     }
@@ -163,11 +169,16 @@ pub async fn run_tokens(args: &[String]) -> anyhow::Result<()> {
     }
 
     println!("\n9Router OAuth Token Lifecycle Status:");
-    println!("Scan buffer window: {} seconds (5 minutes)", config.expiry_buffer_secs);
+    println!(
+        "Scan buffer window: {} seconds (5 minutes)",
+        config.expiry_buffer_secs
+    );
     println!("Database: {}\n", db_path.display());
 
     if expiring.is_empty() {
-        println!("\x1b[32m✔\x1b[0m All OAuth connection tokens are healthy (none expiring within 5 minutes).");
+        println!(
+            "\x1b[32m✔\x1b[0m All OAuth connection tokens are healthy (none expiring within 5 minutes)."
+        );
         if !show_all {
             println!("  (Run '9r tokens --all' to inspect all OAuth connections)\n");
             return Ok(());
@@ -186,7 +197,11 @@ pub async fn run_tokens(args: &[String]) -> anyhow::Result<()> {
         } else {
             "\x1b[33mEXPIRING SOON\x1b[0m"
         };
-        let email = cand.email.as_deref().or(cand.name.as_deref()).unwrap_or("-");
+        let email = cand
+            .email
+            .as_deref()
+            .or(cand.name.as_deref())
+            .unwrap_or("-");
         let exp_str = match cand.seconds_until_expiry {
             Some(s) if s < 0 => format!("expired {}s ago", -s),
             Some(s) => format!("in {}s", s),
@@ -202,7 +217,11 @@ pub async fn run_tokens(args: &[String]) -> anyhow::Result<()> {
     if show_all {
         for conn in &connections {
             if !expiring.iter().any(|c| c.connection_id == conn.id) {
-                let email = conn.email.as_deref().or(conn.name.as_deref()).unwrap_or("-");
+                let email = conn
+                    .email
+                    .as_deref()
+                    .or(conn.name.as_deref())
+                    .unwrap_or("-");
                 let status = if conn.is_active {
                     "\x1b[32mACTIVE\x1b[0m"
                 } else {

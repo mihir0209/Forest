@@ -3,7 +3,13 @@ pub(crate) fn valid_magic(format: &str, bytes: &[u8]) -> bool {
         "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
         "jpg" | "jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
         "webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-        "mp3" => bytes.starts_with(b"ID3") || bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0 && bytes[1] & 0x06 != 0,
+        "mp3" => {
+            bytes.starts_with(b"ID3")
+                || bytes.len() >= 2
+                    && bytes[0] == 0xff
+                    && bytes[1] & 0xe0 == 0xe0
+                    && bytes[1] & 0x06 != 0
+        }
         "wav" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE",
         "flac" => bytes.starts_with(b"fLaC"),
         "aac" => bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] & 0xf6 == 0xf0,

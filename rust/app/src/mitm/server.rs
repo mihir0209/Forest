@@ -17,20 +17,16 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_rustls::TlsAcceptor;
 
-use super::ca::{create_mitm_server_config, CertificateAuthority, COMMON_TARGET_HOSTS};
+use super::ca::{COMMON_TARGET_HOSTS, CertificateAuthority, create_mitm_server_config};
 
 pub type ResponseBody = BoxBody<Bytes, anyhow::Error>;
 
 pub fn empty_body() -> ResponseBody {
-    Full::new(Bytes::new())
-        .map_err(|e| match e {})
-        .boxed()
+    Full::new(Bytes::new()).map_err(|e| match e {}).boxed()
 }
 
 pub fn bytes_body(bytes: Bytes) -> ResponseBody {
-    Full::new(bytes)
-        .map_err(|e| match e {})
-        .boxed()
+    Full::new(bytes).map_err(|e| match e {}).boxed()
 }
 
 pub fn json_response(status: StatusCode, value: serde_json::Value) -> Response<ResponseBody> {
@@ -114,10 +110,7 @@ impl TargetTool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteDecision {
     /// Forward to 9router at the target path
-    ForwardToRouter {
-        target_path: String,
-        is_chat: bool,
-    },
+    ForwardToRouter { target_path: String, is_chat: bool },
     /// Direct upstream passthrough (e.g. Antigravity tab autocomplete, non-chat paths)
     PassthroughUpstream {
         host: String,
@@ -132,7 +125,9 @@ pub fn extract_model_from_request(url: &str, body: &[u8]) -> Option<String> {
     // 1. Try URL path: e.g. /models/gemini-pro:streamGenerateContent
     if let Some(pos) = url.find("/models/") {
         let sub = &url[pos + 8..];
-        let end = sub.find(|c: char| c == '/' || c == ':' || c == '?').unwrap_or(sub.len());
+        let end = sub
+            .find(|c: char| c == '/' || c == ':' || c == '?')
+            .unwrap_or(sub.len());
         let m = &sub[..end];
         if !m.is_empty() {
             return Some(m.to_string());
@@ -190,15 +185,16 @@ pub fn classify_mitm_request(
                 is_chat: path_and_query.starts_with("/v1/chat/completions"),
             }
         }
-        Some(TargetTool::Anthropic) => {
-            RouteDecision::ForwardToRouter {
-                target_path: path_and_query.to_string(),
-                is_chat: path_and_query.starts_with("/v1/messages"),
-            }
-        }
+        Some(TargetTool::Anthropic) => RouteDecision::ForwardToRouter {
+            target_path: path_and_query.to_string(),
+            is_chat: path_and_query.starts_with("/v1/messages"),
+        },
         Some(TargetTool::Cursor) => {
             // Cursor IDE requests
-            if path_and_query.contains("/Run") || path_and_query.contains("/RunSSE") || path_and_query.contains("/BidiAppend") {
+            if path_and_query.contains("/Run")
+                || path_and_query.contains("/RunSSE")
+                || path_and_query.contains("/BidiAppend")
+            {
                 RouteDecision::ForwardToRouter {
                     target_path: "/v1/chat/completions".to_string(),
                     is_chat: true,
@@ -267,12 +263,10 @@ pub fn classify_mitm_request(
                 }
             }
         }
-        Some(TargetTool::Cloudflare) => {
-            RouteDecision::ForwardToRouter {
-                target_path: "/v1/chat/completions".to_string(),
-                is_chat: true,
-            }
-        }
+        Some(TargetTool::Cloudflare) => RouteDecision::ForwardToRouter {
+            target_path: "/v1/chat/completions".to_string(),
+            is_chat: true,
+        },
         Some(TargetTool::Other(_)) | None => {
             if path_and_query.starts_with("/v1/") {
                 RouteDecision::ForwardToRouter {
@@ -320,13 +314,17 @@ impl MitmServer {
     {
         let port = self.config.port;
         let addr = SocketAddr::from(([0, 0, 0, 0], port));
-        let listener = TcpListener::bind(addr).await
+        let listener = TcpListener::bind(addr)
+            .await
             .with_context(|| format!("Failed to bind MITM interceptor on {}", addr))?;
 
         let server_config = create_mitm_server_config(Arc::clone(&self.ca))?;
         let tls_acceptor = TlsAcceptor::from(Arc::new(server_config));
 
-        tracing::info!("🚀 9Router Native MITM TLS interceptor listening on https://0.0.0.0:{}", port);
+        tracing::info!(
+            "🚀 9Router Native MITM TLS interceptor listening on https://0.0.0.0:{}",
+            port
+        );
 
         let (shutdown_tx, _) = broadcast::channel(1);
         let mut shutdown_rx = shutdown_tx.subscribe();
@@ -403,7 +401,12 @@ impl MitmServer {
         parts: hyper::http::request::Parts,
         body_bytes: Bytes,
     ) -> Result<Response<ResponseBody>> {
-        let path_and_query = parts.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/").to_string();
+        let path_and_query = parts
+            .uri
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .unwrap_or("/")
+            .to_string();
 
         // 1. Health check probe
         if path_and_query == "/_mitm_health" {
@@ -428,7 +431,15 @@ impl MitmServer {
         let is_internal = parts.headers.contains_key("x-request-source")
             || parts.headers.contains_key("x-9router-internal");
         if is_internal {
-            return self.passthrough_upstream(&host, &path_and_query, parts.method, parts.headers, body_bytes).await;
+            return self
+                .passthrough_upstream(
+                    &host,
+                    &path_and_query,
+                    parts.method,
+                    parts.headers,
+                    body_bytes,
+                )
+                .await;
         }
 
         // 3. Classify route
@@ -439,11 +450,25 @@ impl MitmServer {
                 let info = serde_json::json!({ "ok": true, "engine": "rust" });
                 Ok(json_response(StatusCode::OK, info))
             }
-            RouteDecision::ForwardToRouter { target_path, is_chat: _ } => {
-                self.forward_to_9router(&target_path, parts.method, parts.headers, body_bytes).await
+            RouteDecision::ForwardToRouter {
+                target_path,
+                is_chat: _,
+            } => {
+                self.forward_to_9router(&target_path, parts.method, parts.headers, body_bytes)
+                    .await
             }
-            RouteDecision::PassthroughUpstream { host: target_host, path_and_query: target_pq } => {
-                self.passthrough_upstream(&target_host, &target_pq, parts.method, parts.headers, body_bytes).await
+            RouteDecision::PassthroughUpstream {
+                host: target_host,
+                path_and_query: target_pq,
+            } => {
+                self.passthrough_upstream(
+                    &target_host,
+                    &target_pq,
+                    parts.method,
+                    parts.headers,
+                    body_bytes,
+                )
+                .await
             }
         }
     }
@@ -456,7 +481,11 @@ impl MitmServer {
         headers: hyper::HeaderMap,
         body_bytes: Bytes,
     ) -> Result<Response<ResponseBody>> {
-        let router_url = format!("{}{}", self.config.router_base.trim_end_matches('/'), target_path);
+        let router_url = format!(
+            "{}{}",
+            self.config.router_base.trim_end_matches('/'),
+            target_path
+        );
 
         let mut req_builder = self.http_client.request(method, &router_url);
 
@@ -488,7 +517,11 @@ impl MitmServer {
         let res = match req_builder.send().await {
             Ok(r) => r,
             Err(e) => {
-                tracing::error!("Failed to forward request to 9router at {}: {}", router_url, e);
+                tracing::error!(
+                    "Failed to forward request to 9router at {}: {}",
+                    router_url,
+                    e
+                );
                 return Ok(json_response(
                     StatusCode::BAD_GATEWAY,
                     serde_json::json!({
@@ -512,7 +545,10 @@ impl MitmServer {
             resp_builder = resp_builder.header(name.as_str(), val.as_bytes());
         }
 
-        let stream = res.bytes_stream().map_ok(Frame::data).map_err(|e| anyhow::anyhow!(e));
+        let stream = res
+            .bytes_stream()
+            .map_ok(Frame::data)
+            .map_err(|e| anyhow::anyhow!(e));
         let boxed_stream: ResponseBody = StreamBody::new(stream).boxed();
         Ok(resp_builder.body(boxed_stream)?)
     }
@@ -533,7 +569,11 @@ impl MitmServer {
 
         for (name, val) in headers.iter() {
             let key = name.as_str().to_lowercase();
-            if key == "host" || key == "connection" || key == "transfer-encoding" || key == "content-length" {
+            if key == "host"
+                || key == "connection"
+                || key == "transfer-encoding"
+                || key == "content-length"
+            {
                 continue;
             }
             req_builder = req_builder.header(name.as_str(), val.as_bytes());
@@ -563,7 +603,10 @@ impl MitmServer {
             resp_builder = resp_builder.header(name.as_str(), val.as_bytes());
         }
 
-        let stream = res.bytes_stream().map_ok(Frame::data).map_err(|e| anyhow::anyhow!(e));
+        let stream = res
+            .bytes_stream()
+            .map_ok(Frame::data)
+            .map_err(|e| anyhow::anyhow!(e));
         let boxed_stream: ResponseBody = StreamBody::new(stream).boxed();
         Ok(resp_builder.body(boxed_stream)?)
     }
@@ -579,14 +622,38 @@ mod tests {
 
     #[test]
     fn test_target_tool_from_host() {
-        assert_eq!(TargetTool::from_host("api.openai.com"), Some(TargetTool::OpenAI));
-        assert_eq!(TargetTool::from_host("api.openai.com:443"), Some(TargetTool::OpenAI));
-        assert_eq!(TargetTool::from_host("api.anthropic.com"), Some(TargetTool::Anthropic));
-        assert_eq!(TargetTool::from_host("api2.cursor.sh"), Some(TargetTool::Cursor));
-        assert_eq!(TargetTool::from_host("cloudcode-pa.googleapis.com"), Some(TargetTool::Antigravity));
-        assert_eq!(TargetTool::from_host("daily-cloudcode-pa.googleapis.com"), Some(TargetTool::Antigravity));
-        assert_eq!(TargetTool::from_host("runtime.us-east-1.kiro.dev"), Some(TargetTool::Kiro));
-        assert_eq!(TargetTool::from_host("gateway.ai.cloudflare.com"), Some(TargetTool::Cloudflare));
+        assert_eq!(
+            TargetTool::from_host("api.openai.com"),
+            Some(TargetTool::OpenAI)
+        );
+        assert_eq!(
+            TargetTool::from_host("api.openai.com:443"),
+            Some(TargetTool::OpenAI)
+        );
+        assert_eq!(
+            TargetTool::from_host("api.anthropic.com"),
+            Some(TargetTool::Anthropic)
+        );
+        assert_eq!(
+            TargetTool::from_host("api2.cursor.sh"),
+            Some(TargetTool::Cursor)
+        );
+        assert_eq!(
+            TargetTool::from_host("cloudcode-pa.googleapis.com"),
+            Some(TargetTool::Antigravity)
+        );
+        assert_eq!(
+            TargetTool::from_host("daily-cloudcode-pa.googleapis.com"),
+            Some(TargetTool::Antigravity)
+        );
+        assert_eq!(
+            TargetTool::from_host("runtime.us-east-1.kiro.dev"),
+            Some(TargetTool::Kiro)
+        );
+        assert_eq!(
+            TargetTool::from_host("gateway.ai.cloudflare.com"),
+            Some(TargetTool::Cloudflare)
+        );
         assert_eq!(TargetTool::from_host("unknown.domain.org"), None);
     }
 
@@ -616,10 +683,22 @@ mod tests {
 
     #[test]
     fn test_is_antigravity_tab_autocomplete() {
-        assert!(is_antigravity_tab_autocomplete(Some("tab_flash_lite_preview"), "/streamGenerateContent"));
-        assert!(is_antigravity_tab_autocomplete(Some("tab-jump-model"), "/streamGenerateContent"));
-        assert!(is_antigravity_tab_autocomplete(None, "/v1/tab_jump:streamGenerateContent"));
-        assert!(!is_antigravity_tab_autocomplete(Some("gemini-3.8-flash-high"), "/streamGenerateContent"));
+        assert!(is_antigravity_tab_autocomplete(
+            Some("tab_flash_lite_preview"),
+            "/streamGenerateContent"
+        ));
+        assert!(is_antigravity_tab_autocomplete(
+            Some("tab-jump-model"),
+            "/streamGenerateContent"
+        ));
+        assert!(is_antigravity_tab_autocomplete(
+            None,
+            "/v1/tab_jump:streamGenerateContent"
+        ));
+        assert!(!is_antigravity_tab_autocomplete(
+            Some("gemini-3.8-flash-high"),
+            "/streamGenerateContent"
+        ));
     }
 
     #[test]
@@ -632,7 +711,12 @@ mod tests {
 
         // OpenAI chat
         assert_eq!(
-            classify_mitm_request("api.openai.com", "/v1/chat/completions", &Method::POST, b"{}"),
+            classify_mitm_request(
+                "api.openai.com",
+                "/v1/chat/completions",
+                &Method::POST,
+                b"{}"
+            ),
             RouteDecision::ForwardToRouter {
                 target_path: "/v1/chat/completions".to_string(),
                 is_chat: true,
@@ -688,13 +772,13 @@ mod tests {
         };
         let server = MitmServer::new(config, Arc::new(ca));
 
-        let req = Request::builder()
-            .uri("/_mitm_health")
-            .body(())
-            .unwrap();
+        let req = Request::builder().uri("/_mitm_health").body(()).unwrap();
         let (parts, _) = req.into_parts();
 
-        let resp = server.handle_request_parts(parts, Bytes::new()).await.unwrap();
+        let resp = server
+            .handle_request_parts(parts, Bytes::new())
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
         let _ = std::fs::remove_dir_all(&mitm_dir);

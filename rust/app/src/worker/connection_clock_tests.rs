@@ -11,7 +11,9 @@ fn delayed_assignment_uses_durable_expiry_instead_of_a_fresh_duration() {
     let expiry = (master() + chrono::Duration::seconds(20)).to_rfc3339();
     let deadline = auth_sent + Duration::from_secs(60);
     assert_eq!(
-        clock.assignment_lease_at(&expiry, deadline, auth_sent + Duration::from_secs(12)).unwrap(),
+        clock
+            .assignment_lease_at(&expiry, deadline, auth_sent + Duration::from_secs(12))
+            .unwrap(),
         auth_sent + Duration::from_secs(20),
         "delayed assignment cannot extend the durable reservation"
     );
@@ -23,7 +25,16 @@ fn delayed_assignment_cannot_revive_an_expired_durable_lease() {
     let clock = SessionClock::new(&master().to_rfc3339(), auth_sent).unwrap();
     let expiry = (master() + chrono::Duration::seconds(20)).to_rfc3339();
     for elapsed in [20, 21, 25, 40] {
-        assert!(clock.assignment_lease_at(&expiry, auth_sent + Duration::from_secs(60), auth_sent + Duration::from_secs(elapsed)).is_err(), "expired assignment must fail closed at session second {elapsed}");
+        assert!(
+            clock
+                .assignment_lease_at(
+                    &expiry,
+                    auth_sent + Duration::from_secs(60),
+                    auth_sent + Duration::from_secs(elapsed)
+                )
+                .is_err(),
+            "expired assignment must fail closed at session second {elapsed}"
+        );
     }
 }
 
@@ -91,11 +102,7 @@ fn delayed_auth_and_frames_cannot_restart_the_absolute_lease_budget() {
     }
     assert!(
         clock
-            .assignment_lease_at(
-                &expires,
-                job_deadline,
-                auth_sent + Duration::from_secs(25)
-            )
+            .assignment_lease_at(&expires, job_deadline, auth_sent + Duration::from_secs(25))
             .is_err()
     );
     assert_eq!(

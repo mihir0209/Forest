@@ -8,28 +8,28 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::{
+    Json, Router,
     body::Body,
     extract::{Path as AxumPath, Query, State},
-    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header},
     response::{
-        sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
     },
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{DateTime, Local, TimeZone, Utc};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
 use tokio::process::{ChildStdin, Command as TokioCommand};
-use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use crate::auth::verify_internal_auth;
 use crate::cli::daemon::DaemonManager;
 use crate::proxy_pools::generate_uuid;
-use crate::routes::{options_handler, AppState};
+use crate::routes::{AppState, options_handler};
 
 // ============================================================================
 // Shared Constants & Helpers
@@ -73,11 +73,22 @@ fn extended_bin_dirs() -> Vec<PathBuf> {
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             for py in ["Python313", "Python312", "Python311", "Python310"] {
-                dirs.push(PathBuf::from(&local).join("Programs").join("Python").join(py).join("Scripts"));
+                dirs.push(
+                    PathBuf::from(&local)
+                        .join("Programs")
+                        .join("Python")
+                        .join(py)
+                        .join("Scripts"),
+                );
             }
         }
         if let Ok(app) = std::env::var("APPDATA") {
-            dirs.push(PathBuf::from(&app).join("Python").join("Python313").join("Scripts"));
+            dirs.push(
+                PathBuf::from(&app)
+                    .join("Python")
+                    .join("Python313")
+                    .join("Scripts"),
+            );
             dirs.push(PathBuf::from(&app).join("npm"));
         }
         if let Ok(pf) = std::env::var("ProgramFiles") {
@@ -346,8 +357,13 @@ pub fn is_loopback_headroom_url(raw: &str) -> bool {
     let Some(host) = parsed.host_str() else {
         return false;
     };
-    let clean = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
-    matches!(clean.as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
+    let clean = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    matches!(
+        clean.as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "0.0.0.0"
+    )
 }
 
 fn find_headroom_binary() -> Option<String> {
@@ -356,8 +372,7 @@ fn find_headroom_binary() -> Option<String> {
     #[cfg(not(windows))]
     let names = ["headroom"];
 
-    find_binary_in_dirs(&names, &extended_bin_dirs())
-        .map(|p| p.to_string_lossy().to_string())
+    find_binary_in_dirs(&names, &extended_bin_dirs()).map(|p| p.to_string_lossy().to_string())
 }
 
 fn parse_python_version(output: &str) -> Option<(u32, u32)> {
@@ -499,7 +514,13 @@ fn get_installed_headroom_extras_blocking(python: Option<&str>) -> HeadroomExtra
     };
     let Ok(out) = run_sync_with_timeout(
         Path::new(py),
-        &["-m", "pip", "list", "--format=json", "--disable-pip-version-check"],
+        &[
+            "-m",
+            "pip",
+            "list",
+            "--format=json",
+            "--disable-pip-version-check",
+        ],
         Duration::from_millis(HEADROOM_PIP_TIMEOUT_MS),
     ) else {
         return HeadroomExtrasStatus::default();
@@ -588,7 +609,11 @@ async fn start_headroom_proxy_with_binary(
         )
     })?;
 
-    let safe_port = if port > 0 { port } else { HEADROOM_DEFAULT_PORT };
+    let safe_port = if port > 0 {
+        port
+    } else {
+        HEADROOM_DEFAULT_PORT
+    };
     let args = headroom_proxy_args(safe_port, code_aware, kompress);
 
     let mut cmd = TokioCommand::new(&binary);
@@ -773,10 +798,7 @@ pub async fn headroom_status_handler(
     .into_response()
 }
 
-pub async fn headroom_start_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn headroom_start_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
         return resp;
     }
@@ -812,10 +834,7 @@ pub async fn headroom_start_handler(
     }
 }
 
-pub async fn headroom_stop_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn headroom_stop_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
         return resp;
     }
@@ -1005,7 +1024,10 @@ pub async fn headroom_extras_post_handler(
             let code_val = st.code().unwrap_or(-1);
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("pip install exited with code={} — see headroom/install.log", code_val),
+                format!(
+                    "pip install exited with code={} — see headroom/install.log",
+                    code_val
+                ),
                 Some("INSTALL_FAILED"),
             )
         }
@@ -1111,7 +1133,10 @@ pub async fn headroom_extras_delete_handler(
             let code_val = st.code().unwrap_or(-1);
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("pip uninstall exited with code={} — see headroom/install.log", code_val),
+                format!(
+                    "pip uninstall exited with code={} — see headroom/install.log",
+                    code_val
+                ),
                 Some("UNINSTALL_FAILED"),
             )
         }
@@ -1187,7 +1212,9 @@ async fn headroom_proxy_inner(
     let target_is_loopback = target
         .host_str()
         .map(|h| {
-            let clean = h.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+            let clean = h
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_ascii_lowercase();
             matches!(clean.as_str(), "localhost" | "127.0.0.1" | "::1")
         })
         .unwrap_or(false);
@@ -1200,8 +1227,8 @@ async fn headroom_proxy_inner(
         Err(e) => return json_error_simple(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
 
-    let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
-        .unwrap_or(reqwest::Method::GET);
+    let req_method =
+        reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
     let mut req_builder = client.request(req_method, target.clone());
 
     let mut fwd_headers = reqwest::header::HeaderMap::new();
@@ -1231,8 +1258,8 @@ async fn headroom_proxy_inner(
         Err(e) => return json_error_simple(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
 
-    let status = StatusCode::from_u16(upstream.status().as_u16())
-        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
 
     let mut resp_headers = HeaderMap::new();
     for (name, value) in upstream.headers() {
@@ -1266,9 +1293,9 @@ async fn headroom_proxy_inner(
         return (status, resp_headers, rewritten).into_response();
     }
 
-    let stream = upstream.bytes_stream().map(|res| {
-        res.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
-    });
+    let stream = upstream
+        .bytes_stream()
+        .map(|res| res.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string())));
     (status, resp_headers, Body::from_stream(stream)).into_response()
 }
 
@@ -1379,7 +1406,11 @@ pub fn get_pxpipe_install_info(dir: &Path) -> PxpipeInstallInfo {
     let version = fs::read_to_string(&pkg_json)
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(|s| s.to_string()));
+        .and_then(|v| {
+            v.get("version")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+        });
 
     PxpipeInstallInfo {
         installed: true,
@@ -1498,7 +1529,8 @@ if (typeof mod.transformAnthropicMessages !== "function") {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 None,
                 if err_msg.is_empty() {
-                    "installed pxpipe package does not export transformAnthropicMessages".to_string()
+                    "installed pxpipe package does not export transformAnthropicMessages"
+                        .to_string()
                 } else {
                     err_msg
                 },
@@ -1560,7 +1592,11 @@ console.log(JSON.stringify({ ok: true, reason: result.reason || "ok" }));
         .lines()
         .rev()
         .find_map(|l| serde_json::from_str::<Value>(l).ok())
-        .and_then(|v| v.get("reason").and_then(|r| r.as_str()).map(|s| s.to_string()))
+        .and_then(|v| {
+            v.get("reason")
+                .and_then(|r| r.as_str())
+                .map(|s| s.to_string())
+        })
         .unwrap_or_else(|| "ok".to_string());
 
     Ok((reason, started.elapsed().as_millis() as u64))
@@ -1576,9 +1612,8 @@ async fn install_pxpipe_in_dir(dir: &Path) -> Result<PxpipeInstallInfo, SidecarE
         ));
     };
 
-    fs::create_dir_all(dir).map_err(|e| {
-        SidecarError::new(StatusCode::INTERNAL_SERVER_ERROR, None, e.to_string())
-    })?;
+    fs::create_dir_all(dir)
+        .map_err(|e| SidecarError::new(StatusCode::INTERNAL_SERVER_ERROR, None, e.to_string()))?;
     let pkg_json = dir.join("package.json");
     if !pkg_json.exists() {
         let init_pkg = serde_json::to_string_pretty(&json!({
@@ -1597,7 +1632,9 @@ async fn install_pxpipe_in_dir(dir: &Path) -> Result<PxpipeInstallInfo, SidecarE
             .create(true)
             .append(true)
             .open(pxpipe_install_log(dir))
-            .map_err(|e| SidecarError::new(StatusCode::INTERNAL_SERVER_ERROR, None, e.to_string()))?;
+            .map_err(|e| {
+                SidecarError::new(StatusCode::INTERNAL_SERVER_ERROR, None, e.to_string())
+            })?;
         let _ = writeln!(
             log_file,
             "\n[{}] npm install {}@latest",
@@ -1613,7 +1650,13 @@ async fn install_pxpipe_in_dir(dir: &Path) -> Result<PxpipeInstallInfo, SidecarE
 
         let pkg_spec = format!("{}@latest", PXPIPE_PACKAGE);
         let mut child = TokioCommand::new(&npm_bin)
-            .args(["install", &pkg_spec, "--no-audit", "--no-fund", "--omit=dev"])
+            .args([
+                "install",
+                &pkg_spec,
+                "--no-audit",
+                "--no-fund",
+                "--omit=dev",
+            ])
             .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(Stdio::from(out_fd))
@@ -1822,9 +1865,18 @@ impl PxpipeWindowTotals {
         let reason = ev.get("reason").and_then(|v| v.as_str()).unwrap_or("");
         if applied {
             self.compressed += 1;
-            self.tokens_before_est += ev.get("tokensBeforeEst").and_then(|v| v.as_u64()).unwrap_or(0);
-            self.tokens_after_est += ev.get("tokensAfterEst").and_then(|v| v.as_u64()).unwrap_or(0);
-            self.tokens_saved_est += ev.get("tokensSavedEst").and_then(|v| v.as_u64()).unwrap_or(0);
+            self.tokens_before_est += ev
+                .get("tokensBeforeEst")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            self.tokens_after_est += ev
+                .get("tokensAfterEst")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            self.tokens_saved_est += ev
+                .get("tokensSavedEst")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
             self.images_generated += ev.get("imageCount").and_then(|v| v.as_u64()).unwrap_or(0);
             self.compression_time_ms += ev.get("durationMs").and_then(|v| v.as_u64()).unwrap_or(0);
         } else if reason == "transform_error" || reason == "timeout" {
@@ -1926,8 +1978,10 @@ fn compute_pxpipe_stats(dir: &Path, timeline_days: usize, recent_limit: usize) -
             bucket.requests += 1;
             if ev.get("applied").and_then(|v| v.as_bool()).unwrap_or(false) {
                 bucket.compressed += 1;
-                bucket.tokens_saved_est +=
-                    ev.get("tokensSavedEst").and_then(|v| v.as_u64()).unwrap_or(0);
+                bucket.tokens_saved_est += ev
+                    .get("tokensSavedEst")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
             }
         }
     }
@@ -1963,10 +2017,7 @@ fn compute_pxpipe_stats(dir: &Path, timeline_days: usize, recent_limit: usize) -
     })
 }
 
-pub async fn pxpipe_install_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn pxpipe_install_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
         return resp;
     }
@@ -1988,10 +2039,7 @@ pub async fn pxpipe_install_handler(
     .into_response()
 }
 
-pub async fn pxpipe_start_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn pxpipe_start_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
         return resp;
     }
@@ -2022,10 +2070,7 @@ pub async fn pxpipe_start_handler(
     Json(get_pxpipe_status_json(&dir)).into_response()
 }
 
-pub async fn pxpipe_stop_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn pxpipe_stop_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
         return resp;
     }
@@ -2039,10 +2084,7 @@ pub async fn pxpipe_stop_handler(
     Json(status).into_response()
 }
 
-pub async fn pxpipe_restart_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn pxpipe_restart_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
         return resp;
     }
@@ -2055,10 +2097,7 @@ pub async fn pxpipe_restart_handler(
     Json(get_pxpipe_status_json(&dir)).into_response()
 }
 
-pub async fn pxpipe_health_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn pxpipe_health_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
         return resp;
     }
@@ -2108,10 +2147,7 @@ pub async fn pxpipe_stats_handler(
     Json(compute_pxpipe_stats(&dir, 30, recent_limit)).into_response()
 }
 
-pub async fn pxpipe_status_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn pxpipe_status_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
         return resp;
     }
@@ -2406,7 +2442,12 @@ impl McpBridgeRegistry {
     }
 
     pub fn default_registry() -> Self {
-        Self::new(LOCAL_STDIO_PLUGINS.iter().map(McpPluginSpec::from).collect())
+        Self::new(
+            LOCAL_STDIO_PLUGINS
+                .iter()
+                .map(McpPluginSpec::from)
+                .collect(),
+        )
     }
 
     pub fn find_plugin(&self, name: &str) -> Option<McpPluginSpec> {
@@ -2414,7 +2455,10 @@ impl McpBridgeRegistry {
     }
 
     fn get_or_spawn(&self, name: &str) -> Result<Arc<McpBridgeEntry>, String> {
-        let mut guard = self.entries.lock().map_err(|_| "bridge lock poisoned".to_string())?;
+        let mut guard = self
+            .entries
+            .lock()
+            .map_err(|_| "bridge lock poisoned".to_string())?;
         if let Some(existing) = guard.get(name) {
             if existing.alive.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(Arc::clone(existing));
@@ -2543,7 +2587,9 @@ impl McpBridgeRegistry {
             false
         };
         if empty {
-            entry.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+            entry
+                .alive
+                .store(false, std::sync::atomic::Ordering::SeqCst);
             if let Ok(mut k) = entry.child_kill.lock() {
                 if let Some(tx) = k.take() {
                     let _ = tx.send(());
@@ -2672,10 +2718,7 @@ async fn mcp_message_with_registry(
     body_bytes: axum::body::Bytes,
 ) -> Response {
     if registry.find_plugin(&plugin).is_none() {
-        return json_error_simple(
-            StatusCode::NOT_FOUND,
-            format!("Unknown plugin: {}", plugin),
-        );
+        return json_error_simple(StatusCode::NOT_FOUND, format!("Unknown plugin: {}", plugin));
     }
 
     let body: Value = match serde_json::from_slice(&body_bytes) {
@@ -2883,7 +2926,9 @@ mod tests {
         assert!(is_loopback_headroom_url("http://localhost:8787"));
         assert!(is_loopback_headroom_url("http://127.0.0.1:8787"));
         assert!(is_loopback_headroom_url("http://[::1]:8787"));
-        assert!(!is_loopback_headroom_url("https://headroom.example.com:8787"));
+        assert!(!is_loopback_headroom_url(
+            "https://headroom.example.com:8787"
+        ));
         assert!(!is_loopback_headroom_url("not-a-url"));
 
         assert_eq!(parse_port_from_url("http://localhost:9123"), Some(9123));
@@ -2955,7 +3000,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let status_json: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(status_json["url"], "http://localhost:8787");
         assert!(status_json["managedPid"].is_null());
@@ -2974,7 +3021,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::CONFLICT);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let stop_json: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(stop_json["stopped"], false);
         assert_eq!(stop_json["reason"], "not_running");
@@ -2996,7 +3045,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let ext_json: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(ext_json["code"], "EXTERNAL_PROXY");
 
@@ -3029,7 +3080,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let log_json: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(log_json["log"], "line1\nline2");
     }
@@ -3124,7 +3177,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let echo_json: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(echo_json["echo"], "hello-headroom");
         assert_eq!(echo_json["hasAuth"], true);
@@ -3143,7 +3198,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let err_json: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(err_json["error"].as_str().is_some());
     }
@@ -3168,7 +3225,9 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let status_json: Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(status_json["installed"], false);
@@ -3196,7 +3255,9 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::CONFLICT);
         let err_json: Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(err_json["code"], "NOT_INSTALLED");
@@ -3215,7 +3276,9 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let health_json: Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(health_json["healthy"], false);
@@ -3261,7 +3324,9 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let logs_json: Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(logs_json["installLog"], "npm line 1\nnpm line 2");
@@ -3282,7 +3347,9 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let stats_json: Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(stats_json["windows"]["all"]["requests"], 2);
@@ -3306,7 +3373,9 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let stop_json: Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(stop_json["stopped"], false);
@@ -3341,7 +3410,9 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let started_json: Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(started_json["installed"], true);
@@ -3361,7 +3432,9 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let health_ok: Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(health_ok["healthy"], true);
@@ -3391,7 +3464,9 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let stopped_json: Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(stopped_json["stopped"], true);
@@ -3446,13 +3521,17 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let err_json: Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
-        assert!(err_json["error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("Bridge not running: browsermcp"));
+        assert!(
+            err_json["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Bridge not running: browsermcp")
+        );
 
         // 3. Full Axum SSE + POST /message roundtrip using an isolated stdio echo plugin
         let registry = Arc::new(McpBridgeRegistry::new(vec![McpPluginSpec {
@@ -3474,17 +3553,21 @@ mod tests {
                     let r = Arc::clone(&reg_sse_get);
                     async move { mcp_sse_with_registry(r, plugin, None).await }
                 })
-                .post(move |AxumPath(plugin): AxumPath<String>, body: axum::body::Bytes| {
-                    let r = Arc::clone(&reg_sse_post);
-                    async move { mcp_sse_with_registry(r, plugin, Some(body)).await }
-                }),
+                .post(
+                    move |AxumPath(plugin): AxumPath<String>, body: axum::body::Bytes| {
+                        let r = Arc::clone(&reg_sse_post);
+                        async move { mcp_sse_with_registry(r, plugin, Some(body)).await }
+                    },
+                ),
             )
             .route(
                 "/api/mcp/{plugin}/message",
-                post(move |AxumPath(plugin): AxumPath<String>, body: axum::body::Bytes| {
-                    let r = Arc::clone(&reg_msg);
-                    async move { mcp_message_with_registry(r, plugin, body).await }
-                }),
+                post(
+                    move |AxumPath(plugin): AxumPath<String>, body: axum::body::Bytes| {
+                        let r = Arc::clone(&reg_msg);
+                        async move { mcp_message_with_registry(r, plugin, body).await }
+                    },
+                ),
             );
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3495,7 +3578,10 @@ mod tests {
 
         let client = reqwest::Client::new();
         let sse_resp = client
-            .get(format!("http://127.0.0.1:{}/api/mcp/echo-mcp/sse", addr.port()))
+            .get(format!(
+                "http://127.0.0.1:{}/api/mcp/echo-mcp/sse",
+                addr.port()
+            ))
             .send()
             .await
             .unwrap();
@@ -3565,7 +3651,10 @@ mod tests {
 
         // 4. POST /api/mcp/echo-mcp/sse with inline JSON-RPC body
         let post_sse_resp = client
-            .post(format!("http://127.0.0.1:{}/api/mcp/echo-mcp/sse", addr.port()))
+            .post(format!(
+                "http://127.0.0.1:{}/api/mcp/echo-mcp/sse",
+                addr.port()
+            ))
             .json(&json!({ "jsonrpc": "2.0", "id": 77, "method": "ping" }))
             .send()
             .await
@@ -3585,7 +3674,11 @@ mod tests {
             }
         }
         assert!(post_collected.contains("event: endpoint"));
-        assert!(post_collected.contains("\"id\":77"), "got: {}", post_collected);
+        assert!(
+            post_collected.contains("\"id\":77"),
+            "got: {}",
+            post_collected
+        );
         drop(post_stream);
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(!registry.is_running("echo-mcp"));
@@ -3698,7 +3791,9 @@ mod tests {
             .unwrap();
         assert_eq!(stop_resp.status(), StatusCode::OK);
         let stop_json: Value = serde_json::from_slice(
-            &axum::body::to_bytes(stop_resp.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(stop_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(stop_json["stopped"], true);

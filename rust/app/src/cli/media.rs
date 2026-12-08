@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest::multipart::{Form, Part};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::cli::common::{resolve_api_key, resolve_gateway_url};
 
@@ -250,7 +250,10 @@ pub fn parse_chat_args(args: &[String]) -> anyhow::Result<Option<ChatArgs>> {
             }
             other => {
                 if other.starts_with('-') {
-                    eprintln!("Unknown option '{}'. Run '9r chat --help' for usage.", other);
+                    eprintln!(
+                        "Unknown option '{}'. Run '9r chat --help' for usage.",
+                        other
+                    );
                     anyhow::bail!("Unknown option: {}", other);
                 } else {
                     positional.push(args[i].clone());
@@ -273,12 +276,7 @@ pub fn parse_chat_args(args: &[String]) -> anyhow::Result<Option<ChatArgs>> {
     }))
 }
 
-pub fn build_chat_payload(
-    model: &str,
-    prompt: &str,
-    system: Option<&str>,
-    stream: bool,
-) -> Value {
+pub fn build_chat_payload(model: &str, prompt: &str, system: Option<&str>, stream: bool) -> Value {
     let mut messages = Vec::new();
     if let Some(sys) = system {
         if !sys.is_empty() {
@@ -301,7 +299,9 @@ pub async fn run_chat(args: &[String]) -> anyhow::Result<()> {
     };
 
     if parsed.prompt.trim().is_empty() {
-        eprintln!("\x1b[31m✗ Error:\x1b[0m No prompt provided. Provide a prompt argument or pipe input to stdin.");
+        eprintln!(
+            "\x1b[31m✗ Error:\x1b[0m No prompt provided. Provide a prompt argument or pipe input to stdin."
+        );
         eprintln!("Example: 9r chat 'Explain WebSockets in 2 sentences'");
         eprintln!("Run '9r chat --help' for usage.");
         anyhow::bail!("Missing prompt");
@@ -334,7 +334,10 @@ pub async fn run_chat(args: &[String]) -> anyhow::Result<()> {
     let res = match req_builder.send().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}", base_url);
+            eprintln!(
+                "\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}",
+                base_url
+            );
             eprintln!("  Reason: {}\n", e);
             eprintln!("Is the 9Router gateway running?");
             eprintln!("  Run '9r status' to check daemon status");
@@ -354,7 +357,10 @@ pub async fn run_chat(args: &[String]) -> anyhow::Result<()> {
             .and_then(|m| m.as_str())
             .unwrap_or(&err_body);
 
-        eprintln!("\x1b[31m✗ Chat request failed (HTTP {}):\x1b[0m {}", status, msg);
+        eprintln!(
+            "\x1b[31m✗ Chat request failed (HTTP {}):\x1b[0m {}",
+            status, msg
+        );
         anyhow::bail!("Chat request failed: {}", msg);
     }
 
@@ -429,7 +435,10 @@ pub async fn run_chat(args: &[String]) -> anyhow::Result<()> {
             println!();
         }
     } else {
-        let val: Value = res.json().await.context("Failed parsing chat JSON response")?;
+        let val: Value = res
+            .json()
+            .await
+            .context("Failed parsing chat JSON response")?;
         if let Some(content) = val
             .get("choices")
             .and_then(|c| c.get(0))
@@ -438,7 +447,11 @@ pub async fn run_chat(args: &[String]) -> anyhow::Result<()> {
             .and_then(|s| s.as_str())
         {
             println!("{}", content);
-        } else if let Some(err) = val.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
+        } else if let Some(err) = val
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str())
+        {
             eprintln!("\x1b[31m✗ Error:\x1b[0m {}", err);
         } else {
             println!("{}", serde_json::to_string_pretty(&val)?);
@@ -525,7 +538,10 @@ pub fn parse_image_args(args: &[String]) -> anyhow::Result<Option<ImageArgs>> {
             }
             other => {
                 if other.starts_with('-') {
-                    eprintln!("Unknown option '{}'. Run '9r image --help' for usage.", other);
+                    eprintln!(
+                        "Unknown option '{}'. Run '9r image --help' for usage.",
+                        other
+                    );
                     anyhow::bail!("Unknown option: {}", other);
                 } else {
                     positional.push(args[i].clone());
@@ -578,7 +594,9 @@ pub async fn run_image(args: &[String]) -> anyhow::Result<()> {
     };
 
     if parsed.prompt.trim().is_empty() {
-        eprintln!("\x1b[31m✗ Error:\x1b[0m Prompt is required. Provide a prompt argument or pipe input to stdin.");
+        eprintln!(
+            "\x1b[31m✗ Error:\x1b[0m Prompt is required. Provide a prompt argument or pipe input to stdin."
+        );
         eprintln!("Example: 9r image 'A cute robot cat playing piano' -o cat.png");
         eprintln!("Run '9r image --help' for usage.");
         anyhow::bail!("Missing prompt");
@@ -611,7 +629,10 @@ pub async fn run_image(args: &[String]) -> anyhow::Result<()> {
     let res = match req_builder.send().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}", base_url);
+            eprintln!(
+                "\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}",
+                base_url
+            );
             eprintln!("  Reason: {}\n", e);
             anyhow::bail!("Gateway connection failed");
         }
@@ -628,7 +649,10 @@ pub async fn run_image(args: &[String]) -> anyhow::Result<()> {
             .and_then(|m| m.as_str())
             .unwrap_or(&err_body);
 
-        eprintln!("\x1b[31m✗ Image generation failed (HTTP {}):\x1b[0m {}", status, msg);
+        eprintln!(
+            "\x1b[31m✗ Image generation failed (HTTP {}):\x1b[0m {}",
+            status, msg
+        );
         anyhow::bail!("Image generation failed: {}", msg);
     }
 
@@ -642,18 +666,27 @@ pub async fn run_image(args: &[String]) -> anyhow::Result<()> {
     let bytes = if content_type.starts_with("image/") {
         res.bytes().await?.to_vec()
     } else {
-        let val: Value = res.json().await.context("Failed parsing image JSON response")?;
+        let val: Value = res
+            .json()
+            .await
+            .context("Failed parsing image JSON response")?;
         let first_item = val
             .get("data")
             .and_then(|d| d.as_array())
             .and_then(|a| a.first());
 
-        if let Some(b64) = first_item.and_then(|d| d.get("b64_json")).and_then(|b| b.as_str()) {
+        if let Some(b64) = first_item
+            .and_then(|d| d.get("b64_json"))
+            .and_then(|b| b.as_str())
+        {
             use base64::Engine;
             base64::prelude::BASE64_STANDARD
                 .decode(b64.trim())
                 .context("Failed to decode base64 image data")?
-        } else if let Some(url_str) = first_item.and_then(|d| d.get("url")).and_then(|u| u.as_str()) {
+        } else if let Some(url_str) = first_item
+            .and_then(|d| d.get("url"))
+            .and_then(|u| u.as_str())
+        {
             if let Some(b64) = url_str
                 .strip_prefix("data:image/png;base64,")
                 .or_else(|| url_str.strip_prefix("data:image/jpeg;base64,"))
@@ -664,13 +697,7 @@ pub async fn run_image(args: &[String]) -> anyhow::Result<()> {
                     .decode(b64.trim())
                     .context("Failed to decode image data URI")?
             } else if url_str.starts_with("http://") || url_str.starts_with("https://") {
-                client
-                    .get(url_str)
-                    .send()
-                    .await?
-                    .bytes()
-                    .await?
-                    .to_vec()
+                client.get(url_str).send().await?.bytes().await?.to_vec()
             } else {
                 anyhow::bail!("Unrecognized image URL scheme: {}", url_str);
             }
@@ -777,7 +804,10 @@ pub fn parse_speech_args(args: &[String]) -> anyhow::Result<Option<SpeechArgs>> 
             }
             other => {
                 if other.starts_with('-') {
-                    eprintln!("Unknown option '{}'. Run '9r speech --help' for usage.", other);
+                    eprintln!(
+                        "Unknown option '{}'. Run '9r speech --help' for usage.",
+                        other
+                    );
                     anyhow::bail!("Unknown option: {}", other);
                 } else {
                     positional.push(args[i].clone());
@@ -830,7 +860,9 @@ pub async fn run_speech(args: &[String]) -> anyhow::Result<()> {
     };
 
     if parsed.text.trim().is_empty() {
-        eprintln!("\x1b[31m✗ Error:\x1b[0m Input text is required. Provide text argument or pipe input to stdin.");
+        eprintln!(
+            "\x1b[31m✗ Error:\x1b[0m Input text is required. Provide text argument or pipe input to stdin."
+        );
         eprintln!("Example: 9r speech 'Welcome to 9Router single-binary AI Gateway' -o speech.mp3");
         eprintln!("Run '9r speech --help' for usage.");
         anyhow::bail!("Missing input text");
@@ -864,7 +896,10 @@ pub async fn run_speech(args: &[String]) -> anyhow::Result<()> {
     let res = match req_builder.send().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}", base_url);
+            eprintln!(
+                "\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}",
+                base_url
+            );
             eprintln!("  Reason: {}\n", e);
             anyhow::bail!("Gateway connection failed");
         }
@@ -881,11 +916,17 @@ pub async fn run_speech(args: &[String]) -> anyhow::Result<()> {
             .and_then(|m| m.as_str())
             .unwrap_or(&err_body);
 
-        eprintln!("\x1b[31m✗ Speech synthesis failed (HTTP {}):\x1b[0m {}", status, msg);
+        eprintln!(
+            "\x1b[31m✗ Speech synthesis failed (HTTP {}):\x1b[0m {}",
+            status, msg
+        );
         anyhow::bail!("Speech synthesis failed: {}", msg);
     }
 
-    let audio_bytes = res.bytes().await.context("Failed reading audio response body")?;
+    let audio_bytes = res
+        .bytes()
+        .await
+        .context("Failed reading audio response body")?;
 
     if parsed.output == "-" {
         std::io::stdout()
@@ -901,7 +942,11 @@ pub async fn run_speech(args: &[String]) -> anyhow::Result<()> {
         std::fs::write(&parsed.output, &audio_bytes)
             .with_context(|| format!("Failed writing audio to '{}'", parsed.output))?;
 
-        println!("✓ Audio saved to {} ({} bytes)", parsed.output, audio_bytes.len());
+        println!(
+            "✓ Audio saved to {} ({} bytes)",
+            parsed.output,
+            audio_bytes.len()
+        );
     }
 
     Ok(())
@@ -992,7 +1037,10 @@ pub fn parse_transcribe_args(args: &[String]) -> anyhow::Result<Option<Transcrib
             }
             other => {
                 if other.starts_with('-') {
-                    eprintln!("Unknown option '{}'. Run '9r transcribe --help' for usage.", other);
+                    eprintln!(
+                        "Unknown option '{}'. Run '9r transcribe --help' for usage.",
+                        other
+                    );
                     anyhow::bail!("Unknown option: {}", other);
                 } else {
                     positional.push(args[i].clone());
@@ -1032,7 +1080,10 @@ pub async fn run_transcribe(args: &[String]) -> anyhow::Result<()> {
 
     let audio_path = Path::new(&parsed.audio_file);
     if !audio_path.exists() {
-        eprintln!("\x1b[31m✗ Error:\x1b[0m Audio file '{}' does not exist.", parsed.audio_file);
+        eprintln!(
+            "\x1b[31m✗ Error:\x1b[0m Audio file '{}' does not exist.",
+            parsed.audio_file
+        );
         anyhow::bail!("Audio file not found: {}", parsed.audio_file);
     }
 
@@ -1087,7 +1138,10 @@ pub async fn run_transcribe(args: &[String]) -> anyhow::Result<()> {
     let res = match req_builder.send().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}", base_url);
+            eprintln!(
+                "\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}",
+                base_url
+            );
             eprintln!("  Reason: {}\n", e);
             anyhow::bail!("Gateway connection failed");
         }
@@ -1104,11 +1158,17 @@ pub async fn run_transcribe(args: &[String]) -> anyhow::Result<()> {
             .and_then(|m| m.as_str())
             .unwrap_or(&err_body);
 
-        eprintln!("\x1b[31m✗ Transcription failed (HTTP {}):\x1b[0m {}", status, msg);
+        eprintln!(
+            "\x1b[31m✗ Transcription failed (HTTP {}):\x1b[0m {}",
+            status, msg
+        );
         anyhow::bail!("Transcription failed: {}", msg);
     }
 
-    let resp_text = res.text().await.context("Failed reading transcription response")?;
+    let resp_text = res
+        .text()
+        .await
+        .context("Failed reading transcription response")?;
 
     if let Ok(val) = serde_json::from_str::<Value>(&resp_text) {
         if let Some(text) = val.get("text").and_then(|t| t.as_str()) {
@@ -1203,7 +1263,10 @@ pub fn parse_video_args(args: &[String]) -> anyhow::Result<Option<VideoArgs>> {
             }
             other => {
                 if other.starts_with('-') {
-                    eprintln!("Unknown option '{}'. Run '9r video --help' for usage.", other);
+                    eprintln!(
+                        "Unknown option '{}'. Run '9r video --help' for usage.",
+                        other
+                    );
                     anyhow::bail!("Unknown option: {}", other);
                 } else {
                     positional.push(args[i].clone());
@@ -1257,7 +1320,9 @@ pub async fn run_video(args: &[String]) -> anyhow::Result<()> {
     };
 
     if parsed.prompt.trim().is_empty() {
-        eprintln!("\x1b[31m✗ Error:\x1b[0m Prompt is required. Provide prompt argument or pipe input to stdin.");
+        eprintln!(
+            "\x1b[31m✗ Error:\x1b[0m Prompt is required. Provide prompt argument or pipe input to stdin."
+        );
         eprintln!("Example: 9r video 'Snowy mountains at sunset in 4k' -o mountains.mp4");
         eprintln!("Run '9r video --help' for usage.");
         anyhow::bail!("Missing prompt");
@@ -1290,7 +1355,10 @@ pub async fn run_video(args: &[String]) -> anyhow::Result<()> {
     let res = match req_builder.send().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}", base_url);
+            eprintln!(
+                "\x1b[31m✗ Error:\x1b[0m Could not reach gateway at {}",
+                base_url
+            );
             eprintln!("  Reason: {}\n", e);
             anyhow::bail!("Gateway connection failed");
         }
@@ -1307,7 +1375,10 @@ pub async fn run_video(args: &[String]) -> anyhow::Result<()> {
             .and_then(|m| m.as_str())
             .unwrap_or(&err_body);
 
-        eprintln!("\x1b[31m✗ Video generation failed (HTTP {}):\x1b[0m {}", status, msg);
+        eprintln!(
+            "\x1b[31m✗ Video generation failed (HTTP {}):\x1b[0m {}",
+            status, msg
+        );
         anyhow::bail!("Video generation failed: {}", msg);
     }
 
@@ -1321,18 +1392,27 @@ pub async fn run_video(args: &[String]) -> anyhow::Result<()> {
     let bytes = if content_type.starts_with("video/") {
         res.bytes().await?.to_vec()
     } else {
-        let val: Value = res.json().await.context("Failed parsing video JSON response")?;
+        let val: Value = res
+            .json()
+            .await
+            .context("Failed parsing video JSON response")?;
         let first_item = val
             .get("data")
             .and_then(|d| d.as_array())
             .and_then(|a| a.first());
 
-        if let Some(b64) = first_item.and_then(|d| d.get("b64_json")).and_then(|b| b.as_str()) {
+        if let Some(b64) = first_item
+            .and_then(|d| d.get("b64_json"))
+            .and_then(|b| b.as_str())
+        {
             use base64::Engine;
             base64::prelude::BASE64_STANDARD
                 .decode(b64.trim())
                 .context("Failed to decode base64 video data")?
-        } else if let Some(url_str) = first_item.and_then(|d| d.get("url")).and_then(|u| u.as_str()) {
+        } else if let Some(url_str) = first_item
+            .and_then(|d| d.get("url"))
+            .and_then(|u| u.as_str())
+        {
             if let Some(b64) = url_str
                 .strip_prefix("data:video/mp4;base64,")
                 .or_else(|| url_str.strip_prefix("data:video/;base64,"))
@@ -1342,18 +1422,15 @@ pub async fn run_video(args: &[String]) -> anyhow::Result<()> {
                     .decode(b64.trim())
                     .context("Failed to decode video data URI")?
             } else if url_str.starts_with("http://") || url_str.starts_with("https://") {
-                client
-                    .get(url_str)
-                    .send()
-                    .await?
-                    .bytes()
-                    .await?
-                    .to_vec()
+                client.get(url_str).send().await?.bytes().await?.to_vec()
             } else {
                 println!("✓ Video generation task response: url={}", url_str);
                 return Ok(());
             }
-        } else if let Some(id) = first_item.and_then(|d| d.get("id")).and_then(|i| i.as_str()) {
+        } else if let Some(id) = first_item
+            .and_then(|d| d.get("id"))
+            .and_then(|i| i.as_str())
+        {
             let task_status = first_item
                 .and_then(|d| d.get("status"))
                 .and_then(|s| s.as_str())
@@ -1457,7 +1534,12 @@ mod tests {
 
     #[test]
     fn test_build_image_payload() {
-        let payload = build_image_payload("A cyberpunk neon city", Some("flux"), Some("512x512"), Some(1));
+        let payload = build_image_payload(
+            "A cyberpunk neon city",
+            Some("flux"),
+            Some("512x512"),
+            Some(1),
+        );
         assert_eq!(payload["prompt"], "A cyberpunk neon city");
         assert_eq!(payload["model"], "flux");
         assert_eq!(payload["size"], "512x512");
@@ -1492,13 +1574,8 @@ mod tests {
 
     #[test]
     fn test_build_speech_payload() {
-        let payload = build_speech_payload(
-            "Read this aloud",
-            "tts-1",
-            "alloy",
-            Some("mp3"),
-            Some(1.0),
-        );
+        let payload =
+            build_speech_payload("Read this aloud", "tts-1", "alloy", Some("mp3"), Some(1.0));
         assert_eq!(payload["input"], "Read this aloud");
         assert_eq!(payload["model"], "tts-1");
         assert_eq!(payload["voice"], "alloy");

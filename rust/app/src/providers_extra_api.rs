@@ -8,25 +8,25 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
 use dashmap::DashMap;
 use reqwest::Client;
 use ring::{digest, hmac};
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::auth::{resolve_configured_admin_token, verify_internal_auth};
 use crate::db::{Combo, Database, ProviderConnection, ProviderNode, ProxyPool};
 use crate::media::web::assert_public_url_resolved;
-use crate::routes::{options_handler, serialize_connection_for_dashboard, AppState};
+use crate::routes::{AppState, options_handler, serialize_connection_for_dashboard};
 use crate::token_refresh::{
     extract_access_token, extract_token_expiry, refresh_oauth_token, sync_model_catalog,
 };
@@ -68,13 +68,7 @@ const BLOCKED_CUSTOM_MEDIA_HEADERS: &[&str] = &[
     "proxy-authorization",
 ];
 
-const VALID_PRICING_FIELDS: &[&str] = &[
-    "input",
-    "output",
-    "cached",
-    "reasoning",
-    "cache_creation",
-];
+const VALID_PRICING_FIELDS: &[&str] = &["input", "output", "cached", "reasoning", "cache_creation"];
 
 const USAGE_SUPPORTED_PROVIDERS: &[&str] = &[
     "antigravity",
@@ -465,7 +459,8 @@ struct ProxyHealthStats {
     total_checks: u64,
 }
 
-static PROXY_HEALTH_STATS: LazyLock<DashMap<String, ProxyHealthStats>> = LazyLock::new(DashMap::new);
+static PROXY_HEALTH_STATS: LazyLock<DashMap<String, ProxyHealthStats>> =
+    LazyLock::new(DashMap::new);
 static PROXY_HEALTH_RUNNING: AtomicBool = AtomicBool::new(false);
 
 // ============================================================================
@@ -545,11 +540,7 @@ fn is_local_request(headers: &HeaderMap) -> bool {
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         match Url::parse(origin) {
             Ok(parsed) => {
-                if !parsed
-                    .host_str()
-                    .map(is_loopback_host_str)
-                    .unwrap_or(false)
-                {
+                if !parsed.host_str().map(is_loopback_host_str).unwrap_or(false) {
                     return false;
                 }
             }
@@ -823,7 +814,7 @@ pub async fn models_availability_get_handler(
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to fetch model availability: {e}"),
-            )
+            );
         }
     };
 
@@ -896,7 +887,7 @@ pub async fn models_availability_post_handler(
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to clear cooldown: {e}"),
-            )
+            );
         }
     };
 
@@ -1221,7 +1212,11 @@ async fn fetch_compatible_model_entries(conn: &ProviderConnection) -> Vec<Value>
         }
         let mut entry = Map::new();
         entry.insert("id".to_string(), json!(id));
-        if let Some(name) = item.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(name) = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             entry.insert("name".to_string(), json!(name));
         }
         out.push(Value::Object(entry));
@@ -1229,7 +1224,10 @@ async fn fetch_compatible_model_entries(conn: &ProviderConnection) -> Vec<Value>
     out
 }
 
-async fn resolve_live_provider_models(conn: &ProviderConnection, provider: &str) -> (Vec<Value>, &'static str, Option<String>) {
+async fn resolve_live_provider_models(
+    conn: &ProviderConnection,
+    provider: &str,
+) -> (Vec<Value>, &'static str, Option<String>) {
     let psd = get_psd_object(conn);
     let configured = psd
         .get("models")
@@ -1343,7 +1341,7 @@ pub async fn models_refresh_get_handler(
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to read model cache state: {e}"),
-            )
+            );
         }
     };
     let settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
@@ -1361,10 +1359,7 @@ pub async fn models_refresh_get_handler(
         .filter(|s| !s.is_empty());
 
     let selected: Vec<(&String, &Value)> = match only {
-        Some(p) => caches
-            .get_key_value(p)
-            .into_iter()
-            .collect(),
+        Some(p) => caches.get_key_value(p).into_iter().collect(),
         None => caches.iter().collect(),
     };
 
@@ -1401,9 +1396,8 @@ pub async fn models_refresh_get_handler(
         })
         .collect();
 
-    let source = normalize_models_list_source(
-        settings.get("modelsListSource").and_then(|v| v.as_str()),
-    );
+    let source =
+        normalize_models_list_source(settings.get("modelsListSource").and_then(|v| v.as_str()));
 
     Json(json!({
         "modelsListSource": source,
@@ -1438,7 +1432,7 @@ pub async fn models_refresh_post_handler(
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to refresh models: {e}"),
-            )
+            );
         }
     };
 
@@ -1613,7 +1607,10 @@ fn get_merged_pricing(db: &Database) -> anyhow::Result<Value> {
         if let Some(target_models) = target_provider.as_object_mut() {
             for (model, rate_val) in user_models {
                 if let (Some(existing_rate), Some(incoming_rate)) = (
-                    target_models.get(model).and_then(|v| v.as_object()).cloned(),
+                    target_models
+                        .get(model)
+                        .and_then(|v| v.as_object())
+                        .cloned(),
                     rate_val.as_object(),
                 ) {
                     let mut combined = existing_rate;
@@ -1835,7 +1832,10 @@ pub async fn provider_node_put_handler(
     let node_type = node.node_type.as_deref().unwrap_or("");
     let api_type = body.get("apiType").and_then(|v| v.as_str()).map(str::trim);
     if node_type == "openai-compatible" && !matches!(api_type, Some("chat" | "responses")) {
-        return json_err(StatusCode::BAD_REQUEST, "Invalid OpenAI compatible API type");
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "Invalid OpenAI compatible API type",
+        );
     }
 
     let raw_base_url = body
@@ -1954,7 +1954,10 @@ pub async fn provider_node_put_handler(
 
     // Cascade updates to all providerConnections matching this node id
     if let Ok(conns) = state.db.load_provider_connections() {
-        for mut conn in conns.into_iter().filter(|c| c.provider == id || c.provider == node.id) {
+        for mut conn in conns
+            .into_iter()
+            .filter(|c| c.provider == id || c.provider == node.id)
+        {
             let mut psd = get_psd_object(&conn);
             psd.insert("prefix".to_string(), json!(prefix));
             if node_type == "openai-compatible" {
@@ -2048,10 +2051,7 @@ pub async fn provider_nodes_validate_post_handler(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .unwrap_or("");
-    let api_key = body
-        .get("apiKey")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let api_key = body.get("apiKey").and_then(|v| v.as_str()).unwrap_or("");
     let node_type = body.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let model_id = body
         .get("modelId")
@@ -2094,17 +2094,13 @@ pub async fn provider_nodes_validate_post_handler(
             Ok(resp) => {
                 let status = resp.status();
                 if status.is_success() {
-                    let dims = resp
-                        .json::<Value>()
-                        .await
-                        .ok()
-                        .and_then(|d| {
-                            d.get("data")?
-                                .get(0)?
-                                .get("embedding")?
-                                .as_array()
-                                .map(|a| a.len())
-                        });
+                    let dims = resp.json::<Value>().await.ok().and_then(|d| {
+                        d.get("data")?
+                            .get(0)?
+                            .get("embedding")?
+                            .as_array()
+                            .map(|a| a.len())
+                    });
                     return Json(json!({
                         "valid": true,
                         "method": "embeddings",
@@ -2362,36 +2358,33 @@ pub async fn provider_put_handler(
         );
     }
 
-    let (has_proxy_pool_field, proxy_pool_id): (bool, Option<String>) =
-        match body_obj.get("proxyPoolId") {
-            None => (false, None),
-            Some(Value::Null) => (true, None),
-            Some(Value::String(s)) if s.trim().is_empty() || s.trim() == "__none__" => {
-                (true, None)
+    let (has_proxy_pool_field, proxy_pool_id): (bool, Option<String>) = match body_obj
+        .get("proxyPoolId")
+    {
+        None => (false, None),
+        Some(Value::Null) => (true, None),
+        Some(Value::String(s)) if s.trim().is_empty() || s.trim() == "__none__" => (true, None),
+        Some(Value::String(s)) => {
+            let pool_id = s.trim().to_string();
+            match state.db.get_proxy_pool_by_id(&pool_id) {
+                Ok(Some(_)) => (true, Some(pool_id)),
+                Ok(None) => return json_err(StatusCode::BAD_REQUEST, "Proxy pool not found"),
+                Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
             }
-            Some(Value::String(s)) => {
-                let pool_id = s.trim().to_string();
+        }
+        Some(other) => {
+            let pool_id = other.to_string().trim().to_string();
+            if pool_id.is_empty() {
+                (true, None)
+            } else {
                 match state.db.get_proxy_pool_by_id(&pool_id) {
                     Ok(Some(_)) => (true, Some(pool_id)),
                     Ok(None) => return json_err(StatusCode::BAD_REQUEST, "Proxy pool not found"),
                     Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
                 }
             }
-            Some(other) => {
-                let pool_id = other.to_string().trim().to_string();
-                if pool_id.is_empty() {
-                    (true, None)
-                } else {
-                    match state.db.get_proxy_pool_by_id(&pool_id) {
-                        Ok(Some(_)) => (true, Some(pool_id)),
-                        Ok(None) => {
-                            return json_err(StatusCode::BAD_REQUEST, "Proxy pool not found")
-                        }
-                        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-                    }
-                }
-            }
-        };
+        }
+    };
 
     if let Some(v) = body_obj.get("name") {
         conn.name = v.as_str().map(ToString::to_string);
@@ -2627,11 +2620,7 @@ fn normalize_override_payload(body: &Value) -> Result<Option<Value>, String> {
 
     let mut clean = Map::new();
     for (name, value) in entries {
-        if name.is_empty()
-            || !name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(format!("Invalid header name: {name}"));
         }
         let Some(val_str) = value.as_str() else {
@@ -2675,7 +2664,7 @@ pub async fn provider_overrides_get_handler(
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to get overrides: {e}"),
-            )
+            );
         }
     };
     let user_headers = settings
@@ -2716,7 +2705,7 @@ pub async fn provider_overrides_put_handler(
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to save overrides: {e}"),
-            )
+            );
         }
     };
 
@@ -2739,7 +2728,10 @@ pub async fn provider_overrides_put_handler(
     };
 
     if let Some(obj) = settings.as_object_mut() {
-        obj.insert("providerOverrides".to_string(), Value::Object(overrides_map));
+        obj.insert(
+            "providerOverrides".to_string(),
+            Value::Object(overrides_map),
+        );
     }
 
     if let Err(e) = state.db.save_settings(&settings) {
@@ -2859,7 +2851,11 @@ async fn fetch_web_identity(provider_id: &str, credential: &str) -> WebIdentityR
                         };
                     }
                     let biz = j.get("data").and_then(|d| d.get("biz_data"));
-                    if biz.and_then(|b| b.get("token")).and_then(|t| t.as_str()).is_none() {
+                    if biz
+                        .and_then(|b| b.get("token"))
+                        .and_then(|t| t.as_str())
+                        .is_none()
+                    {
                         return WebIdentityResult {
                             status: "invalid",
                             email: String::new(),
@@ -2930,7 +2926,11 @@ async fn fetch_web_identity(provider_id: &str, credential: &str) -> WebIdentityR
                             error: Some("ChatGPT returned invalid JSON".to_string()),
                         };
                     };
-                    let Some(email) = j.get("user").and_then(|u| u.get("email")).and_then(|e| e.as_str()) else {
+                    let Some(email) = j
+                        .get("user")
+                        .and_then(|u| u.get("email"))
+                        .and_then(|e| e.as_str())
+                    else {
                         return WebIdentityResult {
                             status: "invalid",
                             email: String::new(),
@@ -2947,7 +2947,10 @@ async fn fetch_web_identity(provider_id: &str, credential: &str) -> WebIdentityR
         }
         "grok-web" => {
             let jar = parse_cookie_jar(credential);
-            if !jar.contains_key("sso") && !credential.trim().starts_with("sso=") && credential.trim().is_empty() {
+            if !jar.contains_key("sso")
+                && !credential.trim().starts_with("sso=")
+                && credential.trim().is_empty()
+            {
                 return WebIdentityResult {
                     status: "invalid",
                     email: String::new(),
@@ -3149,7 +3152,7 @@ async fn fetch_web_identity(provider_id: &str, credential: &str) -> WebIdentityR
                             status: "unknown",
                             email: String::new(),
                             error: Some(e.to_string()),
-                        }
+                        };
                     }
                     Ok(r) => {
                         let st = r.status().as_u16();
@@ -3174,10 +3177,7 @@ async fn fetch_web_identity(provider_id: &str, credential: &str) -> WebIdentityR
                                 error: Some("Clerk returned invalid JSON".to_string()),
                             };
                         };
-                        let payload = j
-                            .get("response")
-                            .or_else(|| j.get("client"))
-                            .unwrap_or(&j);
+                        let payload = j.get("response").or_else(|| j.get("client")).unwrap_or(&j);
                         let sessions = payload
                             .get("sessions")
                             .and_then(|s| s.as_array())
@@ -3300,13 +3300,21 @@ async fn probe_bedrock_credentials(
         .unwrap_or("")
         .trim();
     if access_key_id.is_empty() || secret_access_key.is_empty() {
-        return (false, Some("Missing AWS accessKeyId or secretAccessKey".to_string()), None);
+        return (
+            false,
+            Some("Missing AWS accessKeyId or secretAccessKey".to_string()),
+            None,
+        );
     }
 
     let region = psd
         .get("region")
         .and_then(|v| v.as_str())
-        .filter(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+        .filter(|r| {
+            !r.is_empty()
+                && r.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
         .unwrap_or("us-east-1");
     let session_token = psd
         .get("sessionToken")
@@ -3321,23 +3329,26 @@ async fn probe_bedrock_credentials(
     let date_stamp = now.format("%Y%m%d").to_string();
     let payload_hash = hex_encode(digest::digest(&digest::SHA256, b"").as_ref());
 
-    let mut canonical_headers = format!("accept:application/json\nhost:{host}\nx-amz-date:{amz_date}\n");
+    let mut canonical_headers =
+        format!("accept:application/json\nhost:{host}\nx-amz-date:{amz_date}\n");
     let mut signed_headers = "accept;host;x-amz-date".to_string();
     if let Some(st) = session_token {
         canonical_headers.push_str(&format!("x-amz-security-token:{st}\n"));
         signed_headers.push_str(";x-amz-security-token");
     }
 
-    let canonical_request = format!(
-        "GET\n/foundation-models\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
-    );
+    let canonical_request =
+        format!("GET\n/foundation-models\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
     let credential_scope = format!("{date_stamp}/{region}/bedrock/aws4_request");
     let string_to_sign = format!(
         "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
         hex_encode(digest::digest(&digest::SHA256, canonical_request.as_bytes()).as_ref())
     );
 
-    let k_date = hmac_sha256(format!("AWS4{secret_access_key}").as_bytes(), date_stamp.as_bytes());
+    let k_date = hmac_sha256(
+        format!("AWS4{secret_access_key}").as_bytes(),
+        date_stamp.as_bytes(),
+    );
     let k_region = hmac_sha256(&k_date, region.as_bytes());
     let k_service = hmac_sha256(&k_region, b"bedrock");
     let k_signing = hmac_sha256(&k_service, b"aws4_request");
@@ -3376,7 +3387,11 @@ async fn probe_bedrock_credentials(
                 .json::<Value>()
                 .await
                 .ok()
-                .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(ToString::to_string))
+                .and_then(|v| {
+                    v.get("message")
+                        .and_then(|m| m.as_str())
+                        .map(ToString::to_string)
+                })
                 .unwrap_or_else(|| format!("AWS Bedrock returned {st}"));
             (false, Some(msg), Some(st))
         }
@@ -3497,7 +3512,11 @@ async fn test_api_key_connection(
             Ok(r) => {
                 let st = r.status().as_u16();
                 let ok = r.status().is_success();
-                (ok, (!ok).then(|| "Invalid API key or base URL".to_string()), Some(st))
+                (
+                    ok,
+                    (!ok).then(|| "Invalid API key or base URL".to_string()),
+                    Some(st),
+                )
             }
             Err(e) => (false, Some(e.to_string()), None),
         };
@@ -3540,7 +3559,11 @@ async fn test_api_key_connection(
             Ok(r) => {
                 let st = r.status().as_u16();
                 let valid = st != 401 && st != 403;
-                (valid, (!valid).then(|| "Invalid API key or base URL".to_string()), Some(st))
+                (
+                    valid,
+                    (!valid).then(|| "Invalid API key or base URL".to_string()),
+                    Some(st),
+                )
             }
             Err(e) => (false, Some(e.to_string()), None),
         };
@@ -3591,10 +3614,16 @@ async fn test_api_key_connection(
             }
         }
         "cloudflare-ai" => {
-            let Some(account_id) = psd.get("accountId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            let Some(account_id) = psd
+                .get("accountId")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            else {
                 return (false, Some("Missing Account ID".to_string()), None);
             };
-            let url = format!("https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions");
+            let url = format!(
+                "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
+            );
             match client
                 .post(url)
                 .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
@@ -3609,7 +3638,11 @@ async fn test_api_key_connection(
                 Ok(r) => {
                     let st = r.status().as_u16();
                     let valid = st != 401 && st != 403 && st != 404;
-                    (valid, (!valid).then(|| "Invalid API token or Account ID".to_string()), Some(st))
+                    (
+                        valid,
+                        (!valid).then(|| "Invalid API token or Account ID".to_string()),
+                        Some(st),
+                    )
                 }
                 Err(e) => (false, Some(e.to_string()), None),
             }
@@ -3628,7 +3661,9 @@ async fn test_api_key_connection(
                 .get("apiVersion")
                 .and_then(|v| v.as_str())
                 .unwrap_or("2024-10-01-preview");
-            let url = format!("{endpoint}/openai/deployments/{deployment}/chat/completions?api-version={api_version}");
+            let url = format!(
+                "{endpoint}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
+            );
             let mut req = client.post(url).header("api-key", api_key);
             if let Some(org) = psd.get("organization").and_then(|v| v.as_str()) {
                 req = req.header("OpenAI-Organization", org);
@@ -3644,7 +3679,11 @@ async fn test_api_key_connection(
                 Ok(r) => {
                     let st = r.status().as_u16();
                     let valid = st != 401 && st != 403;
-                    (valid, (!valid).then(|| "Invalid API key or Azure configuration".to_string()), Some(st))
+                    (
+                        valid,
+                        (!valid).then(|| "Invalid API key or Azure configuration".to_string()),
+                        Some(st),
+                    )
                 }
                 Err(e) => (false, Some(e.to_string()), None),
             }
@@ -3679,7 +3718,9 @@ async fn test_api_key_connection(
                 Err(e) => (false, Some(e.to_string()), None),
             }
         }
-        "openrouter" => bearer_get_probe(client, "https://openrouter.ai/api/v1/auth/key", api_key).await,
+        "openrouter" => {
+            bearer_get_probe(client, "https://openrouter.ai/api/v1/auth/key", api_key).await
+        }
         "nous" => {
             match client
                 .post("https://inference-api.nousresearch.com/v1/chat/completions")
@@ -3696,7 +3737,11 @@ async fn test_api_key_connection(
                 Ok(r) => {
                     let st = r.status().as_u16();
                     let valid = st != 401 && st != 403;
-                    (valid, (!valid).then(|| "Invalid API key".to_string()), Some(st))
+                    (
+                        valid,
+                        (!valid).then(|| "Invalid API key".to_string()),
+                        Some(st),
+                    )
                 }
                 Err(e) => (false, Some(e.to_string()), None),
             }
@@ -3753,7 +3798,9 @@ async fn test_api_key_connection(
         "alicode" | "alicode-intl" | "alims-intl" => {
             let url = match conn.provider.as_str() {
                 "alicode-intl" => "https://coding-intl.dashscope.aliyuncs.com/v1/chat/completions",
-                "alims-intl" => "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions",
+                "alims-intl" => {
+                    "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
+                }
                 _ => "https://coding.dashscope.aliyuncs.com/v1/chat/completions",
             };
             openai_post_probe(client, url, api_key, "qwen3.5-plus").await
@@ -3780,15 +3827,31 @@ async fn test_api_key_connection(
         "groq" => bearer_get_probe(client, "https://api.groq.com/openai/v1/models", api_key).await,
         "mistral" => bearer_get_probe(client, "https://api.mistral.ai/v1/models", api_key).await,
         "xai" => bearer_get_probe(client, "https://api.x.ai/v1/models", api_key).await,
-        "nvidia" => bearer_get_probe(client, "https://integrate.api.nvidia.com/v1/models", api_key).await,
-        "perplexity" => bearer_get_probe(client, "https://api.perplexity.ai/v1/models", api_key).await,
+        "nvidia" => {
+            bearer_get_probe(
+                client,
+                "https://integrate.api.nvidia.com/v1/models",
+                api_key,
+            )
+            .await
+        }
+        "perplexity" => {
+            bearer_get_probe(client, "https://api.perplexity.ai/v1/models", api_key).await
+        }
         "together" => bearer_get_probe(client, "https://api.together.xyz/v1/models", api_key).await,
         "fireworks" => {
-            bearer_get_probe(client, "https://api.fireworks.ai/inference/v1/models", api_key).await
+            bearer_get_probe(
+                client,
+                "https://api.fireworks.ai/inference/v1/models",
+                api_key,
+            )
+            .await
         }
         "cerebras" => bearer_get_probe(client, "https://api.cerebras.ai/v1/models", api_key).await,
         "cohere" => bearer_get_probe(client, "https://api.cohere.ai/v1/models", api_key).await,
-        "nebius" => bearer_get_probe(client, "https://api.studio.nebius.ai/v1/models", api_key).await,
+        "nebius" => {
+            bearer_get_probe(client, "https://api.studio.nebius.ai/v1/models", api_key).await
+        }
         "siliconflow" => {
             bearer_get_probe(client, "https://api.siliconflow.com/v1/models", api_key).await
         }
@@ -3801,16 +3864,17 @@ async fn test_api_key_connection(
         "dahl" => {
             bearer_get_probe(client, "https://inference.dahl.global/v1/models", api_key).await
         }
-        "atria" => {
-            bearer_get_probe(client, "https://api.atria-asi.ai/v1/models", api_key).await
-        }
-        "agnes" => {
-            bearer_get_probe(client, "https://apihub.agnes-ai.com/v1/models", api_key).await
-        }
+        "atria" => bearer_get_probe(client, "https://api.atria-asi.ai/v1/models", api_key).await,
+        "agnes" => bearer_get_probe(client, "https://apihub.agnes-ai.com/v1/models", api_key).await,
         "bai" => bearer_get_probe(client, "https://api.b.ai/v1/models", api_key).await,
         "muse" => bearer_get_probe(client, "https://api.meta.ai/v1/models", api_key).await,
         "runcrate" => {
-            bearer_get_probe(client, "https://www.runcrate.ai/api/v1/billing/balance", api_key).await
+            bearer_get_probe(
+                client,
+                "https://www.runcrate.ai/api/v1/billing/balance",
+                api_key,
+            )
+            .await
         }
         "synthetic" => {
             bearer_get_probe(client, "https://api.synthetic.new/v2/quotas", api_key).await
@@ -3818,9 +3882,7 @@ async fn test_api_key_connection(
         "featherless" => {
             bearer_get_probe(client, "https://api.featherless.ai/v1/models", api_key).await
         }
-        "venice" => {
-            bearer_get_probe(client, "https://api.venice.ai/api/v1/models", api_key).await
-        }
+        "venice" => bearer_get_probe(client, "https://api.venice.ai/api/v1/models", api_key).await,
         "api-airforce" => bearer_get_probe(client, "https://api.airforce/v1/models", api_key).await,
         "baidu" => {
             bearer_get_probe(client, "https://qianfan.baidubce.com/v2/models", api_key).await
@@ -3831,14 +3893,17 @@ async fn test_api_key_connection(
         "bluesminds" => {
             bearer_get_probe(client, "https://api.bluesminds.com/v1/models", api_key).await
         }
-        "kilo-gateway" => {
-            bearer_get_probe(client, KILO_MODELS_URL, api_key).await
-        }
+        "kilo-gateway" => bearer_get_probe(client, KILO_MODELS_URL, api_key).await,
         "sambanova" => {
             bearer_get_probe(client, "https://api.sambanova.ai/v1/models", api_key).await
         }
         "tencent" => {
-            bearer_get_probe(client, "https://api.hunyuan.cloud.tencent.com/v1/models", api_key).await
+            bearer_get_probe(
+                client,
+                "https://api.hunyuan.cloud.tencent.com/v1/models",
+                api_key,
+            )
+            .await
         }
         "morph" => bearer_get_probe(client, "https://api.morphllm.com/v1/models", api_key).await,
         "poolside" => {
@@ -3860,7 +3925,11 @@ async fn test_api_key_connection(
                 Ok(r) => {
                     let st = r.status().as_u16();
                     let ok = r.status().is_success();
-                    (ok, (!ok).then(|| format!("Ollama not reachable at {host}")), Some(st))
+                    (
+                        ok,
+                        (!ok).then(|| format!("Ollama not reachable at {host}")),
+                        Some(st),
+                    )
                 }
                 Err(e) => (false, Some(e.to_string()), None),
             }
@@ -3896,7 +3965,11 @@ async fn test_api_key_connection(
                 Ok(r) => {
                     let st = r.status().as_u16();
                     let valid = st != 401 && st != 403;
-                    (valid, (!valid).then(|| "Invalid API key".to_string()), Some(st))
+                    (
+                        valid,
+                        (!valid).then(|| "Invalid API key".to_string()),
+                        Some(st),
+                    )
                 }
                 Err(e) => (false, Some(e.to_string()), None),
             }
@@ -3908,8 +3981,14 @@ async fn test_api_key_connection(
                 .unwrap_or(api_key);
             match client
                 .get("https://www.perplexity.ai/api/auth/session")
-                .header(header::USER_AGENT, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
-                .header(header::COOKIE, format!("__Secure-next-auth.session-token={token}"))
+                .header(
+                    header::USER_AGENT,
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+                )
+                .header(
+                    header::COOKIE,
+                    format!("__Secure-next-auth.session-token={token}"),
+                )
                 .send()
                 .await
             {
@@ -3945,7 +4024,11 @@ async fn test_api_key_connection(
                 Ok(r) => {
                     let st = r.status().as_u16();
                     let ok = r.status().is_success();
-                    (ok, (!ok).then(|| "OpenCode free tier unavailable".to_string()), Some(st))
+                    (
+                        ok,
+                        (!ok).then(|| "OpenCode free tier unavailable".to_string()),
+                        Some(st),
+                    )
                 }
                 Err(e) => (false, Some(e.to_string()), None),
             }
@@ -3963,11 +4046,14 @@ async fn test_api_key_connection(
             bearer_get_probe(client, "https://api.xiaomimimo.com/v1/models", api_key).await
         }
         "xiaomi-tokenplan" => {
-            bearer_get_probe(client, "https://token-plan-sgp.xiaomimimo.com/v1/models", api_key).await
+            bearer_get_probe(
+                client,
+                "https://token-plan-sgp.xiaomimimo.com/v1/models",
+                api_key,
+            )
+            .await
         }
-        "blackbox" => {
-            bearer_get_probe(client, "https://api.blackbox.ai/v1/models", api_key).await
-        }
+        "blackbox" => bearer_get_probe(client, "https://api.blackbox.ai/v1/models", api_key).await,
         "qoder" | "qoder-cn" => {
             let url = if conn.provider == "qoder-cn" {
                 "https://openapi.qoder.com.cn/api/v1/jobToken/exchange"
@@ -3992,7 +4078,11 @@ async fn test_api_key_connection(
                 Ok(r) => {
                     let st = r.status().as_u16();
                     let ok = r.status().is_success();
-                    (ok, (!ok).then(|| "Invalid Personal Access Token".to_string()), Some(st))
+                    (
+                        ok,
+                        (!ok).then(|| "Invalid Personal Access Token".to_string()),
+                        Some(st),
+                    )
                 }
                 Err(e) => (false, Some(e.to_string()), None),
             }
@@ -4012,7 +4102,11 @@ async fn test_api_key_connection(
                 Ok(r) => {
                     let st = r.status().as_u16();
                     let ok = r.status().is_success();
-                    (ok, (!ok).then(|| "Invalid API key or base URL".to_string()), Some(st))
+                    (
+                        ok,
+                        (!ok).then(|| "Invalid API key or base URL".to_string()),
+                        Some(st),
+                    )
                 }
                 Err(e) => (false, Some(e.to_string()), None),
             }
@@ -4066,7 +4160,11 @@ async fn test_api_key_connection(
     }
 }
 
-async fn bearer_get_probe(client: &Client, url: &str, api_key: &str) -> (bool, Option<String>, Option<u16>) {
+async fn bearer_get_probe(
+    client: &Client,
+    url: &str,
+    api_key: &str,
+) -> (bool, Option<String>, Option<u16>) {
     match client
         .get(url)
         .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
@@ -4105,7 +4203,11 @@ async fn anthropic_msg_probe(
         Ok(r) => {
             let st = r.status().as_u16();
             let valid = st != 401 && (!check_403 || st != 403);
-            (valid, (!valid).then(|| "Invalid API key".to_string()), Some(st))
+            (
+                valid,
+                (!valid).then(|| "Invalid API key".to_string()),
+                Some(st),
+            )
         }
         Err(e) => (false, Some(e.to_string()), None),
     }
@@ -4132,7 +4234,11 @@ async fn openai_post_probe(
         Ok(r) => {
             let st = r.status().as_u16();
             let valid = st != 401 && st != 403;
-            (valid, (!valid).then(|| "Invalid API key".to_string()), Some(st))
+            (
+                valid,
+                (!valid).then(|| "Invalid API key".to_string()),
+                Some(st),
+            )
         }
         Err(e) => (false, Some(e.to_string()), None),
     }
@@ -4149,7 +4255,16 @@ async fn test_oauth_connection(
     let check_expiry = matches!(provider, "claude" | "kiro" | "kimi" | "kimi-coding");
     let refreshable = matches!(
         provider,
-        "claude" | "codex" | "gemini-cli" | "antigravity" | "kiro" | "kimi" | "kimi-coding" | "cline" | "grok-cli" | "nous"
+        "claude"
+            | "codex"
+            | "gemini-cli"
+            | "antigravity"
+            | "kiro"
+            | "kimi"
+            | "kimi-coding"
+            | "cline"
+            | "grok-cli"
+            | "nous"
     );
 
     let supported = token_exists
@@ -4172,11 +4287,23 @@ async fn test_oauth_connection(
                 | "nous"
         );
     if !supported {
-        return (false, Some("Provider test not supported".to_string()), None, false, None);
+        return (
+            false,
+            Some("Provider test not supported".to_string()),
+            None,
+            false,
+            None,
+        );
     }
 
     let Some(mut access_token) = extract_access_token(conn) else {
-        return (false, Some("No access token".to_string()), None, false, None);
+        return (
+            false,
+            Some("No access token".to_string()),
+            None,
+            false,
+            None,
+        );
     };
 
     if token_exists {
@@ -4279,9 +4406,21 @@ async fn test_oauth_connection(
                     Some(401),
                 );
             }
-            return (false, Some(format!("API returned {st}")), None, refreshed, Some(st));
+            return (
+                false,
+                Some(format!("API returned {st}")),
+                None,
+                refreshed,
+                Some(st),
+            );
         }
-        return (false, Some("Failed to probe Cloud Code Assist".to_string()), None, refreshed, None);
+        return (
+            false,
+            Some("Failed to probe Cloud Code Assist".to_string()),
+            None,
+            refreshed,
+            None,
+        );
     }
 
     // Standard OAuth probes
@@ -4299,7 +4438,10 @@ async fn test_oauth_connection(
             Some(400),
             None,
             Some(json!({ "model": "gpt-5.3-codex", "input": [], "stream": false, "store": false })),
-            vec![("originator", "codex_cli_rs"), ("User-Agent", "codex_cli_rs/0.167.1")],
+            vec![
+                ("originator", "codex_cli_rs"),
+                ("User-Agent", "codex_cli_rs/0.167.1"),
+            ],
         ),
         "github" => (
             "https://api.github.com/user".to_string(),
@@ -4307,7 +4449,10 @@ async fn test_oauth_connection(
             None,
             None,
             None,
-            vec![("User-Agent", "9Router"), ("Accept", "application/vnd.github+json")],
+            vec![
+                ("User-Agent", "9Router"),
+                ("Accept", "application/vnd.github+json"),
+            ],
         ),
         "iflow" => (
             format!(
@@ -4366,13 +4511,18 @@ async fn test_oauth_connection(
             None,
             None,
             None,
-            vec![("Accept", "application/json"), ("User-Agent", "kimchi/0.1.40")],
+            vec![
+                ("Accept", "application/json"),
+                ("User-Agent", "kimchi/0.1.40"),
+            ],
         ),
         "grok-cli" => (
             "https://cli-chat-proxy.grok.com/v1/user".to_string(),
             reqwest::Method::GET,
             Some(402),
-            Some("Connected, but Grok Build credits are exhausted (spending limit). Add credits or upgrade SuperGrok."),
+            Some(
+                "Connected, but Grok Build credits are exhausted (spending limit). Add credits or upgrade SuperGrok.",
+            ),
             None,
             vec![
                 ("Accept", "application/json"),
@@ -4497,16 +4647,15 @@ async fn test_single_connection(db: &Database, id: &str) -> Option<ConnectionPro
     }
 
     let started = Instant::now();
-    let (valid, error, warning, refreshed, status_code) = if conn
-        .auth_type
-        .eq_ignore_ascii_case("apikey")
-        || conn.auth_type.eq_ignore_ascii_case("cookie")
-    {
-        let (v, e, st) = test_api_key_connection(&conn, &client).await;
-        (v, e, None, false, st)
-    } else {
-        test_oauth_connection(db, &mut conn, &client).await
-    };
+    let (valid, error, warning, refreshed, status_code) =
+        if conn.auth_type.eq_ignore_ascii_case("apikey")
+            || conn.auth_type.eq_ignore_ascii_case("cookie")
+        {
+            let (v, e, st) = test_api_key_connection(&conn, &client).await;
+            (v, e, None, false, st)
+        } else {
+            test_oauth_connection(db, &mut conn, &client).await
+        };
     let latency_ms = started.elapsed().as_millis() as u64;
     let now = Utc::now().to_rfc3339();
 
@@ -4525,12 +4674,18 @@ async fn test_single_connection(db: &Database, id: &str) -> Option<ConnectionPro
         set_connection_json_field(
             &mut conn,
             "lastError",
-            soft_warning.as_ref().map(|w| json!(w)).or(Some(Value::Null)),
+            soft_warning
+                .as_ref()
+                .map(|w| json!(w))
+                .or(Some(Value::Null)),
         );
         set_connection_json_field(
             &mut conn,
             "lastErrorAt",
-            soft_warning.as_ref().map(|_| json!(now)).or(Some(Value::Null)),
+            soft_warning
+                .as_ref()
+                .map(|_| json!(now))
+                .or(Some(Value::Null)),
         );
     } else {
         set_connection_json_field(
@@ -4822,16 +4977,36 @@ pub async fn provider_test_models_post_handler(
             ("gpt-4o-mini".into(), "GPT-4o Mini".into(), "llm".into()),
         ],
         "anthropic" => vec![
-            ("claude-sonnet-4-20250514".into(), "Claude Sonnet 4".into(), "llm".into()),
-            ("claude-3-5-sonnet-20241022".into(), "Claude 3.5 Sonnet".into(), "llm".into()),
+            (
+                "claude-sonnet-4-20250514".into(),
+                "Claude Sonnet 4".into(),
+                "llm".into(),
+            ),
+            (
+                "claude-3-5-sonnet-20241022".into(),
+                "Claude 3.5 Sonnet".into(),
+                "llm".into(),
+            ),
         ],
         "gemini" => vec![
-            ("gemini-2.5-pro".into(), "Gemini 2.5 Pro".into(), "llm".into()),
-            ("gemini-2.5-flash".into(), "Gemini 2.5 Flash".into(), "llm".into()),
+            (
+                "gemini-2.5-pro".into(),
+                "Gemini 2.5 Pro".into(),
+                "llm".into(),
+            ),
+            (
+                "gemini-2.5-flash".into(),
+                "Gemini 2.5 Flash".into(),
+                "llm".into(),
+            ),
         ],
         "deepseek" => vec![
             ("deepseek-chat".into(), "DeepSeek Chat".into(), "llm".into()),
-            ("deepseek-reasoner".into(), "DeepSeek Reasoner".into(), "llm".into()),
+            (
+                "deepseek-reasoner".into(),
+                "DeepSeek Reasoner".into(),
+                "llm".into(),
+            ),
         ],
         _ => Vec::new(),
     };
@@ -5034,7 +5209,7 @@ pub async fn providers_client_get_handler(
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to fetch providers: {e}"),
-            )
+            );
         }
     };
 
@@ -5185,7 +5360,9 @@ pub async fn providers_kilo_free_models_get_handler(
             }
             Err(e) => kilo_fallback_or_error(&e.to_string()),
         },
-        Ok(resp) => kilo_fallback_or_error(&format!("Kilo API returned {}", resp.status().as_u16())),
+        Ok(resp) => {
+            kilo_fallback_or_error(&format!("Kilo API returned {}", resp.status().as_u16()))
+        }
         Err(e) => kilo_fallback_or_error(&e.to_string()),
     }
 }
@@ -5298,7 +5475,7 @@ pub async fn providers_test_batch_post_handler(
             return json_err(
                 StatusCode::BAD_REQUEST,
                 "Invalid mode. Use: provider, oauth, free, apikey, compatible, all",
-            )
+            );
         }
     };
 
@@ -5441,10 +5618,7 @@ fn resolve_chrome_executable() -> Option<PathBuf> {
         "/snap/bin/chromium",
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     ];
-    candidates
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
+    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
 }
 
 /// `GET /api/providers/web-login`
@@ -5513,9 +5687,7 @@ pub async fn providers_web_login_get_handler(
             .into_iter()
             .filter(|c| {
                 c.provider == provider
-                    && get_psd_object(c)
-                        .get("authMethod")
-                        .and_then(|v| v.as_str())
+                    && get_psd_object(c).get("authMethod").and_then(|v| v.as_str())
                         == Some("web-login")
             })
             .collect();
@@ -5558,7 +5730,9 @@ pub async fn providers_web_login_get_handler(
                 session.saved_connection_id = Some(existing_conn.id.clone());
                 if !email.is_empty() {
                     for dup in web_rows {
-                        if dup.id != existing_conn.id && dup.email.as_deref() == Some(email.as_str()) {
+                        if dup.id != existing_conn.id
+                            && dup.email.as_deref() == Some(email.as_str())
+                        {
                             let _ = state.db.delete_provider_connection(&dup.id);
                         }
                     }
@@ -5815,7 +5989,10 @@ pub async fn combos_presets_get_handler(
 
     let source = query.source.as_deref().unwrap_or("");
     if source != "cursor" && source != "claude" {
-        return json_err(StatusCode::BAD_REQUEST, "source must be 'cursor' or 'claude'");
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "source must be 'cursor' or 'claude'",
+        );
     }
 
     let combos = match state.db.load_combos() {
@@ -5852,7 +6029,10 @@ pub async fn combos_presets_post_handler(
     let body: Value = serde_json::from_slice(&body_bytes).unwrap_or_else(|_| json!({}));
     let source = body.get("source").and_then(|v| v.as_str()).unwrap_or("");
     if source != "cursor" && source != "claude" {
-        return json_err(StatusCode::BAD_REQUEST, "source must be 'cursor' or 'claude'");
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "source must be 'cursor' or 'claude'",
+        );
     }
 
     let combos = match state.db.load_combos() {
@@ -5953,7 +6133,10 @@ fn update_proxy_stats(proxy_id: &str, ok: bool, latency_ms: u64) -> ProxyHealthS
     entry.clone()
 }
 
-async fn check_single_proxy_health(pool: &ProxyPool, timeout_ms: u64) -> (bool, u64, u16, Option<String>) {
+async fn check_single_proxy_health(
+    pool: &ProxyPool,
+    timeout_ms: u64,
+) -> (bool, u64, u16, Option<String>) {
     let started = Instant::now();
     let proxy_url = pool.proxy_url().unwrap_or("");
     let Ok(proxy) = reqwest::Proxy::all(proxy_url) else {
@@ -6014,9 +6197,14 @@ fn cleanup_dead_proxies(db: &Database, immediate: bool) -> anyhow::Result<usize>
         let should_delete = match stats {
             None => true,
             Some(st) => {
-                (st.last_failure.map(|lf| now_ms - lf > delete_after_ms).unwrap_or(false)
+                (st.last_failure
+                    .map(|lf| now_ms - lf > delete_after_ms)
+                    .unwrap_or(false)
                     && st.last_success.is_none())
-                    || (st.last_check.map(|lc| now_ms - lc > delete_after_ms).unwrap_or(false)
+                    || (st
+                        .last_check
+                        .map(|lc| now_ms - lc > delete_after_ms)
+                        .unwrap_or(false)
                         && st.failures > 0)
             }
         };
@@ -6068,7 +6256,8 @@ async fn run_health_check_tick(db: &Database) -> Value {
 
             let mut src_checked = 0usize;
             for mut pool in source_pools {
-                let (ok, latency_ms, _st, _err) = check_single_proxy_health(&pool, timeout_ms).await;
+                let (ok, latency_ms, _st, _err) =
+                    check_single_proxy_health(&pool, timeout_ms).await;
                 let stats = update_proxy_stats(&pool.id, ok, latency_ms);
                 src_checked += 1;
                 checked += 1;
@@ -6085,7 +6274,10 @@ async fn run_health_check_tick(db: &Database) -> Value {
                     data.insert("testStatus".to_string(), json!("inactive"));
                     data.insert(
                         "lastError".to_string(),
-                        json!(format!("Health check failed {}x consecutively", stats.failures)),
+                        json!(format!(
+                            "Health check failed {}x consecutively",
+                            stats.failures
+                        )),
                     );
                     pool.is_active = false;
                     pool.test_status = Some("inactive".to_string());
@@ -6409,7 +6601,9 @@ mod tests {
                     .method("PUT")
                     .uri("/api/models")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"model":"openai/gpt-4o","alias":"fast-gpt"}"#))
+                    .body(Body::from(
+                        r#"{"model":"openai/gpt-4o","alias":"fast-gpt"}"#,
+                    ))
                     .unwrap(),
             )
             .await
@@ -6420,7 +6614,10 @@ mod tests {
         assert_eq!(j["alias"], "fast-gpt");
 
         // Conflict when alias points to another model
-        state.db.set_model_alias("other-key", "shared-alias").unwrap();
+        state
+            .db
+            .set_model_alias("other-key", "shared-alias")
+            .unwrap();
         let resp = app
             .clone()
             .oneshot(
@@ -6428,7 +6625,9 @@ mod tests {
                     .method("PUT")
                     .uri("/api/models")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"model":"anthropic/claude","alias":"shared-alias"}"#))
+                    .body(Body::from(
+                        r#"{"model":"anthropic/claude","alias":"shared-alias"}"#,
+                    ))
                     .unwrap(),
             )
             .await
@@ -6535,7 +6734,9 @@ mod tests {
                     .method("PATCH")
                     .uri("/api/pricing")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"openai":{"gpt-4o":{"input":9.5,"output":19.0}}}"#))
+                    .body(Body::from(
+                        r#"{"openai":{"gpt-4o":{"input":9.5,"output":19.0}}}"#,
+                    ))
                     .unwrap(),
             )
             .await
@@ -6615,7 +6816,9 @@ mod tests {
         assert_eq!(j["node"]["baseUrl"], "https://api.example.com/v1");
 
         // Verify cascade to connection providerSpecificData
-        let updated_conn = find_connection_by_id(&state.db, "conn-node-1").unwrap().unwrap();
+        let updated_conn = find_connection_by_id(&state.db, "conn-node-1")
+            .unwrap()
+            .unwrap();
         let psd = get_psd_object(&updated_conn);
         assert_eq!(psd["prefix"], "newp");
         assert_eq!(psd["nodeName"], "New Node");
@@ -6884,7 +7087,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(find_connection_by_id(&state.db, "conn-p1").unwrap().is_none());
+        assert!(
+            find_connection_by_id(&state.db, "conn-p1")
+                .unwrap()
+                .is_none()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

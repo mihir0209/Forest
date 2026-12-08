@@ -6,16 +6,16 @@ use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::{
+    Json, Router,
     extract::{Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
 };
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::cli::mitm::{MitmDaemonManager, MitmPidRecord};
 use crate::cli::tools::{
@@ -23,12 +23,12 @@ use crate::cli::tools::{
     write_file_with_backup,
 };
 use crate::db::Database;
-use crate::mitm::ca::{check_ca_installed, install_ca_to_system, CertificateAuthority};
+use crate::mitm::ca::{CertificateAuthority, check_ca_installed, install_ca_to_system};
 use crate::mitm::dns::{
-    check_tool_dns_status, clean_all_mitm_dns, disable_dns_for_hosts, enable_dns_for_hosts,
-    get_hosts_file_path, TOOL_HOSTS,
+    TOOL_HOSTS, check_tool_dns_status, clean_all_mitm_dns, disable_dns_for_hosts,
+    enable_dns_for_hosts, get_hosts_file_path,
 };
-use crate::routes::{options_handler, AppState};
+use crate::routes::{AppState, options_handler};
 
 // ============================================================================
 // Router
@@ -346,7 +346,9 @@ fn strip_v1_suffix(base: &str) -> String {
 }
 
 fn get_str_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    obj.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+    obj.get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
 }
 
 fn truthy_value(v: Option<&Value>) -> bool {
@@ -725,7 +727,11 @@ fn write_toml_table(out: &mut String, prefix: &[String], map: &Map<String, Value
     }
 
     for (k, v) in scalars {
-        out.push_str(&format!("{} = {}\n", format_toml_key(k), format_toml_scalar(v)));
+        out.push_str(&format!(
+            "{} = {}\n",
+            format_toml_key(k),
+            format_toml_scalar(v)
+        ));
     }
 
     for (k, sub) in tables {
@@ -823,7 +829,10 @@ async fn claude_get() -> Response {
 
 async fn claude_post(body: axum::body::Bytes) -> Response {
     let Ok(raw) = parse_json_body(&body) else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update claude settings");
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to update claude settings",
+        );
     };
     let Some(env_val) = raw.get("env").and_then(|v| v.as_object()) else {
         return json_err(StatusCode::BAD_REQUEST, "Invalid env object");
@@ -837,7 +846,7 @@ async fn claude_post(body: axum::body::Bytes) -> Response {
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to update claude settings",
-            )
+            );
         }
     };
 
@@ -933,7 +942,7 @@ async fn claude_delete() -> Response {
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to reset claude settings",
-            )
+            );
         }
     };
 
@@ -1357,7 +1366,10 @@ async fn codex_profiles_post(body: axum::body::Bytes) -> Response {
 
 async fn codex_profiles_delete(body: axum::body::Bytes) -> Response {
     let Ok(raw) = parse_json_body(&body) else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to delete profile");
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to delete profile",
+        );
     };
     let clean_name = raw
         .get("name")
@@ -1378,7 +1390,10 @@ async fn codex_profiles_delete(body: axum::body::Bytes) -> Response {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             json_err(StatusCode::NOT_FOUND, "Profile not found")
         }
-        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to delete profile"),
+        Err(_) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to delete profile",
+        ),
     }
 }
 
@@ -1412,12 +1427,14 @@ async fn codex_get() -> Response {
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to check codex settings",
-            )
+            );
         }
     };
     let has_9router = config
         .as_deref()
-        .map(|c| c.contains("model_provider = \"9router\"") || c.contains("[model_providers.9router]"))
+        .map(|c| {
+            c.contains("model_provider = \"9router\"") || c.contains("[model_providers.9router]")
+        })
         .unwrap_or(false);
 
     Json(json!({
@@ -1480,10 +1497,7 @@ async fn codex_post(body: axum::body::Bytes) -> Response {
     delete_nested_value(&mut parsed, &["agents", "subagent"]);
     set_nested_value(
         &mut parsed,
-        &[
-            "agents".to_string(),
-            "default_subagent_model".to_string(),
-        ],
+        &["agents".to_string(), "default_subagent_model".to_string()],
         Value::String(subagent_model.to_string()),
     );
 
@@ -1517,7 +1531,7 @@ async fn codex_delete() -> Response {
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to reset codex settings",
-            )
+            );
         }
     };
 
@@ -1610,13 +1624,10 @@ fn copilot_config_path() -> PathBuf {
 async fn copilot_get() -> Response {
     let config_path = copilot_config_path();
     let config = read_jsonc_value(&config_path);
-    let entry = config
-        .as_ref()
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .find(|e| e.get("name").and_then(|n| n.as_str()) == Some("9Router"))
-        });
+    let entry = config.as_ref().and_then(|v| v.as_array()).and_then(|arr| {
+        arr.iter()
+            .find(|e| e.get("name").and_then(|n| n.as_str()) == Some("9Router"))
+    });
 
     let current_model = entry
         .and_then(|e| e.get("models"))
@@ -1737,7 +1748,7 @@ async fn copilot_delete() -> Response {
                     return json_err(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "Failed to reset copilot settings",
-                    )
+                    );
                 }
             }
         }
@@ -1745,7 +1756,7 @@ async fn copilot_delete() -> Response {
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to reset copilot settings",
-            )
+            );
         }
     };
 
@@ -1843,12 +1854,18 @@ fn parse_mcp_registry_page(j: &Value, out: &mut Vec<Value>) -> Option<String> {
             let title = s
                 .get("title")
                 .and_then(|v| v.as_str())
-                .or_else(|| meta.and_then(|m| m.get("displayName")).and_then(|v| v.as_str()))
+                .or_else(|| {
+                    meta.and_then(|m| m.get("displayName"))
+                        .and_then(|v| v.as_str())
+                })
                 .unwrap_or(name);
             let description = s
                 .get("description")
                 .and_then(|v| v.as_str())
-                .or_else(|| meta.and_then(|m| m.get("oneLiner")).and_then(|v| v.as_str()))
+                .or_else(|| {
+                    meta.and_then(|m| m.get("oneLiner"))
+                        .and_then(|v| v.as_str())
+                })
                 .unwrap_or("");
             let transport = if remote.get("type").and_then(|v| v.as_str()) == Some("sse") {
                 "sse"
@@ -1900,8 +1917,7 @@ async fn fetch_all_mcp_registry(client: &reqwest::Client) -> Result<Vec<Value>, 
             MCP_REGISTRY_URL, MCP_REGISTRY_VISIBILITY
         );
         if !cursor.is_empty() {
-            let encoded: String =
-                url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect();
+            let encoded: String = url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect();
             req_url.push_str(&format!("&cursor={}", encoded));
         }
         let resp = client
@@ -1999,8 +2015,7 @@ fn is_local_request(headers: &HeaderMap) -> bool {
     if headers.contains_key("x-9r-via-proxy") {
         return false;
     }
-    let peer_ok = if let Some(real_ip) = headers.get("x-9r-real-ip").and_then(|v| v.to_str().ok())
-    {
+    let peer_ok = if let Some(real_ip) = headers.get("x-9r-real-ip").and_then(|v| v.to_str().ok()) {
         is_loopback_host_str(real_ip)
     } else if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
         is_loopback_host_str(host)
@@ -2103,10 +2118,7 @@ fn parse_mcp_tools_from_response(ct: &str, text: &str) -> Vec<Value> {
         .into_iter()
         .filter_map(|t| {
             let name = t.get("name").and_then(|v| v.as_str())?;
-            let description = t
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let description = t.get("description").and_then(|v| v.as_str()).unwrap_or("");
             Some(json!({ "name": name, "description": description }))
         })
         .collect()
@@ -2224,7 +2236,11 @@ async fn cowork_mcp_tools_post(
         )
             .into_response();
     };
-    let Some(target_url) = raw.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+    let Some(target_url) = raw
+        .get("url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
         return json_err(StatusCode::BAD_REQUEST, "url required");
     };
 
@@ -2290,7 +2306,22 @@ fn random_uuid_v4() -> String {
     b[8] = (b[8] & 0x3f) | 0x80;
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
     )
 }
 
@@ -2446,10 +2477,18 @@ fn build_managed_mcp_servers(plugins: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for p in plugins {
-        let Some(name) = p.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        let Some(name) = p
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
-        let Some(url) = p.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        let Some(url) = p
+            .get("url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         if !seen.insert(name.to_string()) {
@@ -2459,17 +2498,14 @@ fn build_managed_mcp_servers(plugins: &[Value]) -> Vec<Value> {
             .get("transport")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                if url.contains("/sse") {
-                    "sse"
-                } else {
-                    "http"
-                }
-            });
+            .unwrap_or_else(|| if url.contains("/sse") { "sse" } else { "http" });
         let mut entry = Map::new();
         entry.insert("name".to_string(), Value::String(name.to_string()));
         entry.insert("url".to_string(), Value::String(url.to_string()));
-        entry.insert("transport".to_string(), Value::String(transport.to_string()));
+        entry.insert(
+            "transport".to_string(),
+            Value::String(transport.to_string()),
+        );
         if p.get("oauth").and_then(|v| v.as_bool()) == Some(true) {
             entry.insert("oauth".to_string(), Value::Bool(true));
         }
@@ -2524,10 +2560,7 @@ fn build_local_bridge_entries(names: &[Value], app_port: u16, token: &str) -> Ve
         entry.insert("name".to_string(), Value::String(name.to_string()));
         entry.insert("url".to_string(), Value::String(url));
         entry.insert("transport".to_string(), Value::String("sse".to_string()));
-        entry.insert(
-            "headers".to_string(),
-            json!({ CLI_TOKEN_HEADER: token }),
-        );
+        entry.insert("headers".to_string(), json!({ CLI_TOKEN_HEADER: token }));
         if let Some(tool_names) = def.get("toolNames").and_then(|v| v.as_array()) {
             if !tool_names.is_empty() {
                 let prefix = format!("{}-", name);
@@ -2553,10 +2586,18 @@ fn build_custom_entries(custom_plugins: &[Value], app_port: u16, token: &str) ->
     let local_prefix = format!("http://localhost:{}/api/mcp/", app_port);
     let mut out = Vec::new();
     for p in custom_plugins {
-        let Some(name) = p.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        let Some(name) = p
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
-        let Some(url) = p.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        let Some(url) = p
+            .get("url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let transport = p
@@ -2567,13 +2608,13 @@ fn build_custom_entries(custom_plugins: &[Value], app_port: u16, token: &str) ->
         let mut entry = Map::new();
         entry.insert("name".to_string(), Value::String(name.to_string()));
         entry.insert("url".to_string(), Value::String(url.to_string()));
-        entry.insert("transport".to_string(), Value::String(transport.to_string()));
+        entry.insert(
+            "transport".to_string(),
+            Value::String(transport.to_string()),
+        );
         entry.insert("custom".to_string(), Value::Bool(true));
         if url.starts_with(&local_prefix) {
-            entry.insert(
-                "headers".to_string(),
-                json!({ CLI_TOKEN_HEADER: token }),
-            );
+            entry.insert("headers".to_string(), json!({ CLI_TOKEN_HEADER: token }));
         }
         out.push(Value::Object(entry));
     }
@@ -2601,7 +2642,11 @@ fn write_skip_approvals(managed_servers: &[Value]) -> Result<usize, String> {
     let mut cfg = read_json_or_empty_obj(&cfg_path)?;
     let mut skip = Map::new();
     for srv in managed_servers {
-        if let Some(name) = srv.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(name) = srv
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             skip.insert(name.to_string(), Value::Bool(true));
         }
     }
@@ -2873,10 +2918,10 @@ async fn cowork_post(State(state): State<AppState>, body: axum::body::Bytes) -> 
         "inferenceModels": models_array.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>(),
     });
     if !managed_mcp_servers.is_empty() {
-        new_cfg
-            .as_object_mut()
-            .unwrap()
-            .insert("managedMcpServers".to_string(), Value::Array(managed_mcp_servers.clone()));
+        new_cfg.as_object_mut().unwrap().insert(
+            "managedMcpServers".to_string(),
+            Value::Array(managed_mcp_servers.clone()),
+        );
     }
     if write_json_pretty_with_backup(&config_path, &new_cfg).is_err() {
         return json_err(
@@ -2956,7 +3001,10 @@ fn crush_config_path() -> PathBuf {
 }
 
 fn crush_has_9router(cfg: Option<&Map<String, Value>>) -> bool {
-    let Some(providers) = cfg.and_then(|c| c.get("providers")).and_then(|v| v.as_object()) else {
+    let Some(providers) = cfg
+        .and_then(|c| c.get("providers"))
+        .and_then(|v| v.as_object())
+    else {
         return false;
     };
     if providers
@@ -3067,7 +3115,10 @@ async fn crush_delete() -> Response {
         .into_response();
     };
 
-    if let Some(providers) = existing.get_mut("providers").and_then(|v| v.as_object_mut()) {
+    if let Some(providers) = existing
+        .get_mut("providers")
+        .and_then(|v| v.as_object_mut())
+    {
         if providers.remove("9router").is_some() {
             if providers.is_empty() {
                 existing.remove("providers");
@@ -3134,9 +3185,7 @@ fn deepseek_has_9router(cfg: &Map<String, Value>) -> bool {
         .and_then(|v| v.as_object())
         .and_then(|o| get_str_field(o, "base_url"))
         .unwrap_or("");
-    base_url.contains("localhost")
-        || base_url.contains("127.0.0.1")
-        || base_url.contains("0.0.0.0")
+    base_url.contains("localhost") || base_url.contains("127.0.0.1") || base_url.contains("0.0.0.0")
 }
 
 async fn deepseek_tui_get() -> Response {
@@ -3236,7 +3285,11 @@ fn candidate_devin_paths() -> Vec<PathBuf> {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("AppData").join("Local"));
         vec![
-            local_app.join("devin").join("cli").join("bin").join("devin.exe"),
+            local_app
+                .join("devin")
+                .join("cli")
+                .join("bin")
+                .join("devin.exe"),
             home.join(".local").join("bin").join("devin.exe"),
             home.join("scoop").join("shims").join("devin.exe"),
             local_app.join("Programs").join("devin").join("devin.exe"),
@@ -3245,7 +3298,11 @@ fn candidate_devin_paths() -> Vec<PathBuf> {
     #[cfg(not(target_os = "windows"))]
     {
         vec![
-            home.join(".local").join("share").join("devin").join("bin").join("devin"),
+            home.join(".local")
+                .join("share")
+                .join("devin")
+                .join("bin")
+                .join("devin"),
             home.join(".devin").join("bin").join("devin"),
             home.join(".local").join("bin").join("devin"),
             PathBuf::from("/opt/homebrew/bin/devin"),
@@ -3468,7 +3525,7 @@ async fn droid_delete() -> Response {
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to reset droid settings",
-            )
+            );
         }
     };
 
@@ -3684,74 +3741,618 @@ fn model_caps_for(provider: Option<&str>, model: &str) -> ModelCaps {
     }
 
     let patterns: &[(&str, ModelCaps)] = &[
-        ("*claude*opus-5*", ModelCaps { reasoning: true, thinking_format: Some("claude-adaptive"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*claude*sonnet-5*", ModelCaps { reasoning: true, thinking_format: Some("claude-adaptive"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*claude*opus-4.6*", ModelCaps { reasoning: true, thinking_format: Some("claude-adaptive"), thinking_can_disable: true, context_window: 200_000 }),
-        ("*claude*opus-4.7*", ModelCaps { reasoning: true, thinking_format: Some("claude-adaptive"), thinking_can_disable: true, context_window: 200_000 }),
-        ("*claude*opus-4.8*", ModelCaps { reasoning: true, thinking_format: Some("claude-adaptive"), thinking_can_disable: true, context_window: 200_000 }),
-        ("*claude*sonnet-4.6*", ModelCaps { reasoning: true, thinking_format: Some("claude-adaptive"), thinking_can_disable: true, context_window: 200_000 }),
-        ("*claude*sonnet-4.7*", ModelCaps { reasoning: true, thinking_format: Some("claude-adaptive"), thinking_can_disable: true, context_window: 200_000 }),
-        ("*claude*fable*", ModelCaps { reasoning: true, thinking_format: Some("claude-budget"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*claude*mythos*", ModelCaps { reasoning: true, thinking_format: Some("claude-budget"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*claude-3*", ModelCaps { reasoning: false, thinking_format: None, thinking_can_disable: true, context_window: 200_000 }),
-        ("*claude*", ModelCaps { reasoning: true, thinking_format: Some("claude-budget"), thinking_can_disable: true, context_window: 200_000 }),
-        ("*gemini-4*", ModelCaps { reasoning: true, thinking_format: Some("gemini-level"), thinking_can_disable: false, context_window: 1_048_576 }),
-        ("*gemini-3*", ModelCaps { reasoning: true, thinking_format: Some("gemini-level"), thinking_can_disable: false, context_window: 1_048_576 }),
-        ("*gemini-2.5*", ModelCaps { reasoning: true, thinking_format: Some("gemini-budget"), thinking_can_disable: true, context_window: 1_048_576 }),
-        ("*gemini*", ModelCaps { reasoning: false, thinking_format: None, thinking_can_disable: true, context_window: 1_048_576 }),
-        ("*gemma*", ModelCaps { reasoning: false, thinking_format: None, thinking_can_disable: true, context_window: 128_000 }),
-        ("*gpt-6*image*", ModelCaps { reasoning: false, thinking_format: None, thinking_can_disable: true, context_window: 200_000 }),
-        ("*gpt-6*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 1_050_000 }),
-        ("*gpt-5*image*", ModelCaps { reasoning: false, thinking_format: None, thinking_can_disable: true, context_window: 200_000 }),
-        ("*gpt-5*codex*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 400_000 }),
-        ("*gpt-5.4-mini*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 400_000 }),
-        ("*gpt-5.4-nano*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 400_000 }),
-        ("*gpt-5.4*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 1_050_000 }),
-        ("*gpt-5.5*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 1_050_000 }),
-        ("*gpt-5.6*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 1_050_000 }),
-        ("*gpt-5*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 400_000 }),
-        ("*gpt-4.1*", ModelCaps { reasoning: false, thinking_format: None, thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*gpt-4*", ModelCaps { reasoning: false, thinking_format: None, thinking_can_disable: true, context_window: 128_000 }),
-        ("*gpt-3.5*", ModelCaps { reasoning: false, thinking_format: None, thinking_can_disable: true, context_window: 16_385 }),
-        ("*gpt-oss*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 128_000 }),
-        ("*o1-mini*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 128_000 }),
-        ("*o1*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 200_000 }),
-        ("*o3*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 200_000 }),
-        ("*o4*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 200_000 }),
-        ("*grok-4.7*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 500_000 }),
-        ("*grok-4.6*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 500_000 }),
-        ("*grok-4.5*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 500_000 }),
-        ("*grok-3*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 131_072 }),
-        ("*grok*", ModelCaps { reasoning: true, thinking_format: Some("openai"), thinking_can_disable: true, context_window: 256_000 }),
-        ("*qwen*coder*", ModelCaps { reasoning: true, thinking_format: Some("qwen"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*qwen*max*", ModelCaps { reasoning: true, thinking_format: Some("qwen"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*qwen3.5*", ModelCaps { reasoning: true, thinking_format: Some("qwen"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*qwen3.6*", ModelCaps { reasoning: true, thinking_format: Some("qwen"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*qwen3.7*", ModelCaps { reasoning: true, thinking_format: Some("qwen"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*qwq*", ModelCaps { reasoning: true, thinking_format: Some("qwen"), thinking_can_disable: false, context_window: 131_072 }),
-        ("*qwen*", ModelCaps { reasoning: true, thinking_format: Some("qwen"), thinking_can_disable: true, context_window: 262_144 }),
-        ("*kimi*k3*", ModelCaps { reasoning: true, thinking_format: Some("kimi"), thinking_can_disable: false, context_window: 1_048_576 }),
-        ("*kimi*", ModelCaps { reasoning: true, thinking_format: Some("kimi"), thinking_can_disable: true, context_window: 262_144 }),
-        ("*glm-5.3*", ModelCaps { reasoning: true, thinking_format: Some("zai"), thinking_can_disable: false, context_window: 1_000_000 }),
-        ("*glm-5.2*", ModelCaps { reasoning: true, thinking_format: Some("zai"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*glm*", ModelCaps { reasoning: true, thinking_format: Some("zai"), thinking_can_disable: true, context_window: 200_000 }),
-        ("*deepseek-v4*", ModelCaps { reasoning: true, thinking_format: Some("deepseek"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*reasoner*", ModelCaps { reasoning: true, thinking_format: Some("deepseek"), thinking_can_disable: false, context_window: 128_000 }),
-        ("*deepseek-r*", ModelCaps { reasoning: true, thinking_format: Some("deepseek"), thinking_can_disable: false, context_window: 128_000 }),
-        ("*deepseek-chat*", ModelCaps { reasoning: false, thinking_format: None, thinking_can_disable: true, context_window: 128_000 }),
-        ("*deepseek*", ModelCaps { reasoning: true, thinking_format: Some("deepseek"), thinking_can_disable: true, context_window: 128_000 }),
-        ("*minimax-m3*", ModelCaps { reasoning: true, thinking_format: Some("minimax"), thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*minimax-m2.7*", ModelCaps { reasoning: true, thinking_format: Some("minimax"), thinking_can_disable: false, context_window: 204_800 }),
-        ("*minimax-m2.5*", ModelCaps { reasoning: true, thinking_format: Some("minimax"), thinking_can_disable: false, context_window: 204_800 }),
-        ("*minimax*", ModelCaps { reasoning: true, thinking_format: Some("minimax"), thinking_can_disable: false, context_window: 200_000 }),
-        ("*mimo*v2.6*", ModelCaps { reasoning: true, thinking_format: Some("deepseek"), thinking_can_disable: false, context_window: 1_048_576 }),
-        ("*mimo*v2.5*", ModelCaps { reasoning: true, thinking_format: Some("deepseek"), thinking_can_disable: false, context_window: 1_048_576 }),
-        ("*mimo*", ModelCaps { reasoning: true, thinking_format: Some("deepseek"), thinking_can_disable: false, context_window: 262_144 }),
-        ("*llama-4*", ModelCaps { reasoning: false, thinking_format: None, thinking_can_disable: true, context_window: 1_000_000 }),
-        ("*llama*", ModelCaps { reasoning: false, thinking_format: None, thinking_can_disable: true, context_window: 128_000 }),
-        ("*hunyuan*", ModelCaps { reasoning: true, thinking_format: Some("hunyuan"), thinking_can_disable: true, context_window: 262_144 }),
-        ("*step-*", ModelCaps { reasoning: true, thinking_format: Some("step"), thinking_can_disable: true, context_window: 128_000 }),
-        ("*nemotron*", ModelCaps { reasoning: true, thinking_format: None, thinking_can_disable: true, context_window: 128_000 }),
+        (
+            "*claude*opus-5*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("claude-adaptive"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*claude*sonnet-5*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("claude-adaptive"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*claude*opus-4.6*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("claude-adaptive"),
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*claude*opus-4.7*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("claude-adaptive"),
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*claude*opus-4.8*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("claude-adaptive"),
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*claude*sonnet-4.6*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("claude-adaptive"),
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*claude*sonnet-4.7*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("claude-adaptive"),
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*claude*fable*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("claude-budget"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*claude*mythos*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("claude-budget"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*claude-3*",
+            ModelCaps {
+                reasoning: false,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*claude*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("claude-budget"),
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*gemini-4*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("gemini-level"),
+                thinking_can_disable: false,
+                context_window: 1_048_576,
+            },
+        ),
+        (
+            "*gemini-3*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("gemini-level"),
+                thinking_can_disable: false,
+                context_window: 1_048_576,
+            },
+        ),
+        (
+            "*gemini-2.5*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("gemini-budget"),
+                thinking_can_disable: true,
+                context_window: 1_048_576,
+            },
+        ),
+        (
+            "*gemini*",
+            ModelCaps {
+                reasoning: false,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 1_048_576,
+            },
+        ),
+        (
+            "*gemma*",
+            ModelCaps {
+                reasoning: false,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 128_000,
+            },
+        ),
+        (
+            "*gpt-6*image*",
+            ModelCaps {
+                reasoning: false,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*gpt-6*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 1_050_000,
+            },
+        ),
+        (
+            "*gpt-5*image*",
+            ModelCaps {
+                reasoning: false,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*gpt-5*codex*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 400_000,
+            },
+        ),
+        (
+            "*gpt-5.4-mini*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 400_000,
+            },
+        ),
+        (
+            "*gpt-5.4-nano*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 400_000,
+            },
+        ),
+        (
+            "*gpt-5.4*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 1_050_000,
+            },
+        ),
+        (
+            "*gpt-5.5*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 1_050_000,
+            },
+        ),
+        (
+            "*gpt-5.6*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 1_050_000,
+            },
+        ),
+        (
+            "*gpt-5*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 400_000,
+            },
+        ),
+        (
+            "*gpt-4.1*",
+            ModelCaps {
+                reasoning: false,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*gpt-4*",
+            ModelCaps {
+                reasoning: false,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 128_000,
+            },
+        ),
+        (
+            "*gpt-3.5*",
+            ModelCaps {
+                reasoning: false,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 16_385,
+            },
+        ),
+        (
+            "*gpt-oss*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 128_000,
+            },
+        ),
+        (
+            "*o1-mini*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 128_000,
+            },
+        ),
+        (
+            "*o1*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*o3*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*o4*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*grok-4.7*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 500_000,
+            },
+        ),
+        (
+            "*grok-4.6*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 500_000,
+            },
+        ),
+        (
+            "*grok-4.5*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 500_000,
+            },
+        ),
+        (
+            "*grok-3*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 131_072,
+            },
+        ),
+        (
+            "*grok*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("openai"),
+                thinking_can_disable: true,
+                context_window: 256_000,
+            },
+        ),
+        (
+            "*qwen*coder*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("qwen"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*qwen*max*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("qwen"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*qwen3.5*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("qwen"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*qwen3.6*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("qwen"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*qwen3.7*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("qwen"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*qwq*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("qwen"),
+                thinking_can_disable: false,
+                context_window: 131_072,
+            },
+        ),
+        (
+            "*qwen*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("qwen"),
+                thinking_can_disable: true,
+                context_window: 262_144,
+            },
+        ),
+        (
+            "*kimi*k3*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("kimi"),
+                thinking_can_disable: false,
+                context_window: 1_048_576,
+            },
+        ),
+        (
+            "*kimi*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("kimi"),
+                thinking_can_disable: true,
+                context_window: 262_144,
+            },
+        ),
+        (
+            "*glm-5.3*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("zai"),
+                thinking_can_disable: false,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*glm-5.2*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("zai"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*glm*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("zai"),
+                thinking_can_disable: true,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*deepseek-v4*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("deepseek"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*reasoner*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("deepseek"),
+                thinking_can_disable: false,
+                context_window: 128_000,
+            },
+        ),
+        (
+            "*deepseek-r*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("deepseek"),
+                thinking_can_disable: false,
+                context_window: 128_000,
+            },
+        ),
+        (
+            "*deepseek-chat*",
+            ModelCaps {
+                reasoning: false,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 128_000,
+            },
+        ),
+        (
+            "*deepseek*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("deepseek"),
+                thinking_can_disable: true,
+                context_window: 128_000,
+            },
+        ),
+        (
+            "*minimax-m3*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("minimax"),
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*minimax-m2.7*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("minimax"),
+                thinking_can_disable: false,
+                context_window: 204_800,
+            },
+        ),
+        (
+            "*minimax-m2.5*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("minimax"),
+                thinking_can_disable: false,
+                context_window: 204_800,
+            },
+        ),
+        (
+            "*minimax*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("minimax"),
+                thinking_can_disable: false,
+                context_window: 200_000,
+            },
+        ),
+        (
+            "*mimo*v2.6*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("deepseek"),
+                thinking_can_disable: false,
+                context_window: 1_048_576,
+            },
+        ),
+        (
+            "*mimo*v2.5*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("deepseek"),
+                thinking_can_disable: false,
+                context_window: 1_048_576,
+            },
+        ),
+        (
+            "*mimo*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("deepseek"),
+                thinking_can_disable: false,
+                context_window: 262_144,
+            },
+        ),
+        (
+            "*llama-4*",
+            ModelCaps {
+                reasoning: false,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 1_000_000,
+            },
+        ),
+        (
+            "*llama*",
+            ModelCaps {
+                reasoning: false,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 128_000,
+            },
+        ),
+        (
+            "*hunyuan*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("hunyuan"),
+                thinking_can_disable: true,
+                context_window: 262_144,
+            },
+        ),
+        (
+            "*step-*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: Some("step"),
+                thinking_can_disable: true,
+                context_window: 128_000,
+            },
+        ),
+        (
+            "*nemotron*",
+            ModelCaps {
+                reasoning: true,
+                thinking_format: None,
+                thinking_can_disable: true,
+                context_window: 128_000,
+            },
+        ),
     ];
 
     for (pat, caps) in patterns {
@@ -3828,7 +4429,11 @@ fn grok_get_section_number(toml: &str, section: &str, key: &str) -> Option<u64> 
 }
 
 fn grok_set_section_field(toml: &str, section: &str, key: &str, value: &str) -> String {
-    let line_str = format!("{} = {}", key, serde_json::to_string(value).unwrap_or_default());
+    let line_str = format!(
+        "{} = {}",
+        key,
+        serde_json::to_string(value).unwrap_or_default()
+    );
     let Some((s, e, body)) = extract_toml_section_bounds(toml, section) else {
         let prefix = if !toml.is_empty() && !toml.ends_with('\n') {
             format!("{}\n", toml)
@@ -3929,7 +4534,10 @@ fn grok_build_model_section(
         "api_backend = \"chat_completions\"".to_string(),
     ];
     if !api_key.is_empty() {
-        lines.push(format!("api_key = {}", serde_json::to_string(api_key).unwrap()));
+        lines.push(format!(
+            "api_key = {}",
+            serde_json::to_string(api_key).unwrap()
+        ));
     }
     if context_window > 0 {
         lines.push(format!("context_window = {}", context_window));
@@ -4284,7 +4892,7 @@ async fn grok_build_delete() -> Response {
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to reset grok-build settings",
-            )
+            );
         }
     };
 
@@ -4372,9 +4980,7 @@ fn resolve_hermes_home(profile: Option<&str>) -> Result<HermesHome, String> {
 }
 
 fn is_hermes_profile_home(dir: &Path) -> bool {
-    HERMES_IDENTITY_FILES
-        .iter()
-        .any(|f| dir.join(f).exists())
+    HERMES_IDENTITY_FILES.iter().any(|f| dir.join(f).exists())
 }
 
 fn extract_yaml_top_block(yaml: &str, key: &str) -> Option<(usize, usize, String)> {
@@ -4469,7 +5075,10 @@ fn parse_hermes_aux_roles(yaml: &str) -> Map<String, Value> {
     let mut current_lines: Vec<String> = Vec::new();
     for line in aux_body.lines() {
         if let Some(after_two) = line.strip_prefix("  ") {
-            if !after_two.starts_with(' ') && !after_two.starts_with('\t') && after_two.contains(':') {
+            if !after_two.starts_with(' ')
+                && !after_two.starts_with('\t')
+                && after_two.contains(':')
+            {
                 if let Some(role) = current_role.take() {
                     let b = current_lines.join("\n");
                     roles.insert(
@@ -5043,7 +5652,10 @@ async fn hermes_post(
             .unwrap_or_default(),
     };
 
-    let default_sel = sel.iter().find(|(r, _)| r == "default").map(|(_, m)| m.clone());
+    let default_sel = sel
+        .iter()
+        .find(|(r, _)| r == "default")
+        .map(|(_, m)| m.clone());
     if base_url.is_empty() || (default_sel.is_none() && audio.is_none()) {
         return json_err(StatusCode::BAD_REQUEST, "baseUrl and model are required");
     }
@@ -5123,7 +5735,8 @@ async fn hermes_post(
                         && write_hermes_home_env(&home, api_key).is_ok()
                     {
                         updated += 1;
-                        results.push(json!({ "profile": p_name, "status": "updated", "model": md }));
+                        results
+                            .push(json!({ "profile": p_name, "status": "updated", "model": md }));
                     } else {
                         results.push(json!({ "profile": p_name, "status": "failed", "reason": "write failed" }));
                     }
@@ -5150,7 +5763,9 @@ async fn hermes_post(
                     updated += 1;
                     results.push(json!({ "profile": p_name, "status": "updated", "model": dm }));
                 } else {
-                    results.push(json!({ "profile": p_name, "status": "failed", "reason": "write failed" }));
+                    results.push(
+                        json!({ "profile": p_name, "status": "failed", "reason": "write failed" }),
+                    );
                 }
             } else {
                 results.push(json!({
@@ -5280,7 +5895,7 @@ async fn hermes_delete(
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to reset hermes settings",
-            )
+            );
         }
     };
 
@@ -5566,9 +6181,7 @@ fn kilo_has_9router(auth: Option<&Map<String, Value>>) -> bool {
     let base_url = get_str_field(entry, "baseUrl")
         .or_else(|| get_str_field(entry, "baseURL"))
         .unwrap_or("");
-    base_url.contains("localhost")
-        || base_url.contains("127.0.0.1")
-        || base_url.contains("9router")
+    base_url.contains("localhost") || base_url.contains("127.0.0.1") || base_url.contains("9router")
 }
 
 async fn kilo_get() -> Response {
@@ -5797,7 +6410,10 @@ async fn omp_post(State(state): State<AppState>, body: axum::body::Bytes) -> Res
     if db_path.exists() {
         if let Ok(conn) = rusqlite::Connection::open(&db_path) {
             let now = chrono::Utc::now().timestamp();
-            let _ = conn.execute("DELETE FROM auth_credentials WHERE provider = ?", ["9router"]);
+            let _ = conn.execute(
+                "DELETE FROM auth_credentials WHERE provider = ?",
+                ["9router"],
+            );
             let _ = conn.execute(
                 "INSERT INTO auth_credentials (provider, credential_type, data, disabled_cause, identity_key, created_at, updated_at) VALUES (?1, ?2, ?3, NULL, NULL, ?4, ?5)",
                 rusqlite::params![
@@ -5930,9 +6546,7 @@ async fn openclaw_get() -> Response {
             obj.insert("model".to_string(), Value::String(resolved_model));
             obj.insert(
                 "currentModel".to_string(),
-                current_model
-                    .map(Value::String)
-                    .unwrap_or(Value::Null),
+                current_model.map(Value::String).unwrap_or(Value::Null),
             );
             Value::Object(obj)
         })
@@ -5979,19 +6593,35 @@ async fn openclaw_post(body: axum::body::Bytes) -> Response {
     let settings_path = openclaw_settings_path();
     let mut settings = read_json_obj_optional(&settings_path).unwrap_or_default();
 
-    if !settings.get("agents").map(|v| v.is_object()).unwrap_or(false) {
+    if !settings
+        .get("agents")
+        .map(|v| v.is_object())
+        .unwrap_or(false)
+    {
         settings.insert("agents".to_string(), json!({}));
     }
     {
         let agents = settings.get_mut("agents").unwrap().as_object_mut().unwrap();
-        if !agents.get("defaults").map(|v| v.is_object()).unwrap_or(false) {
+        if !agents
+            .get("defaults")
+            .map(|v| v.is_object())
+            .unwrap_or(false)
+        {
             agents.insert("defaults".to_string(), json!({}));
         }
         let defaults = agents.get_mut("defaults").unwrap().as_object_mut().unwrap();
-        if !defaults.get("model").map(|v| v.is_object()).unwrap_or(false) {
+        if !defaults
+            .get("model")
+            .map(|v| v.is_object())
+            .unwrap_or(false)
+        {
             defaults.insert("model".to_string(), json!({}));
         }
-        if !defaults.get("models").map(|v| v.is_object()).unwrap_or(false) {
+        if !defaults
+            .get("models")
+            .map(|v| v.is_object())
+            .unwrap_or(false)
+        {
             defaults.insert("models".to_string(), json!({}));
         }
     }
@@ -6024,11 +6654,7 @@ async fn openclaw_post(body: axum::body::Bytes) -> Response {
             .unwrap()
             .insert("primary".to_string(), Value::String(full_model_id));
 
-        let allow = defaults
-            .get_mut("models")
-            .unwrap()
-            .as_object_mut()
-            .unwrap();
+        let allow = defaults.get_mut("models").unwrap().as_object_mut().unwrap();
         allow.retain(|k, _| !k.starts_with("9router/"));
         for m in &all_model_ids {
             allow.insert(format!("9router/{}", m), json!({}));
@@ -6047,14 +6673,20 @@ async fn openclaw_post(body: axum::body::Bytes) -> Response {
             if resolve_openclaw_agent_model(obj.get("model")).starts_with("9router/") {
                 obj.remove("model");
             }
-            if let Some(agent_id) = obj.get("id").and_then(|v| v.as_str()).map(ToString::to_string)
+            if let Some(agent_id) = obj
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
             {
                 if let Some(am) = agent_models
                     .get(&agent_id)
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
                 {
-                    obj.insert("model".to_string(), Value::String(format!("9router/{}", am)));
+                    obj.insert(
+                        "model".to_string(),
+                        Value::String(format!("9router/{}", am)),
+                    );
                 }
             }
             if let Some(agent_dir) = obj
@@ -6078,7 +6710,11 @@ async fn openclaw_post(body: axum::body::Bytes) -> Response {
         }
     }
 
-    if !settings.get("models").map(|v| v.is_object()).unwrap_or(false) {
+    if !settings
+        .get("models")
+        .map(|v| v.is_object())
+        .unwrap_or(false)
+    {
         settings.insert("models".to_string(), json!({}));
     }
     let models_obj = settings.get_mut("models").unwrap().as_object_mut().unwrap();
@@ -6138,12 +6774,15 @@ async fn openclaw_delete() -> Response {
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to reset openclaw settings",
-            )
+            );
         }
     };
 
     if let Some(models_obj) = settings.get_mut("models").and_then(|v| v.as_object_mut()) {
-        if let Some(providers) = models_obj.get_mut("providers").and_then(|v| v.as_object_mut()) {
+        if let Some(providers) = models_obj
+            .get_mut("providers")
+            .and_then(|v| v.as_object_mut())
+        {
             providers.remove("9router");
             if providers.is_empty() {
                 models_obj.remove("providers");
@@ -6373,7 +7012,10 @@ async fn opencode_get() -> Response {
 
 async fn opencode_post(State(state): State<AppState>, body: axum::body::Bytes) -> Response {
     let Ok(raw) = parse_json_body(&body) else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to apply settings");
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to apply settings",
+        );
     };
     let base_url = raw.get("baseUrl").and_then(|v| v.as_str()).unwrap_or("");
     let models_array: Vec<String> = match raw.get("models").and_then(|v| v.as_array()) {
@@ -6469,7 +7111,10 @@ async fn opencode_post(State(state): State<AppState>, body: axum::body::Bytes) -
             config.insert("model".to_string(), Value::String(String::new()));
         }
         Some(am) => {
-            config.insert("model".to_string(), Value::String(format!("9router/{}", am)));
+            config.insert(
+                "model".to_string(),
+                Value::String(format!("9router/{}", am)),
+            );
         }
         None => {
             config.insert(
@@ -6495,7 +7140,10 @@ async fn opencode_post(State(state): State<AppState>, body: axum::body::Bytes) -
     config.insert("agent".to_string(), Value::Object(agent_obj));
 
     if write_json_pretty_with_backup(&config_path, &Value::Object(config)).is_err() {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to apply settings");
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to apply settings",
+        );
     }
 
     Json(json!({
@@ -6508,7 +7156,10 @@ async fn opencode_post(State(state): State<AppState>, body: axum::body::Bytes) -
 
 async fn opencode_patch(body: axum::body::Bytes) -> Response {
     let Ok(raw) = parse_json_body(&body) else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to patch settings");
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to patch settings",
+        );
     };
     let config_path = opencode_config_path();
     if !config_path.exists() {
@@ -6521,7 +7172,12 @@ async fn opencode_patch(body: axum::body::Bytes) -> Response {
 
     let mut config = match read_json_or_empty_obj(&config_path) {
         Ok(obj) => obj,
-        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to patch settings"),
+        Err(_) => {
+            return json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to patch settings",
+            );
+        }
     };
 
     if raw.get("clearActiveModel").and_then(|v| v.as_bool()) == Some(true) {
@@ -6536,7 +7192,10 @@ async fn opencode_patch(body: axum::body::Bytes) -> Response {
     }
 
     if write_json_pretty_no_backup(&config_path, &Value::Object(config)).is_err() {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to patch settings");
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to patch settings",
+        );
     }
 
     Json(json!({
@@ -6563,7 +7222,7 @@ async fn opencode_delete(Query(params): Query<HashMap<String, String>>) -> Respo
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to reset opencode settings",
-            )
+            );
         }
     };
 
@@ -6673,7 +7332,10 @@ fn resolve_pi_models_json_path() -> PathBuf {
 }
 
 fn pi_has_9router(cfg: Option<&Map<String, Value>>) -> bool {
-    let Some(providers) = cfg.and_then(|c| c.get("providers")).and_then(|v| v.as_object()) else {
+    let Some(providers) = cfg
+        .and_then(|c| c.get("providers"))
+        .and_then(|v| v.as_object())
+    else {
         return false;
     };
     if providers
@@ -6783,7 +7445,9 @@ async fn pi_post(State(state): State<AppState>, body: axum::body::Bytes) -> Resp
             id.clone()
         };
         let ctx_win = cap_positive(
-            m_obj.get("contextWindow").or_else(|| prev.get("contextWindow")),
+            m_obj
+                .get("contextWindow")
+                .or_else(|| prev.get("contextWindow")),
             200_000,
             2_000_000,
         );
@@ -6809,7 +7473,12 @@ async fn pi_post(State(state): State<AppState>, body: axum::body::Bytes) -> Resp
                     with_defaults(map)
                 } else {
                     let mut map = m.as_object().cloned().unwrap_or_default();
-                    if !map.get("id").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false) {
+                    if !map
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false)
+                    {
                         map.insert(
                             "id".to_string(),
                             Value::String("provider/model-id".to_string()),
@@ -6882,7 +7551,10 @@ async fn pi_delete() -> Response {
         .into_response();
     };
 
-    if let Some(providers) = existing.get_mut("providers").and_then(|v| v.as_object_mut()) {
+    if let Some(providers) = existing
+        .get_mut("providers")
+        .and_then(|v| v.as_object_mut())
+    {
         if providers.remove("9router").is_some() {
             if providers.is_empty() {
                 existing.remove("providers");
@@ -7030,7 +7702,10 @@ fn set_cached_mitm_password(pwd: Option<String>) {
 
 fn derive_mitm_pwd_key(data_dir: &Path) -> [u8; 32] {
     let raw = load_or_create_raw_machine_id(data_dir);
-    let d = digest::digest(&digest::SHA256, format!("{}{}", raw, MITM_PWD_SALT).as_bytes());
+    let d = digest::digest(
+        &digest::SHA256,
+        format!("{}{}", raw, MITM_PWD_SALT).as_bytes(),
+    );
     let mut key = [0u8; 32];
     key.copy_from_slice(d.as_ref());
     key
@@ -7115,7 +7790,10 @@ fn update_settings_fields(db: &Database, updates: Map<String, Value>) -> Result<
     db.save_settings(&settings).map_err(|e| e.to_string())
 }
 
-fn normalize_mitm_router_base_url(input: Option<&Value>, default_port: u16) -> Result<String, String> {
+fn normalize_mitm_router_base_url(
+    input: Option<&Value>,
+    default_port: u16,
+) -> Result<String, String> {
     let default_base = format!("http://localhost:{}", default_port);
     let Some(val) = input else {
         return Ok(default_base);
@@ -7482,7 +8160,11 @@ async fn mitm_post(State(state): State<AppState>, body: axum::body::Bytes) -> Re
         .db
         .load_settings()
         .ok()
-        .and_then(|s| s.get("mitmRouterBaseUrl").and_then(|v| v.as_str()).map(ToString::to_string))
+        .and_then(|s| {
+            s.get("mitmRouterBaseUrl")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+        })
         .unwrap_or_else(|| format!("http://localhost:{}", state.config.port));
 
     let Ok(exe) = std::env::current_exe() else {
@@ -7501,7 +8183,11 @@ async fn mitm_post(State(state): State<AppState>, body: axum::body::Bytes) -> Re
         let cmd_line = format!(
             "HOME='{}' DATA_DIR='{}' ROUTER_API_KEY='{}' MITM_ROUTER_BASE='{}' '{}' mitm run --port {}",
             home_dir().to_string_lossy().replace('\'', "'\\''"),
-            state.config.data_dir.to_string_lossy().replace('\'', "'\\''"),
+            state
+                .config
+                .data_dir
+                .to_string_lossy()
+                .replace('\'', "'\\''"),
             api_key.replace('\'', "'\\''"),
             router_base.replace('\'', "'\\''"),
             exe.to_string_lossy().replace('\'', "'\\''"),
@@ -7801,18 +8487,17 @@ async fn mitm_alias_get(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let tool = params.get("tool").filter(|s| !s.is_empty()).map(String::as_str);
+    let tool = params
+        .get("tool")
+        .filter(|s| !s.is_empty())
+        .map(String::as_str);
     match load_mitm_aliases_from_db(&state.db, tool) {
         Ok(aliases) => Json(json!({ "aliases": aliases })).into_response(),
         Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to fetch aliases"),
     }
 }
 
-fn handle_mitm_alias_put_with_hosts(
-    state: &AppState,
-    hosts_path: &Path,
-    body: &[u8],
-) -> Response {
+fn handle_mitm_alias_put_with_hosts(state: &AppState, hosts_path: &Path, body: &[u8]) -> Response {
     let Ok(raw) = parse_json_body(body) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to save aliases");
     };
@@ -7828,7 +8513,10 @@ fn handle_mitm_alias_put_with_hosts(
     if !dns_status.get(tool).copied().unwrap_or(false) {
         return json_err(
             StatusCode::FORBIDDEN,
-            format!("DNS must be enabled for {} before editing model mappings", tool),
+            format!(
+                "DNS must be enabled for {} before editing model mappings",
+                tool
+            ),
         );
     }
 
@@ -8027,7 +8715,8 @@ mod tests {
         let app = cli_tools_router().with_state(state);
 
         // Initially not installed
-        let (st, val) = call_router(app.clone(), "GET", "/api/cli-tools/claude-settings", None).await;
+        let (st, val) =
+            call_router(app.clone(), "GET", "/api/cli-tools/claude-settings", None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(val["installed"], json!(false));
 
@@ -8060,7 +8749,8 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(val["success"], json!(true));
 
-        let (st, val) = call_router(app.clone(), "GET", "/api/cli-tools/claude-settings", None).await;
+        let (st, val) =
+            call_router(app.clone(), "GET", "/api/cli-tools/claude-settings", None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(val["installed"], json!(true));
         assert_eq!(val["has9Router"], json!(true));
@@ -8075,8 +8765,13 @@ mod tests {
         );
 
         // DELETE reset
-        let (st, val) =
-            call_router(app.clone(), "DELETE", "/api/cli-tools/claude-settings", None).await;
+        let (st, val) = call_router(
+            app.clone(),
+            "DELETE",
+            "/api/cli-tools/claude-settings",
+            None,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(val["success"], json!(true));
 
@@ -8104,8 +8799,12 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/cline-settings", None).await;
         assert_eq!(val["has9Router"], json!(true));
-        assert_eq!(val["settings"]["openAiBaseUrl"], json!("http://localhost:20128"));
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/cline-settings", None).await;
+        assert_eq!(
+            val["settings"]["openAiBaseUrl"],
+            json!("http://localhost:20128")
+        );
+        let (st, _) =
+            call_router(app.clone(), "DELETE", "/api/cli-tools/cline-settings", None).await;
         assert_eq!(st, StatusCode::OK);
 
         // Kilo
@@ -8119,7 +8818,8 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/kilo-settings", None).await;
         assert_eq!(val["has9Router"], json!(true));
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/kilo-settings", None).await;
+        let (st, _) =
+            call_router(app.clone(), "DELETE", "/api/cli-tools/kilo-settings", None).await;
         assert_eq!(st, StatusCode::OK);
 
         // Droid (multi-model + activeModel reorder)
@@ -8138,7 +8838,8 @@ mod tests {
         let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/droid-settings", None).await;
         assert_eq!(val["has9Router"], json!(true));
         assert_eq!(val["settings"]["customModels"][0]["model"], json!("m-b"));
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/droid-settings", None).await;
+        let (st, _) =
+            call_router(app.clone(), "DELETE", "/api/cli-tools/droid-settings", None).await;
         assert_eq!(st, StatusCode::OK);
 
         // Crush (uses resolve_cli_api_key when apiKey omitted)
@@ -8156,7 +8857,8 @@ mod tests {
             val["config"]["providers"]["9router"]["api_key"],
             json!("nr_active_db_key")
         );
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/crush-settings", None).await;
+        let (st, _) =
+            call_router(app.clone(), "DELETE", "/api/cli-tools/crush-settings", None).await;
         assert_eq!(st, StatusCode::OK);
 
         // Smelt
@@ -8171,7 +8873,8 @@ mod tests {
         let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/smelt-settings", None).await;
         assert_eq!(val["has9Router"], json!(true));
         assert_eq!(val["config"]["apiKey"], json!("nr_active_db_key"));
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/smelt-settings", None).await;
+        let (st, _) =
+            call_router(app.clone(), "DELETE", "/api/cli-tools/smelt-settings", None).await;
         assert_eq!(st, StatusCode::OK);
 
         // Pi
@@ -8179,7 +8882,9 @@ mod tests {
             app.clone(),
             "POST",
             "/api/cli-tools/pi-settings",
-            Some(json!({ "baseUrl": "http://localhost:20128", "models": ["cc/claude-sonnet-4-6"] })),
+            Some(
+                json!({ "baseUrl": "http://localhost:20128", "models": ["cc/claude-sonnet-4-6"] }),
+            ),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
@@ -8206,9 +8911,16 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/openclaw-settings", None).await;
+        let (_, val) =
+            call_router(app.clone(), "GET", "/api/cli-tools/openclaw-settings", None).await;
         assert_eq!(val["has9Router"], json!(true));
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/openclaw-settings", None).await;
+        let (st, _) = call_router(
+            app.clone(),
+            "DELETE",
+            "/api/cli-tools/openclaw-settings",
+            None,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
 
         // Copilot
@@ -8223,7 +8935,8 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/copilot-settings", None).await;
+        let (_, val) =
+            call_router(app.clone(), "GET", "/api/cli-tools/copilot-settings", None).await;
         assert_eq!(val["has9Router"], json!(true));
         assert_eq!(val["currentModel"], json!("cc/claude-sonnet-4-6"));
         let (st, _) = call_router(app, "DELETE", "/api/cli-tools/copilot-settings", None).await;
@@ -8250,7 +8963,8 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
 
-        let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/opencode-settings", None).await;
+        let (_, val) =
+            call_router(app.clone(), "GET", "/api/cli-tools/opencode-settings", None).await;
         assert_eq!(val["has9Router"], json!(true));
         assert_eq!(val["opencode"]["activeModel"], json!("cc/claude-opus-4-6"));
         // Verify thinking variants were generated
@@ -8268,7 +8982,8 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/opencode-settings", None).await;
+        let (_, val) =
+            call_router(app.clone(), "GET", "/api/cli-tools/opencode-settings", None).await;
         assert_eq!(val["opencode"]["activeModel"], Value::Null);
 
         // DELETE single model
@@ -8280,12 +8995,19 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/opencode-settings", None).await;
+        let (_, val) =
+            call_router(app.clone(), "GET", "/api/cli-tools/opencode-settings", None).await;
         assert_eq!(val["has9Router"], json!(true));
         assert_eq!(val["opencode"]["models"], json!(["cx/gpt-5.4"]));
 
         // Full DELETE
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/opencode-settings", None).await;
+        let (st, _) = call_router(
+            app.clone(),
+            "DELETE",
+            "/api/cli-tools/opencode-settings",
+            None,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         let (_, val) = call_router(app, "GET", "/api/cli-tools/opencode-settings", None).await;
         assert_eq!(val["has9Router"], json!(false));
@@ -8303,13 +9025,16 @@ mod tests {
             app.clone(),
             "POST",
             "/api/cli-tools/codex-settings",
-            Some(json!({ "baseUrl": "http://localhost:20128", "apiKey": "ck", "model": "gpt-5.4" })),
+            Some(
+                json!({ "baseUrl": "http://localhost:20128", "apiKey": "ck", "model": "gpt-5.4" }),
+            ),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
         let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/codex-settings", None).await;
         assert_eq!(val["has9Router"], json!(true));
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/codex-settings", None).await;
+        let (st, _) =
+            call_router(app.clone(), "DELETE", "/api/cli-tools/codex-settings", None).await;
         assert_eq!(st, StatusCode::OK);
 
         // Codex profiles
@@ -8349,10 +9074,22 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/codewhale-settings", None).await;
+        let (_, val) = call_router(
+            app.clone(),
+            "GET",
+            "/api/cli-tools/codewhale-settings",
+            None,
+        )
+        .await;
         assert_eq!(val["has9Router"], json!(true));
         assert_eq!(val["config"]["openai"]["api_key"], json!("nr_toml_key"));
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/codewhale-settings", None).await;
+        let (st, _) = call_router(
+            app.clone(),
+            "DELETE",
+            "/api/cli-tools/codewhale-settings",
+            None,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
 
         // Forge
@@ -8366,7 +9103,8 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/forge-settings", None).await;
         assert_eq!(val["has9Router"], json!(true));
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/forge-settings", None).await;
+        let (st, _) =
+            call_router(app.clone(), "DELETE", "/api/cli-tools/forge-settings", None).await;
         assert_eq!(st, StatusCode::OK);
 
         // DeepSeek TUI
@@ -8378,9 +9116,21 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/deepseek-tui-settings", None).await;
+        let (_, val) = call_router(
+            app.clone(),
+            "GET",
+            "/api/cli-tools/deepseek-tui-settings",
+            None,
+        )
+        .await;
         assert_eq!(val["has9Router"], json!(true));
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/deepseek-tui-settings", None).await;
+        let (st, _) = call_router(
+            app.clone(),
+            "DELETE",
+            "/api/cli-tools/deepseek-tui-settings",
+            None,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
 
         // jcode
@@ -8394,9 +9144,11 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/jcode-settings", None).await;
         assert_eq!(val["has9Router"], json!(true));
-        let env_text = std::fs::read_to_string(env.xdg_dir.join("jcode/provider-9router.env")).unwrap();
+        let env_text =
+            std::fs::read_to_string(env.xdg_dir.join("jcode/provider-9router.env")).unwrap();
         assert!(env_text.contains("JCODE_9ROUTER_API_KEY=\"jk_1\""));
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/jcode-settings", None).await;
+        let (st, _) =
+            call_router(app.clone(), "DELETE", "/api/cli-tools/jcode-settings", None).await;
         assert_eq!(st, StatusCode::OK);
 
         // grok-build
@@ -8415,14 +9167,26 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/grok-build-settings", None).await;
+        let (_, val) = call_router(
+            app.clone(),
+            "GET",
+            "/api/cli-tools/grok-build-settings",
+            None,
+        )
+        .await;
         assert_eq!(val["has9Router"], json!(true));
         assert_eq!(val["settings"]["model"]["context_window"], json!(500000));
         assert_eq!(
             val["settings"]["subagentMappings"]["explore"],
             json!("9router-explore")
         );
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/grok-build-settings", None).await;
+        let (st, _) = call_router(
+            app.clone(),
+            "DELETE",
+            "/api/cli-tools/grok-build-settings",
+            None,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         let restored = std::fs::read_to_string(&grok_cfg).unwrap();
         assert!(restored.contains("default = \"grok-code-fast\""));
@@ -8439,10 +9203,15 @@ mod tests {
         // Create a named Hermes profile directory with identity file + default config.yaml
         let work_profile_dir = env.home_dir.join(".hermes/profiles/work");
         std::fs::create_dir_all(&work_profile_dir).unwrap();
-        std::fs::write(work_profile_dir.join("profile.yaml"), "display_name: \"Work\"\n").unwrap();
+        std::fs::write(
+            work_profile_dir.join("profile.yaml"),
+            "display_name: \"Work\"\n",
+        )
+        .unwrap();
         std::fs::write(env.home_dir.join(".hermes/config.yaml"), "model: \"\"\n").unwrap();
 
-        let (st, val) = call_router(app.clone(), "GET", "/api/cli-tools/hermes-profiles", None).await;
+        let (st, val) =
+            call_router(app.clone(), "GET", "/api/cli-tools/hermes-profiles", None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(val["profiles"].as_array().unwrap().len(), 2);
 
@@ -8518,11 +9287,18 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(val["bootstrapped"], json!(true));
-        let (_, val) = call_router(app.clone(), "GET", "/api/cli-tools/cowork-settings", None).await;
+        let (_, val) =
+            call_router(app.clone(), "GET", "/api/cli-tools/cowork-settings", None).await;
         assert_eq!(val["installed"], json!(true));
         assert_eq!(val["has9Router"], json!(true));
         assert_eq!(val["cowork"]["localPlugins"], json!(["browsermcp"]));
-        let (st, _) = call_router(app.clone(), "DELETE", "/api/cli-tools/cowork-settings", None).await;
+        let (st, _) = call_router(
+            app.clone(),
+            "DELETE",
+            "/api/cli-tools/cowork-settings",
+            None,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
 
         // Devin (not installed in clean empty_bin)
@@ -8563,9 +9339,13 @@ mod tests {
         // URL filter checks
         assert!(is_direct_connect_mcp_url("https://mcp.exa.ai/mcp"));
         assert!(!is_direct_connect_mcp_url("https://mcp.claude.com/v1"));
-        assert!(!is_direct_connect_mcp_url("https://api.anthropic.com/mcp/x"));
+        assert!(!is_direct_connect_mcp_url(
+            "https://api.anthropic.com/mcp/x"
+        ));
         assert!(!is_direct_connect_mcp_url("http://insecure.example.com"));
-        assert!(!is_direct_connect_mcp_url("https://example.com/{tenant}/mcp"));
+        assert!(!is_direct_connect_mcp_url(
+            "https://example.com/{tenant}/mcp"
+        ));
     }
 
     #[tokio::test]
@@ -8575,7 +9355,8 @@ mod tests {
         let app = cli_tools_router().with_state(state.clone());
 
         // GET status
-        let (st, val) = call_router(app.clone(), "GET", "/api/cli-tools/antigravity-mitm", None).await;
+        let (st, val) =
+            call_router(app.clone(), "GET", "/api/cli-tools/antigravity-mitm", None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(val["mitmRouterBaseUrl"], json!("http://localhost:20128"));
 
@@ -8638,10 +9419,7 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(
-            val["aliases"]["gemini-pro"],
-            json!("cc/claude-opus-4-6")
-        );
+        assert_eq!(val["aliases"]["gemini-pro"], json!("cc/claude-opus-4-6"));
         assert!(val["aliases"].get("empty").is_none());
 
         // Verify aliases.json cache was written
@@ -8769,7 +9547,8 @@ mod tests {
         assert_eq!(tools[0]["name"], json!("search"));
 
         // JSON response parsing
-        let raw_json = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":""}]}}"#;
+        let raw_json =
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":""}]}}"#;
         let tools_json = parse_mcp_tools_from_response("application/json", raw_json);
         assert_eq!(tools_json.len(), 1);
         assert_eq!(tools_json[0]["name"], json!("ping"));

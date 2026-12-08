@@ -1,16 +1,16 @@
+use axum::{
+    Json,
+    extract::State,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
-use axum::{
-    extract::State,
-    http::{header, StatusCode},
-    response::{IntoResponse, Response},
-    Json,
-};
-use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::routes::AppState;
 
@@ -107,11 +107,17 @@ impl TunnelManager {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                return Err(format!("Failed to spawn cloudflared: {}. Ensure cloudflared is installed.", e));
+                return Err(format!(
+                    "Failed to spawn cloudflared: {}. Ensure cloudflared is installed.",
+                    e
+                ));
             }
         };
 
-        let stderr = child.stderr.take().ok_or("Failed to capture cloudflared stderr")?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or("Failed to capture cloudflared stderr")?;
         let mut reader = BufReader::new(stderr).lines();
 
         let mut found_url = None;
@@ -149,7 +155,9 @@ impl TunnelManager {
             Some(u) => u,
             None => {
                 let _ = child.kill().await;
-                return Err("Failed to obtain trycloudflare.com tunnel URL within timeout".to_string());
+                return Err(
+                    "Failed to obtain trycloudflare.com tunnel URL within timeout".to_string(),
+                );
             }
         };
 
@@ -196,7 +204,8 @@ impl TunnelManager {
 }
 
 // Global tunnel manager lazy instance
-static TUNNEL_MGR: std::sync::LazyLock<TunnelManager> = std::sync::LazyLock::new(TunnelManager::new);
+static TUNNEL_MGR: std::sync::LazyLock<TunnelManager> =
+    std::sync::LazyLock::new(TunnelManager::new);
 
 pub async fn tunnel_status_handler(State(_state): State<AppState>) -> Response {
     let cf_status = TUNNEL_MGR.get_status().await;
@@ -226,7 +235,8 @@ pub async fn tunnel_status_handler(State(_state): State<AppState>) -> Response {
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
         Json(full),
-    ).into_response()
+    )
+        .into_response()
 }
 
 pub async fn tunnel_enable_handler(State(state): State<AppState>) -> Response {
@@ -244,7 +254,8 @@ pub async fn tunnel_enable_handler(State(state): State<AppState>) -> Response {
                 "shortId": st.short_id,
                 "publicUrl": st.public_url
             })),
-        ).into_response(),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             [
@@ -252,7 +263,8 @@ pub async fn tunnel_enable_handler(State(state): State<AppState>) -> Response {
                 (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
             ],
             Json(json!({ "error": e })),
-        ).into_response(),
+        )
+            .into_response(),
     }
 }
 
@@ -265,7 +277,8 @@ pub async fn tunnel_disable_handler(State(_state): State<AppState>) -> Response 
                 (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
             ],
             Json(json!({ "success": true })),
-        ).into_response(),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             [
@@ -273,7 +286,8 @@ pub async fn tunnel_disable_handler(State(_state): State<AppState>) -> Response 
                 (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
             ],
             Json(json!({ "error": e })),
-        ).into_response(),
+        )
+            .into_response(),
     }
 }
 
@@ -297,7 +311,8 @@ pub async fn tailscale_check_handler(State(_state): State<AppState>) -> Response
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
         Json(resp),
-    ).into_response()
+    )
+        .into_response()
 }
 
 pub async fn tailscale_enable_handler(State(_state): State<AppState>) -> Response {
@@ -310,7 +325,8 @@ pub async fn tailscale_enable_handler(State(_state): State<AppState>) -> Respons
                 (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
             ],
             Json(json!({ "error": "Tailscale is not installed on the system." })),
-        ).into_response();
+        )
+            .into_response();
     }
 
     (
@@ -320,7 +336,8 @@ pub async fn tailscale_enable_handler(State(_state): State<AppState>) -> Respons
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
         Json(json!({ "success": false, "needsLogin": true, "authUrl": "" })),
-    ).into_response()
+    )
+        .into_response()
 }
 
 pub async fn tailscale_disable_handler(State(_state): State<AppState>) -> Response {
@@ -331,7 +348,8 @@ pub async fn tailscale_disable_handler(State(_state): State<AppState>) -> Respon
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
         Json(json!({ "success": true })),
-    ).into_response()
+    )
+        .into_response()
 }
 
 pub async fn tailscale_install_handler(State(_state): State<AppState>) -> Response {

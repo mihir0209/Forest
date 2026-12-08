@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -262,7 +262,10 @@ impl ProxyPool {
         obj.insert("id".to_string(), serde_json::json!(self.id));
         obj.insert("isActive".to_string(), serde_json::json!(self.is_active));
         obj.insert("active".to_string(), serde_json::json!(self.is_active));
-        obj.insert("testStatus".to_string(), serde_json::json!(self.test_status));
+        obj.insert(
+            "testStatus".to_string(),
+            serde_json::json!(self.test_status),
+        );
         obj.insert("status".to_string(), serde_json::json!(self.test_status));
         obj.insert("createdAt".to_string(), serde_json::json!(self.created_at));
         obj.insert("updatedAt".to_string(), serde_json::json!(self.updated_at));
@@ -305,7 +308,10 @@ impl ProxyPool {
     }
 
     pub fn proxy_url(&self) -> Option<&str> {
-        self.data.get("proxyUrl").or_else(|| self.data.get("url")).and_then(|v| v.as_str())
+        self.data
+            .get("proxyUrl")
+            .or_else(|| self.data.get("url"))
+            .and_then(|v| v.as_str())
     }
 
     pub fn no_proxy(&self) -> Option<&str> {
@@ -313,11 +319,17 @@ impl ProxyPool {
     }
 
     pub fn proxy_type(&self) -> &str {
-        self.data.get("type").and_then(|v| v.as_str()).unwrap_or("http")
+        self.data
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("http")
     }
 
     pub fn strict_proxy(&self) -> bool {
-        self.data.get("strictProxy").and_then(|v| v.as_bool()).unwrap_or(false)
+        self.data
+            .get("strictProxy")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
     }
 
     pub fn source(&self) -> Option<&str> {
@@ -660,8 +672,9 @@ impl Database {
         let manager = SqliteConnectionManager::new(path, true);
         let max_pool_size = (std::thread::available_parallelism()
             .map(|n| n.get())
-            .unwrap_or(4) * 4)
-            .clamp(8, 32) as u32;
+            .unwrap_or(4)
+            * 4)
+        .clamp(8, 32) as u32;
 
         let pool = r2d2::Pool::builder()
             .max_size(max_pool_size)
@@ -829,17 +842,41 @@ impl Database {
         )?;
 
         // Idempotent column migrations for existing databases
-        let _ = conn.execute("ALTER TABLE combos ADD COLUMN strategy TEXT DEFAULT 'fallback'", []);
-        let _ = conn.execute("ALTER TABLE combos ADD COLUMN matchRules TEXT DEFAULT '[]'", []);
-        let _ = conn.execute("ALTER TABLE combos ADD COLUMN customPrompt TEXT DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE usageHistory ADD COLUMN cachedTokens INTEGER DEFAULT 0", []);
+        let _ = conn.execute(
+            "ALTER TABLE combos ADD COLUMN strategy TEXT DEFAULT 'fallback'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE combos ADD COLUMN matchRules TEXT DEFAULT '[]'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE combos ADD COLUMN customPrompt TEXT DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE usageHistory ADD COLUMN cachedTokens INTEGER DEFAULT 0",
+            [],
+        );
         let _ = conn.execute("ALTER TABLE apiKeys ADD COLUMN budgetUsd REAL", []);
         let _ = conn.execute("ALTER TABLE apiKeys ADD COLUMN budgetResetHours REAL", []);
-        let _ = conn.execute("ALTER TABLE apiKeys ADD COLUMN budgetWindowStartedAt TEXT", []);
-        let _ = conn.execute("ALTER TABLE apiKeys ADD COLUMN billingMode TEXT DEFAULT 'credits'", []);
+        let _ = conn.execute(
+            "ALTER TABLE apiKeys ADD COLUMN budgetWindowStartedAt TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE apiKeys ADD COLUMN billingMode TEXT DEFAULT 'credits'",
+            [],
+        );
         let _ = conn.execute("ALTER TABLE apiKeys ADD COLUMN byokProvider TEXT", []);
-        let _ = conn.execute("ALTER TABLE apiKeys ADD COLUMN regenerateVersion INTEGER DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE apiKeys ADD COLUMN metadata TEXT DEFAULT '{}'", []);
+        let _ = conn.execute(
+            "ALTER TABLE apiKeys ADD COLUMN regenerateVersion INTEGER DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE apiKeys ADD COLUMN metadata TEXT DEFAULT '{}'",
+            [],
+        );
         let _ = conn.execute("ALTER TABLE apiKeys ADD COLUMN updatedAt TEXT", []);
 
         conn.execute_batch(
@@ -862,7 +899,7 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_audit_owner_time ON auditLog(ownerRef, timestamp DESC);
             CREATE INDEX IF NOT EXISTS idx_audit_ts ON auditLog(timestamp DESC);
             CREATE INDEX IF NOT EXISTS idx_audit_action ON auditLog(action, timestamp DESC);
-            "#
+            "#,
         )?;
 
         Ok(())
@@ -914,7 +951,9 @@ impl Database {
 
     /// Subscribes to live settings updates when backed by Postgres LISTEN/NOTIFY.
     /// Returns `None` for SQLite-backed databases.
-    pub fn subscribe_settings(&self) -> Option<tokio::sync::watch::Receiver<Option<serde_json::Value>>> {
+    pub fn subscribe_settings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Option<serde_json::Value>>> {
         self.pg.as_ref().map(|pg| pg.subscribe_settings())
     }
 
@@ -937,9 +976,9 @@ impl Database {
     /// Returns a read connection: either borrowed from the read-only pool or from the writer fallback.
     pub fn reader(&self) -> anyhow::Result<ReadConnection<'_>> {
         if let Some(ref pool) = self.reader_pool {
-            let conn = pool
-                .get()
-                .map_err(|e| anyhow::anyhow!("Failed to acquire reader connection from pool: {}", e))?;
+            let conn = pool.get().map_err(|e| {
+                anyhow::anyhow!("Failed to acquire reader connection from pool: {}", e)
+            })?;
             Ok(ReadConnection::Pooled(conn))
         } else if let Some(ref writer) = self.writer {
             let guard = match writer.lock() {
@@ -994,10 +1033,7 @@ impl Database {
     }
 
     /// Spawns the write-behind background task for batch inserting usage records.
-    fn spawn_usage_worker(
-        conn: Arc<Mutex<Connection>>,
-        mut rx: mpsc::Receiver<UsageRecord>,
-    ) {
+    fn spawn_usage_worker(conn: Arc<Mutex<Connection>>, mut rx: mpsc::Receiver<UsageRecord>) {
         tokio::spawn(async move {
             let mut batch = Vec::with_capacity(64);
             let mut interval = tokio::time::interval(Duration::from_millis(100));
@@ -1118,10 +1154,7 @@ impl Database {
         });
     }
 
-    fn flush_request_details_batch(
-        conn: &Arc<Mutex<Connection>>,
-        batch: &mut Vec<RequestDetail>,
-    ) {
+    fn flush_request_details_batch(conn: &Arc<Mutex<Connection>>, batch: &mut Vec<RequestDetail>) {
         if batch.is_empty() {
             return;
         }
@@ -1150,7 +1183,8 @@ impl Database {
                 )?;
 
                 for item in batch.drain(..) {
-                    let data_str = serde_json::to_string(&item).unwrap_or_else(|_| "{}".to_string());
+                    let data_str =
+                        serde_json::to_string(&item).unwrap_or_else(|_| "{}".to_string());
                     stmt.execute(params![
                         item.id,
                         item.timestamp,
@@ -1164,7 +1198,9 @@ impl Database {
             }
 
             // Pruning retention limit (max 10,000 rows)
-            let count: i64 = tx.query_row("SELECT COUNT(*) FROM requestDetails", [], |r| r.get(0)).unwrap_or(0);
+            let count: i64 = tx
+                .query_row("SELECT COUNT(*) FROM requestDetails", [], |r| r.get(0))
+                .unwrap_or(0);
             if count > 10000 {
                 let excess = count - 10000;
                 let _ = tx.execute(
@@ -1214,7 +1250,8 @@ impl Database {
             return pg.get_request_details_count();
         }
         let guard = self.reader()?;
-        let count: i64 = guard.query_row("SELECT COUNT(*) FROM requestDetails", [], |r| r.get(0))?;
+        let count: i64 =
+            guard.query_row("SELECT COUNT(*) FROM requestDetails", [], |r| r.get(0))?;
         Ok(count)
     }
 
@@ -1251,10 +1288,14 @@ impl Database {
             budget_usd: row.get(24)?,
             budget_reset_hours: row.get(25)?,
             budget_window_started_at: row.get(26)?,
-            billing_mode: row.get::<_, Option<String>>(27)?.unwrap_or_else(|| "credits".to_string()),
+            billing_mode: row
+                .get::<_, Option<String>>(27)?
+                .unwrap_or_else(|| "credits".to_string()),
             byok_provider: row.get(28)?,
             regenerate_version: row.get::<_, Option<i64>>(29)?.unwrap_or(0),
-            metadata: row.get::<_, Option<String>>(30)?.unwrap_or_else(|| "{}".to_string()),
+            metadata: row
+                .get::<_, Option<String>>(30)?
+                .unwrap_or_else(|| "{}".to_string()),
             updated_at: row.get(31)?,
         })
     }
@@ -1278,7 +1319,9 @@ impl Database {
             "#,
         )?;
 
-        let result = stmt.query_row(params![key], Self::row_to_api_key).optional()?;
+        let result = stmt
+            .query_row(params![key], Self::row_to_api_key)
+            .optional()?;
         Ok(result)
     }
 
@@ -1301,7 +1344,9 @@ impl Database {
             "#,
         )?;
 
-        let result = stmt.query_row(params![id], Self::row_to_api_key).optional()?;
+        let result = stmt
+            .query_row(params![id], Self::row_to_api_key)
+            .optional()?;
         Ok(result)
     }
 
@@ -1451,10 +1496,8 @@ impl Database {
             return pg.delete_api_key(id);
         }
         let guard = self.writer();
-        let affected = guard.execute(
-            "DELETE FROM apiKeys WHERE id = ?1 OR key = ?1",
-            params![id],
-        )?;
+        let affected =
+            guard.execute("DELETE FROM apiKeys WHERE id = ?1 OR key = ?1", params![id])?;
         Ok(affected > 0)
     }
 
@@ -1462,7 +1505,10 @@ impl Database {
     // Audit Log Operations
     // ==========================================
 
-    pub fn append_audit_event(&self, event: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    pub fn append_audit_event(
+        &self,
+        event: &serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
         if let Some(ref pg) = self.pg {
             return pg.append_audit_event(event);
         }
@@ -1471,22 +1517,32 @@ impl Database {
             .get("id")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
-            .unwrap_or_else(|| {
-                format!("{:x}", chrono::Utc::now().timestamp_micros())
-            });
+            .unwrap_or_else(|| format!("{:x}", chrono::Utc::now().timestamp_micros()));
         let timestamp = event
             .get("timestamp")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-        let actor = event.get("actor").and_then(|v| v.as_str()).unwrap_or("admin-token");
-        let action = event.get("action").and_then(|v| v.as_str()).unwrap_or("unknown");
-        let resource_type = event.get("resourceType").and_then(|v| v.as_str()).unwrap_or("unknown");
+        let actor = event
+            .get("actor")
+            .and_then(|v| v.as_str())
+            .unwrap_or("admin-token");
+        let action = event
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let resource_type = event
+            .get("resourceType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
         let resource_id = event.get("resourceId").and_then(|v| v.as_str());
         let owner_ref = event.get("ownerRef").and_then(|v| v.as_str());
         let request_id = event.get("requestId").and_then(|v| v.as_str());
         let source_ip = event.get("sourceIp").and_then(|v| v.as_str());
-        let outcome = event.get("outcome").and_then(|v| v.as_str()).unwrap_or("success");
+        let outcome = event
+            .get("outcome")
+            .and_then(|v| v.as_str())
+            .unwrap_or("success");
         let before = event.get("before").map(|v| v.to_string());
         let after = event.get("after").map(|v| v.to_string());
         let metadata = event
@@ -1563,7 +1619,8 @@ impl Database {
             let after_str: Option<String> = row.get(11)?;
             let meta_str: Option<String> = row.get(12)?;
 
-            let before = before_str.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+            let before =
+                before_str.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
             let after = after_str.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
             let metadata = meta_str
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -1677,11 +1734,24 @@ impl Database {
         request_id: &str,
         reserve_usd: Option<f64>,
         commit_usd: Option<f64>,
-    ) -> Result<serde_json::Value, (axum::http::StatusCode, String, Option<serde_json::Value>)> {
+    ) -> Result<serde_json::Value, (axum::http::StatusCode, String, Option<serde_json::Value>)>
+    {
         let key = self
             .get_api_key_by_id(key_id)
-            .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string(), None))?
-            .ok_or_else(|| (axum::http::StatusCode::NOT_FOUND, "API key not found".to_string(), None))?;
+            .map_err(|e| {
+                (
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    e.to_string(),
+                    None,
+                )
+            })?
+            .ok_or_else(|| {
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    "API key not found".to_string(),
+                    None,
+                )
+            })?;
 
         if key.budget_usd.is_none() {
             return Err((
@@ -1703,7 +1773,10 @@ impl Database {
                 ));
             }
             let mut state = self.get_budget_state(&key);
-            let remaining = state.get("remaining").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let remaining = state
+                .get("remaining")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
             if reserve_amount > remaining {
                 if let Some(obj) = state.as_object_mut() {
                     obj.insert("reserved".to_string(), json!(false));
@@ -1745,11 +1818,13 @@ impl Database {
             let existing_exists = if let Some(ref pg) = self.pg {
                 pg.has_budget_commit(&key.id, &commit_model)
             } else {
-                let guard = self.reader().map_err(|e| (
-                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Failed to acquire reader connection: {}", e),
-                    None,
-                ))?;
+                let guard = self.reader().map_err(|e| {
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Failed to acquire reader connection: {}", e),
+                        None,
+                    )
+                })?;
                 let existing: Option<f64> = guard
                     .query_row(
                         "SELECT cost FROM usageHistory WHERE apiKeyId = ? AND provider = 'budget' AND model = ? LIMIT 1",
@@ -1778,7 +1853,10 @@ impl Database {
             drop(res_guard);
 
             let mut state = self.get_budget_state(&key);
-            let remaining = state.get("remaining").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let remaining = state
+                .get("remaining")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
             if reservation.is_none() && commit_amount > remaining {
                 if let Some(obj) = state.as_object_mut() {
                     obj.insert("committed".to_string(), json!(false));
@@ -1843,22 +1921,27 @@ impl Database {
         status: u16,
         latency_ms: u64,
     ) {
-        let scope = tenant.filter(|t| !t.trim().is_empty()).unwrap_or("anonymous").to_string();
+        let scope = tenant
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or("anonymous")
+            .to_string();
         let key = format!("{}:{}:{}:{}", scope, provider, connection_id, model);
 
         let mut outcomes = self.metrics.provider_outcomes.lock().unwrap();
-        let outcome = outcomes.entry(key.clone()).or_insert_with(|| ProviderOutcome {
-            tenant: scope.clone(),
-            provider: provider.to_string(),
-            connection_id: connection_id.to_string(),
-            model: model.to_string(),
-            successes: 0,
-            failures: 0,
-            consecutive_failures: 0,
-            last_status: status,
-            last_latency_ms: latency_ms,
-            updated_at: chrono::Utc::now().timestamp_millis() as u64,
-        });
+        let outcome = outcomes
+            .entry(key.clone())
+            .or_insert_with(|| ProviderOutcome {
+                tenant: scope.clone(),
+                provider: provider.to_string(),
+                connection_id: connection_id.to_string(),
+                model: model.to_string(),
+                successes: 0,
+                failures: 0,
+                consecutive_failures: 0,
+                last_status: status,
+                last_latency_ms: latency_ms,
+                updated_at: chrono::Utc::now().timestamp_millis() as u64,
+            });
 
         if success {
             outcome.successes += 1;
@@ -1872,14 +1955,19 @@ impl Database {
         outcome.updated_at = chrono::Utc::now().timestamp_millis() as u64;
 
         let total = outcome.successes + outcome.failures;
-        let is_alert = outcome.consecutive_failures >= 3 || (total >= 5 && (outcome.failures as f64 / total as f64) >= 0.5);
+        let is_alert = outcome.consecutive_failures >= 3
+            || (total >= 5 && (outcome.failures as f64 / total as f64) >= 0.5);
 
         let mut alerts = self.metrics.alerts.lock().unwrap();
         alerts.retain(|a| a.fingerprint != key);
         if is_alert {
             alerts.push(MetricAlert {
                 fingerprint: key,
-                severity: if outcome.consecutive_failures >= 5 { "critical".to_string() } else { "warning".to_string() },
+                severity: if outcome.consecutive_failures >= 5 {
+                    "critical".to_string()
+                } else {
+                    "warning".to_string()
+                },
                 alert_type: "provider_degraded".to_string(),
                 tenant: scope,
                 provider: provider.to_string(),
@@ -1903,13 +1991,19 @@ impl Database {
     }
 
     pub fn get_metrics_snapshot(&self, tenant: Option<&str>) -> serde_json::Value {
-        let scope = tenant.filter(|t| !t.trim().is_empty()).unwrap_or("anonymous");
+        let scope = tenant
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or("anonymous");
         let filter_tenant = tenant.is_some();
 
         let counters_guard = self.metrics.counters.lock().unwrap();
         let mut counters: Vec<serde_json::Value> = Vec::new();
         for counter in counters_guard.values() {
-            let item_tenant = counter.labels.get("tenant").map(|s| s.as_str()).unwrap_or("anonymous");
+            let item_tenant = counter
+                .labels
+                .get("tenant")
+                .map(|s| s.as_str())
+                .unwrap_or("anonymous");
             if !filter_tenant || item_tenant == scope {
                 counters.push(json!({
                     "name": counter.name,
@@ -1973,7 +2067,10 @@ impl Database {
                 if let Some(labels) = c.get("labels").and_then(|v| v.as_object()) {
                     for (k, v) in labels {
                         let str_v = v.as_str().unwrap_or("");
-                        let escaped = str_v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+                        let escaped = str_v
+                            .replace('\\', "\\\\")
+                            .replace('"', "\\\"")
+                            .replace('\n', "\\n");
                         label_parts.push(format!("{}=\"{}\"", k, escaped));
                     }
                 }
@@ -1986,24 +2083,57 @@ impl Database {
         }
         if let Some(providers) = snapshot.get("providers").and_then(|v| v.as_array()) {
             for p in providers {
-                let tenant = p.get("tenant").and_then(|v| v.as_str()).unwrap_or("anonymous");
+                let tenant = p
+                    .get("tenant")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("anonymous");
                 let provider = p.get("provider").and_then(|v| v.as_str()).unwrap_or("");
                 let model = p.get("model").and_then(|v| v.as_str()).unwrap_or("");
                 let conn = p.get("connectionId").and_then(|v| v.as_str()).unwrap_or("");
-                let labels = format!("tenant=\"{}\",provider=\"{}\",model=\"{}\",connection=\"{}\"", tenant, provider, model, conn);
+                let labels = format!(
+                    "tenant=\"{}\",provider=\"{}\",model=\"{}\",connection=\"{}\"",
+                    tenant, provider, model, conn
+                );
                 let successes = p.get("successes").and_then(|v| v.as_u64()).unwrap_or(0);
                 let failures = p.get("failures").and_then(|v| v.as_u64()).unwrap_or(0);
-                let consecutive = p.get("consecutiveFailures").and_then(|v| v.as_u64()).unwrap_or(0);
+                let consecutive = p
+                    .get("consecutiveFailures")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
                 let last_lat = p.get("lastLatencyMs").and_then(|v| v.as_u64()).unwrap_or(0);
-                lines.push(format!("provider_successes_total{{{}}} {}", labels, successes));
-                lines.push(format!("provider_failures_total{{{}}} {}", labels, failures));
-                lines.push(format!("provider_consecutive_failures{{{}}} {}", labels, consecutive));
-                lines.push(format!("provider_last_latency_ms{{{}}} {}", labels, last_lat));
+                lines.push(format!(
+                    "provider_successes_total{{{}}} {}",
+                    labels, successes
+                ));
+                lines.push(format!(
+                    "provider_failures_total{{{}}} {}",
+                    labels, failures
+                ));
+                lines.push(format!(
+                    "provider_consecutive_failures{{{}}} {}",
+                    labels, consecutive
+                ));
+                lines.push(format!(
+                    "provider_last_latency_ms{{{}}} {}",
+                    labels, last_lat
+                ));
             }
         }
-        let avg = snapshot.get("latency").and_then(|l| l.get("averageMs")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let max = snapshot.get("latency").and_then(|l| l.get("maxMs")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let alert_count = snapshot.get("alerts").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let avg = snapshot
+            .get("latency")
+            .and_then(|l| l.get("averageMs"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let max = snapshot
+            .get("latency")
+            .and_then(|l| l.get("maxMs"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let alert_count = snapshot
+            .get("alerts")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
         lines.push(format!("gateway_latency_average_ms {}", avg));
         lines.push(format!("gateway_latency_max_ms {}", max));
         lines.push(format!("gateway_alerts {}", alert_count));
@@ -2013,7 +2143,11 @@ impl Database {
 
     pub fn get_alerts(&self, tenant: Option<&str>) -> Vec<serde_json::Value> {
         let snapshot = self.get_metrics_snapshot(tenant);
-        snapshot.get("alerts").and_then(|v| v.as_array()).cloned().unwrap_or_default()
+        snapshot
+            .get("alerts")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Validates an API key: checks active flag, expiration date, and rate limits.
@@ -2125,8 +2259,7 @@ impl Database {
 
         let rows = stmt.query_map([], |row| {
             let data_str: String = row.get(7)?;
-            let parsed_data: ConnectionData =
-                serde_json::from_str(&data_str).unwrap_or_default();
+            let parsed_data: ConnectionData = serde_json::from_str(&data_str).unwrap_or_default();
 
             Ok(ProviderConnection {
                 id: row.get(0)?,
@@ -2158,7 +2291,9 @@ impl Database {
         let all = self.load_provider_connections()?;
         Ok(all
             .into_iter()
-            .filter(|c| c.is_active && provider.map_or(true, |p| c.provider.eq_ignore_ascii_case(p)))
+            .filter(|c| {
+                c.is_active && provider.map_or(true, |p| c.provider.eq_ignore_ascii_case(p))
+            })
             .collect())
     }
 
@@ -2278,10 +2413,7 @@ impl Database {
             .or_else(|| model.get("provider"))
             .and_then(|v| v.as_str())
             .unwrap_or("custom");
-        let id = model
-            .get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let id = model.get("id").and_then(|v| v.as_str()).unwrap_or("");
         let model_type = model
             .get("type")
             .or_else(|| model.get("kind"))
@@ -2307,7 +2439,12 @@ impl Database {
     }
 
     /// Deletes a custom model from kv table under scope 'customModels'.
-    pub fn delete_custom_model(&self, provider_alias: &str, id: &str, model_type: &str) -> anyhow::Result<()> {
+    pub fn delete_custom_model(
+        &self,
+        provider_alias: &str,
+        id: &str,
+        model_type: &str,
+    ) -> anyhow::Result<()> {
         if let Some(ref pg) = self.pg {
             return pg.delete_custom_model(provider_alias, id, model_type);
         }
@@ -2321,12 +2458,15 @@ impl Database {
     }
 
     /// Loads model display names from kv scope 'modelDisplayNames'.
-    pub fn load_model_display_names(&self) -> anyhow::Result<std::collections::HashMap<String, String>> {
+    pub fn load_model_display_names(
+        &self,
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
         if let Some(ref pg) = self.pg {
             return pg.load_model_display_names();
         }
         let guard = self.reader()?;
-        let mut stmt = guard.prepare_cached("SELECT key, value FROM kv WHERE scope = 'modelDisplayNames'")?;
+        let mut stmt =
+            guard.prepare_cached("SELECT key, value FROM kv WHERE scope = 'modelDisplayNames'")?;
         let rows = stmt.query_map([], |row| {
             let key: String = row.get(0)?;
             let val_str: String = row.get(1)?;
@@ -2371,12 +2511,15 @@ impl Database {
     }
 
     /// Loads disabled models by provider alias from kv scope 'disabledModels'.
-    pub fn load_disabled_models(&self) -> anyhow::Result<std::collections::HashMap<String, Vec<String>>> {
+    pub fn load_disabled_models(
+        &self,
+    ) -> anyhow::Result<std::collections::HashMap<String, Vec<String>>> {
         if let Some(ref pg) = self.pg {
             return pg.load_disabled_models();
         }
         let guard = self.reader()?;
-        let mut stmt = guard.prepare_cached("SELECT key, value FROM kv WHERE scope = 'disabledModels'")?;
+        let mut stmt =
+            guard.prepare_cached("SELECT key, value FROM kv WHERE scope = 'disabledModels'")?;
         let rows = stmt.query_map([], |row| {
             let key: String = row.get(0)?;
             let val_str: String = row.get(1)?;
@@ -2481,7 +2624,8 @@ impl Database {
             return pg.load_model_aliases();
         }
         let guard = self.reader()?;
-        let mut stmt = guard.prepare_cached("SELECT key, value FROM kv WHERE scope = 'modelAliases'")?;
+        let mut stmt =
+            guard.prepare_cached("SELECT key, value FROM kv WHERE scope = 'modelAliases'")?;
         let rows = stmt.query_map([], |row| {
             let key: String = row.get(0)?;
             let val_str: String = row.get(1)?;
@@ -2664,10 +2808,8 @@ impl Database {
             return pg.delete_combo(id);
         }
         let guard = self.writer();
-        let affected = guard.execute(
-            "DELETE FROM combos WHERE id = ?1 OR name = ?1",
-            params![id],
-        )?;
+        let affected =
+            guard.execute("DELETE FROM combos WHERE id = ?1 OR name = ?1", params![id])?;
         Ok(affected > 0)
     }
 
@@ -2679,10 +2821,8 @@ impl Database {
         let guard = self.writer();
         let mut count = 0;
         for id in ids {
-            let affected = guard.execute(
-                "DELETE FROM combos WHERE id = ?1 OR name = ?1",
-                params![id],
-            )?;
+            let affected =
+                guard.execute("DELETE FROM combos WHERE id = ?1 OR name = ?1", params![id])?;
             count += affected;
         }
         Ok(count)
@@ -2694,8 +2834,7 @@ impl Database {
             return pg.get_usage_count();
         }
         let guard = self.reader()?;
-        let count: i64 =
-            guard.query_row("SELECT COUNT(*) FROM usageHistory", [], |r| r.get(0))?;
+        let count: i64 = guard.query_row("SELECT COUNT(*) FROM usageHistory", [], |r| r.get(0))?;
         Ok(count)
     }
 
@@ -3093,7 +3232,10 @@ impl Database {
 
         let mut out = Vec::new();
         for k in keys {
-            let u = usage_by_key.get(&k.key).copied().unwrap_or((0, 0, 0, 0, 0.0));
+            let u = usage_by_key
+                .get(&k.key)
+                .copied()
+                .unwrap_or((0, 0, 0, 0, 0.0));
             let masked = if k.key.len() > 11 {
                 format!("{}...{}", &k.key[..7], &k.key[k.key.len() - 4..])
             } else {
@@ -3153,7 +3295,9 @@ impl Database {
         }
 
         if let Ok(mut stmt) = guard.prepare("SELECT id, name FROM providerNodes") {
-            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            }) {
                 for (id, _name) in rows.flatten() {
                     provider_set.insert(id);
                 }
@@ -3255,14 +3399,19 @@ impl Database {
                         let stat: Option<String> = r.get(5)?;
                         let data_str: String = r.get(6)?;
 
-                        if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&data_str) {
+                        if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&data_str)
+                        {
                             if let Some(obj) = parsed.as_object_mut() {
                                 obj.entry("id").or_insert_with(|| serde_json::json!(id));
-                                obj.entry("timestamp").or_insert_with(|| serde_json::json!(ts));
-                                obj.entry("provider").or_insert_with(|| serde_json::json!(prov));
+                                obj.entry("timestamp")
+                                    .or_insert_with(|| serde_json::json!(ts));
+                                obj.entry("provider")
+                                    .or_insert_with(|| serde_json::json!(prov));
                                 obj.entry("model").or_insert_with(|| serde_json::json!(mdl));
-                                obj.entry("connectionId").or_insert_with(|| serde_json::json!(conn_id));
-                                obj.entry("status").or_insert_with(|| serde_json::json!(stat));
+                                obj.entry("connectionId")
+                                    .or_insert_with(|| serde_json::json!(conn_id));
+                                obj.entry("status")
+                                    .or_insert_with(|| serde_json::json!(stat));
                             }
                             Ok(parsed)
                         } else {
@@ -3297,7 +3446,9 @@ impl Database {
         let count_sql = format!("SELECT COUNT(*) FROM usageHistory {}", where_clause);
         let mut count_stmt = guard.prepare(&count_sql)?;
         let count_params = rusqlite::params_from_iter(param_values.iter());
-        let total: i64 = count_stmt.query_row(count_params, |r| r.get(0)).unwrap_or(0);
+        let total: i64 = count_stmt
+            .query_row(count_params, |r| r.get(0))
+            .unwrap_or(0);
 
         let select_sql = format!(
             "SELECT id, timestamp, provider, model, connectionId, apiKey, promptTokens, completionTokens, cachedTokens, cost, status, endpoint FROM usageHistory {} ORDER BY id DESC LIMIT ? OFFSET ?",
@@ -3312,22 +3463,25 @@ impl Database {
         query_params.push(Box::new(ps));
         query_params.push(Box::new(offset));
 
-        let rows = stmt.query_map(rusqlite::params_from_iter(query_params.iter().map(|b| &**b)), |r| {
-            Ok(serde_json::json!({
-                "id": r.get::<_, i64>(0)?,
-                "timestamp": r.get::<_, String>(1)?,
-                "provider": r.get::<_, Option<String>>(2)?,
-                "model": r.get::<_, Option<String>>(3)?,
-                "connectionId": r.get::<_, Option<String>>(4)?,
-                "apiKey": r.get::<_, Option<String>>(5)?,
-                "promptTokens": r.get::<_, i64>(6)?,
-                "completionTokens": r.get::<_, i64>(7)?,
-                "cachedTokens": r.get::<_, i64>(8)?,
-                "cost": r.get::<_, f64>(9)?,
-                "status": r.get::<_, Option<String>>(10)?,
-                "endpoint": r.get::<_, Option<String>>(11)?,
-            }))
-        })?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(query_params.iter().map(|b| &**b)),
+            |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "timestamp": r.get::<_, String>(1)?,
+                    "provider": r.get::<_, Option<String>>(2)?,
+                    "model": r.get::<_, Option<String>>(3)?,
+                    "connectionId": r.get::<_, Option<String>>(4)?,
+                    "apiKey": r.get::<_, Option<String>>(5)?,
+                    "promptTokens": r.get::<_, i64>(6)?,
+                    "completionTokens": r.get::<_, i64>(7)?,
+                    "cachedTokens": r.get::<_, i64>(8)?,
+                    "cost": r.get::<_, f64>(9)?,
+                    "status": r.get::<_, Option<String>>(10)?,
+                    "endpoint": r.get::<_, Option<String>>(11)?,
+                }))
+            },
+        )?;
 
         let mut details = Vec::new();
         for r in rows.flatten() {
@@ -3406,10 +3560,22 @@ impl Database {
             let created_at: String = row.get(4)?;
             let updated_at: String = row.get(5)?;
 
-            let val: serde_json::Value = serde_json::from_str(&data_str).unwrap_or(serde_json::Value::Null);
-            let prefix = val.get("prefix").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let base_url = val.get("baseUrl").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let api_type = val.get("apiType").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let val: serde_json::Value =
+                serde_json::from_str(&data_str).unwrap_or(serde_json::Value::Null);
+            let prefix = val
+                .get("prefix")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let base_url = val
+                .get("baseUrl")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let api_type = val
+                .get("apiType")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
 
             Ok(ProviderNode {
                 id,
@@ -3463,10 +3629,7 @@ impl Database {
             return pg.delete_provider_node(id);
         }
         let guard = self.writer();
-        let affected = guard.execute(
-            "DELETE FROM providerNodes WHERE id = ?1",
-            params![id],
-        )?;
+        let affected = guard.execute("DELETE FROM providerNodes WHERE id = ?1", params![id])?;
         Ok(affected > 0)
     }
 
@@ -3491,9 +3654,20 @@ impl Database {
 
                 let val: serde_json::Value =
                     serde_json::from_str(&data_str).unwrap_or(serde_json::Value::Null);
-                let prefix = val.get("prefix").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let base_url = val.get("baseUrl").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let api_type = val.get("apiType").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let prefix = val
+                    .get("prefix")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let base_url = val
+                    .get("baseUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let api_type = val
+                    .get("apiType")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
 
                 Ok(ProviderNode {
                     id,
@@ -3533,7 +3707,8 @@ impl Database {
             let data_str: String = row.get(3)?;
             let created_at: String = row.get(4)?;
             let updated_at: String = row.get(5)?;
-            let val: serde_json::Value = serde_json::from_str(&data_str).unwrap_or(serde_json::Value::Null);
+            let val: serde_json::Value =
+                serde_json::from_str(&data_str).unwrap_or(serde_json::Value::Null);
 
             Ok(ProxyPool {
                 id,
@@ -3620,10 +3795,7 @@ impl Database {
             return pg.delete_proxy_pool(id);
         }
         let guard = self.writer();
-        let affected = guard.execute(
-            "DELETE FROM proxyPools WHERE id = ?1",
-            params![id],
-        )?;
+        let affected = guard.execute("DELETE FROM proxyPools WHERE id = ?1", params![id])?;
         Ok(affected > 0)
     }
 
@@ -3850,9 +4022,9 @@ impl Database {
         }
 
         let mut provider_nodes = Vec::new();
-        if let Ok(mut stmt) = guard.prepare(
-            "SELECT id, type, name, data, createdAt, updatedAt FROM providerNodes",
-        ) {
+        if let Ok(mut stmt) =
+            guard.prepare("SELECT id, type, name, data, createdAt, updatedAt FROM providerNodes")
+        {
             let rows = stmt.query_map([], |row| {
                 let id: String = row.get(0)?;
                 let node_type: Option<String> = row.get(1)?;
@@ -3878,9 +4050,9 @@ impl Database {
         }
 
         let mut proxy_pools = Vec::new();
-        if let Ok(mut stmt) = guard.prepare(
-            "SELECT id, isActive, testStatus, data, createdAt, updatedAt FROM proxyPools",
-        ) {
+        if let Ok(mut stmt) = guard
+            .prepare("SELECT id, isActive, testStatus, data, createdAt, updatedAt FROM proxyPools")
+        {
             let rows = stmt.query_map([], |row| {
                 let id: String = row.get(0)?;
                 let is_active: i64 = row.get(1)?;
@@ -4065,7 +4237,10 @@ impl Database {
 
     /// Replaces database contents with payload in a single atomic transaction.
     /// Returns per-table written row counts.
-    pub fn import_database(&self, payload: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    pub fn import_database(
+        &self,
+        payload: &serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
         if let Some(ref pg) = self.pg {
             return pg.import_database(payload);
         }
@@ -4124,18 +4299,31 @@ impl Database {
 
         // 2. providerConnections
         let mut pc_count = 0;
-        if let Some(pcs) = payload.get("providerConnections").and_then(|v| v.as_array()) {
+        if let Some(pcs) = payload
+            .get("providerConnections")
+            .and_then(|v| v.as_array())
+        {
             for c in pcs {
                 let id = c.get("id").and_then(|v| v.as_str()).unwrap_or_default();
                 if id.is_empty() {
                     continue;
                 }
-                let provider = c.get("provider").and_then(|v| v.as_str()).unwrap_or_default();
-                let auth_type = c.get("authType").and_then(|v| v.as_str()).unwrap_or("oauth");
+                let provider = c
+                    .get("provider")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let auth_type = c
+                    .get("authType")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("oauth");
                 let name = c.get("name").and_then(|v| v.as_str());
                 let email = c.get("email").and_then(|v| v.as_str());
                 let priority = c.get("priority").and_then(|v| v.as_i64());
-                let is_active = if c.get("isActive").and_then(|v| v.as_bool()) == Some(false) { 0 } else { 1 };
+                let is_active = if c.get("isActive").and_then(|v| v.as_bool()) == Some(false) {
+                    0
+                } else {
+                    1
+                };
                 let now = Utc::now().to_rfc3339();
                 let created_at = c.get("createdAt").and_then(|v| v.as_str()).unwrap_or(&now);
                 let updated_at = c.get("updatedAt").and_then(|v| v.as_str()).unwrap_or(&now);
@@ -4151,7 +4339,10 @@ impl Database {
                 pc_count += 1;
             }
         }
-        counts.insert("providerConnections".to_string(), serde_json::json!(pc_count));
+        counts.insert(
+            "providerConnections".to_string(),
+            serde_json::json!(pc_count),
+        );
 
         // 3. providerNodes
         let mut pn_count = 0;
@@ -4188,8 +4379,15 @@ impl Database {
                 if id.is_empty() {
                     continue;
                 }
-                let is_active = if p.get("isActive").and_then(|v| v.as_bool()) == Some(false) { 0 } else { 1 };
-                let test_status = p.get("testStatus").and_then(|v| v.as_str()).unwrap_or("unknown");
+                let is_active = if p.get("isActive").and_then(|v| v.as_bool()) == Some(false) {
+                    0
+                } else {
+                    1
+                };
+                let test_status = p
+                    .get("testStatus")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
                 let now = Utc::now().to_rfc3339();
                 let created_at = p.get("createdAt").and_then(|v| v.as_str()).unwrap_or(&now);
                 let updated_at = p.get("updatedAt").and_then(|v| v.as_str()).unwrap_or(&now);
@@ -4218,29 +4416,81 @@ impl Database {
                 }
                 let name = k.get("name").and_then(|v| v.as_str());
                 let machine_id = k.get("machineId").and_then(|v| v.as_str());
-                let is_active = if k.get("isActive").and_then(|v| v.as_bool()) == Some(false) { 0 } else { 1 };
+                let is_active = if k.get("isActive").and_then(|v| v.as_bool()) == Some(false) {
+                    0
+                } else {
+                    1
+                };
                 let now = Utc::now().to_rfc3339();
                 let created_at = k.get("createdAt").and_then(|v| v.as_str()).unwrap_or(&now);
-                let rate_limit_requests = k.get("rateLimitRequests").and_then(|v| v.as_i64()).unwrap_or(0);
-                let rate_limit_window_seconds = k.get("rateLimitWindowSeconds").and_then(|v| v.as_i64()).unwrap_or(60);
-                let token_limit_daily = k.get("tokenLimitDaily").and_then(|v| v.as_i64()).unwrap_or(0);
-                let token_limit_monthly = k.get("tokenLimitMonthly").and_then(|v| v.as_i64()).unwrap_or(0);
-                let allowed_models = k.get("allowedModels").and_then(|v| v.as_str()).unwrap_or("");
-                let blocked_models = k.get("blockedModels").and_then(|v| v.as_str()).unwrap_or("");
+                let rate_limit_requests = k
+                    .get("rateLimitRequests")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let rate_limit_window_seconds = k
+                    .get("rateLimitWindowSeconds")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(60);
+                let token_limit_daily = k
+                    .get("tokenLimitDaily")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let token_limit_monthly = k
+                    .get("tokenLimitMonthly")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let allowed_models = k
+                    .get("allowedModels")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let blocked_models = k
+                    .get("blockedModels")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let allowed_ips = k.get("allowedIPs").and_then(|v| v.as_str()).unwrap_or("");
                 let blocked_ips = k.get("blockedIPs").and_then(|v| v.as_str()).unwrap_or("");
                 let expires_at = k.get("expiresAt").and_then(|v| v.as_str()).unwrap_or("");
                 let description = k.get("description").and_then(|v| v.as_str()).unwrap_or("");
                 let owner_ref = k.get("ownerRef").and_then(|v| v.as_str());
-                let max_concurrent_requests = k.get("maxConcurrentRequests").and_then(|v| v.as_i64()).unwrap_or(0);
-                let allowed_providers = k.get("allowedProviders").and_then(|v| v.as_str()).unwrap_or("");
-                let blocked_providers = k.get("blockedProviders").and_then(|v| v.as_str()).unwrap_or("");
-                let force_provider = k.get("forceProvider").and_then(|v| v.as_str()).unwrap_or("");
+                let max_concurrent_requests = k
+                    .get("maxConcurrentRequests")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let allowed_providers = k
+                    .get("allowedProviders")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let blocked_providers = k
+                    .get("blockedProviders")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let force_provider = k
+                    .get("forceProvider")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let force_model = k.get("forceModel").and_then(|v| v.as_str()).unwrap_or("");
-                let allowed_endpoints = k.get("allowedEndpoints").and_then(|v| v.as_str()).unwrap_or("");
-                let blocked_endpoints = k.get("blockedEndpoints").and_then(|v| v.as_str()).unwrap_or("");
-                let metadata = k.get("metadata").map(|v| if v.is_string() { v.as_str().unwrap().to_string() } else { serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string()) }).unwrap_or_else(|| "{}".to_string());
-                let updated_at = k.get("updatedAt").and_then(|v| v.as_str()).unwrap_or(created_at);
+                let allowed_endpoints = k
+                    .get("allowedEndpoints")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let blocked_endpoints = k
+                    .get("blockedEndpoints")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let metadata = k
+                    .get("metadata")
+                    .map(|v| {
+                        if v.is_string() {
+                            v.as_str().unwrap().to_string()
+                        } else {
+                            serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string())
+                        }
+                    })
+                    .unwrap_or_else(|| "{}".to_string());
+                let updated_at = k
+                    .get("updatedAt")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(created_at);
 
                 tx.execute(
                     r#"
@@ -4264,9 +4514,14 @@ impl Database {
                     continue;
                 }
                 let kind = c.get("kind").and_then(|v| v.as_str());
-                let models_str = serde_json::to_string(c.get("models").unwrap_or(&serde_json::json!([])))?;
-                let strategy = c.get("strategy").and_then(|v| v.as_str()).unwrap_or("fallback");
-                let match_rules = serde_json::to_string(c.get("matchRules").unwrap_or(&serde_json::json!([])))?;
+                let models_str =
+                    serde_json::to_string(c.get("models").unwrap_or(&serde_json::json!([])))?;
+                let strategy = c
+                    .get("strategy")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("fallback");
+                let match_rules =
+                    serde_json::to_string(c.get("matchRules").unwrap_or(&serde_json::json!([])))?;
                 let custom_prompt = c.get("customPrompt").and_then(|v| v.as_str()).unwrap_or("");
                 let now = Utc::now().to_rfc3339();
                 let created_at = c.get("createdAt").and_then(|v| v.as_str()).unwrap_or(&now);
@@ -4302,7 +4557,10 @@ impl Database {
         let mut cm_count = 0;
         if let Some(cms) = payload.get("customModels").and_then(|v| v.as_array()) {
             for m in cms {
-                let provider_alias = m.get("providerAlias").and_then(|v| v.as_str()).unwrap_or("custom");
+                let provider_alias = m
+                    .get("providerAlias")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("custom");
                 let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("default");
                 let model_type = m.get("type").and_then(|v| v.as_str()).unwrap_or("llm");
                 let key = format!("{}|{}|{}", provider_alias, id, model_type);
@@ -4365,7 +4623,8 @@ impl Database {
         let Some(provider) = provider else {
             return Ok(false);
         };
-        let affected = guard.execute("DELETE FROM providerConnections WHERE id = ?", params![id])?;
+        let affected =
+            guard.execute("DELETE FROM providerConnections WHERE id = ?", params![id])?;
         if affected > 0 {
             let mut stmt = guard.prepare(
                 "SELECT id FROM providerConnections WHERE provider = ? ORDER BY priority ASC, createdAt ASC",
@@ -4386,7 +4645,10 @@ impl Database {
     }
 
     /// Loads all key/value string pairs for a given `kv` scope.
-    pub fn kv_scope_map(&self, scope: &str) -> anyhow::Result<std::collections::HashMap<String, String>> {
+    pub fn kv_scope_map(
+        &self,
+        scope: &str,
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
         if let Some(ref pg) = self.pg {
             return pg.kv_scope_map(scope);
         }
@@ -4522,9 +4784,10 @@ mod tests {
 
         // Model checks
         assert!(db.check_model_allowed(&found, "openai/gpt-4o").is_ok());
-        assert!(db
-            .check_model_allowed(&found, "anthropic/claude-3-5-sonnet")
-            .is_ok());
+        assert!(
+            db.check_model_allowed(&found, "anthropic/claude-3-5-sonnet")
+                .is_ok()
+        );
         // Blocked model
         assert_eq!(
             db.check_model_allowed(&found, "openai/gpt-3.5-turbo"),
@@ -4570,8 +4833,7 @@ mod tests {
             updated_at: Utc::now().to_rfc3339(),
         };
 
-        db.save_provider_connection(&conn)
-            .expect("save connection");
+        db.save_provider_connection(&conn).expect("save connection");
 
         let loaded = db
             .load_provider_connections()
@@ -4632,7 +4894,9 @@ mod tests {
                 status: Some("ok".to_string()),
                 endpoint: Some("/v1/chat/completions".to_string()),
                 latency_ms: Some(50 + i * 10),
-                tokens: Some(serde_json::json!({ "prompt_tokens": 10 + i, "completion_tokens": 20 + i })),
+                tokens: Some(
+                    serde_json::json!({ "prompt_tokens": 10 + i, "completion_tokens": 20 + i }),
+                ),
                 request: Some(serde_json::json!({ "model": "gpt-4o" })),
                 response: Some(serde_json::json!({ "text": "test response" })),
                 meta: None,
@@ -4643,10 +4907,14 @@ mod tests {
         // Wait for background worker interval to flush
         tokio::time::sleep(Duration::from_millis(350)).await;
 
-        let count = db.get_request_details_count().expect("get request details count");
+        let count = db
+            .get_request_details_count()
+            .expect("get request details count");
         assert_eq!(count, 5);
 
-        let details_val = db.get_request_details(1, 20, None, None, None).expect("get request details");
+        let details_val = db
+            .get_request_details(1, 20, None, None, None)
+            .expect("get request details");
         assert_eq!(details_val["total"], 5);
         let list = details_val["details"].as_array().expect("details array");
         assert_eq!(list.len(), 5);
@@ -4738,7 +5006,10 @@ mod tests {
             id: "combo-1".to_string(),
             name: "smart-fallback".to_string(),
             kind: Some("text".to_string()),
-            models: vec!["openai/gpt-4o".to_string(), "anthropic/claude-3-5-sonnet".to_string()],
+            models: vec![
+                "openai/gpt-4o".to_string(),
+                "anthropic/claude-3-5-sonnet".to_string(),
+            ],
             strategy: Some("fallback".to_string()),
             match_rules: Some("[]".to_string()),
             custom_prompt: Some("be helpful".to_string()),
@@ -4772,7 +5043,11 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let temp_dir = std::env::temp_dir();
-        let test_id = format!("ninerouter_pool_test_{}_{}", std::process::id(), Utc::now().timestamp_micros());
+        let test_id = format!(
+            "ninerouter_pool_test_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_micros()
+        );
         let db_path = temp_dir.join(format!("{}.db", test_id));
 
         // Clean up any stale file
@@ -4878,7 +5153,10 @@ mod tests {
     #[tokio::test]
     async fn test_in_memory_writer_fallback() {
         let db = Database::open_in_memory().expect("open in memory db");
-        assert!(!db.is_pooled(), "In-memory database should use writer fallback");
+        assert!(
+            !db.is_pooled(),
+            "In-memory database should use writer fallback"
+        );
 
         // Verify busy timeout on writer
         {
@@ -4909,10 +5187,16 @@ mod tests {
         let conn = db.writer();
 
         // 1. Verify index presence in sqlite_master
-        let mut stmt = conn.prepare("SELECT name, tbl_name FROM sqlite_master WHERE type = 'index';").expect("prepare");
-        let index_rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        }).expect("query").collect::<Result<Vec<_>, _>>().expect("collect");
+        let mut stmt = conn
+            .prepare("SELECT name, tbl_name FROM sqlite_master WHERE type = 'index';")
+            .expect("prepare");
+        let index_rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect");
 
         let index_names: Vec<String> = index_rows.iter().map(|(name, _)| name.clone()).collect();
         assert!(index_names.contains(&"idx_ak_key".to_string()));
@@ -4932,11 +5216,13 @@ mod tests {
         assert!(index_names.contains(&"idx_audit_ts".to_string()));
 
         // 2. EXPLAIN QUERY PLAN verifies query planner utilizes the indexes
-        let explain_ak: String = conn.query_row(
-            "EXPLAIN QUERY PLAN SELECT * FROM apiKeys WHERE key = 'test';",
-            [],
-            |r| r.get(3),
-        ).expect("explain ak");
+        let explain_ak: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT * FROM apiKeys WHERE key = 'test';",
+                [],
+                |r| r.get(3),
+            )
+            .expect("explain ak");
         println!("explain_ak: {}", explain_ak);
         assert!(explain_ak.contains("USING INDEX") || explain_ak.contains("USING COVERING INDEX"));
 
@@ -4945,13 +5231,18 @@ mod tests {
             [],
             |r| r.get(3),
         ).expect("explain pc");
-        assert!(explain_pc.contains("USING INDEX idx_pc_provider_priority") || explain_pc.contains("USING INDEX idx_pc_provider_active"));
+        assert!(
+            explain_pc.contains("USING INDEX idx_pc_provider_priority")
+                || explain_pc.contains("USING INDEX idx_pc_provider_active")
+        );
 
-        let explain_pp: String = conn.query_row(
-            "EXPLAIN QUERY PLAN SELECT * FROM proxyPools WHERE isActive = 1;",
-            [],
-            |r| r.get(3),
-        ).expect("explain pp");
+        let explain_pp: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT * FROM proxyPools WHERE isActive = 1;",
+                [],
+                |r| r.get(3),
+            )
+            .expect("explain pp");
         assert!(explain_pp.contains("USING INDEX idx_pp_active"));
 
         let explain_uh: String = conn.query_row(
@@ -4959,6 +5250,9 @@ mod tests {
             [],
             |r| r.get(3),
         ).expect("explain uh");
-        assert!(explain_uh.contains("USING INDEX idx_uh_key_ts") || explain_uh.contains("USING INDEX idx_uh_apikey_id"));
+        assert!(
+            explain_uh.contains("USING INDEX idx_uh_key_ts")
+                || explain_uh.contains("USING INDEX idx_uh_apikey_id")
+        );
     }
 }

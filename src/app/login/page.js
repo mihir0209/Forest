@@ -42,7 +42,7 @@ export default function LoginPage() {
         if (res.ok) {
           const data = await res.json();
           if (data.authenticated === true || data.requireLogin === false) {
-            window.location.assign(data.authMode === "cluster" ? (data.role === "user" ? "/cluster/chat" : "/cluster") : "/dashboard");
+            window.location.assign(data.authMode === "cluster" && data.role !== "admin" ? (data.role === "user" ? "/cluster/chat" : "/cluster") : "/dashboard");
             return;
           }
           setHasPassword(!!data.hasPassword);
@@ -84,7 +84,7 @@ export default function LoginPage() {
           return;
         }
         const status = await fetch("/api/auth/status", { cache: "no-store" }).then((response) => response.json());
-        window.location.assign(status.authMode === "cluster" ? (status.role === "user" ? "/cluster/chat" : "/cluster") : "/dashboard");
+        window.location.assign(status.authMode === "cluster" && status.role !== "admin" ? (status.role === "user" ? "/cluster/chat" : "/cluster") : "/dashboard");
       } else {
         const data = await res.json();
         setError(data.error || "Invalid password");

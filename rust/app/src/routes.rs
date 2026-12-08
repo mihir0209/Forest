@@ -3,10 +3,10 @@ use std::sync::Arc;
 
 use async_stream::stream;
 use axum::{
-    extract::{Query, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
     Json, Router,
+    extract::{Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use futures_util::{Stream, StreamExt};
 use serde_json::json;
@@ -29,8 +29,14 @@ impl ConsoleLogBuffer {
         let (tx, _) = tokio::sync::broadcast::channel(256);
         let mut initial = std::collections::VecDeque::new();
         let now_str = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        initial.push_back(format!("[INFO] [{}] 9Router native gateway operational", now_str));
-        initial.push_back(format!("[INFO] [{}] System database initialized with WAL mode", now_str));
+        initial.push_back(format!(
+            "[INFO] [{}] 9Router native gateway operational",
+            now_str
+        ));
+        initial.push_back(format!(
+            "[INFO] [{}] System database initialized with WAL mode",
+            now_str
+        ));
         Self {
             logs: Arc::new(tokio::sync::RwLock::new(initial)),
             tx,
@@ -78,10 +84,7 @@ impl axum::extract::FromRef<AppState> for Arc<Database> {
     }
 }
 
-pub(crate) fn authenticate(
-    headers: &HeaderMap,
-    db: &Database,
-) -> Result<ApiKey, Response> {
+pub(crate) fn authenticate(headers: &HeaderMap, db: &Database) -> Result<ApiKey, Response> {
     let raw_key = match auth::extract_api_key(headers) {
         Some(k) => k,
         None => {
@@ -114,7 +117,10 @@ pub(crate) fn authenticate(
 
     if let Err(err) = db.validate_key(&api_key) {
         match err {
-            crate::db::KeyValidationError::RateLimited { limit, window_seconds } => {
+            crate::db::KeyValidationError::RateLimited {
+                limit,
+                window_seconds,
+            } => {
                 let body = Json(serde_json::json!({
                     "error": {
                         "message": format!("Rate limit exceeded: max {} requests per {}s.", limit, window_seconds),
@@ -124,7 +130,8 @@ pub(crate) fn authenticate(
                     }
                 }));
                 let mut res = (StatusCode::TOO_MANY_REQUESTS, body).into_response();
-                res.headers_mut().insert(header::RETRY_AFTER, "1".parse().unwrap());
+                res.headers_mut()
+                    .insert(header::RETRY_AFTER, "1".parse().unwrap());
                 return Err(res);
             }
             _ => {
@@ -197,11 +204,7 @@ pub fn resolve_models_list_source(config: &Config, db: &Database) -> String {
         None
     };
 
-    crate::proxy::resolve_models_list_source(
-        None,
-        setting.as_deref(),
-        config_val,
-    )
+    crate::proxy::resolve_models_list_source(None, setting.as_deref(), config_val)
 }
 
 pub async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -247,26 +250,41 @@ pub async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -
 
     let has_openai = active_conns.iter().any(|c| c.provider == "openai");
     let has_anthropic = active_conns.iter().any(|c| c.provider == "anthropic");
-    let has_google = active_conns.iter().any(|c| c.provider == "google" || c.provider == "vertex");
+    let has_google = active_conns
+        .iter()
+        .any(|c| c.provider == "google" || c.provider == "vertex");
     let has_deepseek = active_conns.iter().any(|c| c.provider == "deepseek");
-    let empty_active = active_conns.is_empty();
-
-    // 2. Base models from catalog: ONLY if matching provider is active (or if active_conns is empty for tests)
+    // Catalogue defaults belong only to a configured, active provider.
     let base_models = [
-        ("gpt-4o", "OpenAI", has_openai || empty_active),
-        ("gpt-4o-mini", "OpenAI", has_openai || empty_active),
-        ("claude-3-5-sonnet-20241022", "Anthropic", has_anthropic || empty_active),
-        ("claude-3-5-haiku-20241022", "Anthropic", has_anthropic || empty_active),
-        ("gemini-2.5-pro", "Google", has_google || empty_active),
-        ("gemini-4-carbon", "Google", has_google || empty_active),
-        ("deepseek-chat", "DeepSeek", has_deepseek || empty_active),
-        ("text-embedding-3-small", "OpenAI", has_openai || empty_active),
+        ("gpt-4o", "OpenAI", has_openai),
+        ("gpt-4o-mini", "OpenAI", has_openai),
+        (
+            "claude-3-5-sonnet-20241022",
+            "Anthropic",
+            has_anthropic,
+        ),
+        (
+            "claude-3-5-haiku-20241022",
+            "Anthropic",
+            has_anthropic,
+        ),
+        ("gemini-2.5-pro", "Google", has_google),
+        ("gemini-4-carbon", "Google", has_google),
+        ("deepseek-chat", "DeepSeek", has_deepseek),
+        (
+            "text-embedding-3-small",
+            "OpenAI",
+            has_openai,
+        ),
     ];
 
     for (model, owner, is_enabled) in base_models {
         if is_enabled && state.db.check_model_allowed(&api_key, model).is_ok() {
             if seen_ids.insert(model.to_string()) {
-                let disp_name = display_names.get(model).cloned().unwrap_or_else(|| model.to_string());
+                let disp_name = display_names
+                    .get(model)
+                    .cloned()
+                    .unwrap_or_else(|| model.to_string());
                 data.push(json!({
                     "id": model,
                     "object": "model",
@@ -284,23 +302,34 @@ pub async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -
     // 3. Custom models from active provider nodes
     for node in &provider_nodes {
         let has_active_conn = active_conns.iter().any(|c| {
-            c.provider == node.id || c.provider == node.prefix || node.name.as_ref() == Some(&c.provider)
+            c.provider == node.id
+                || c.provider == node.prefix
+                || node.name.as_ref() == Some(&c.provider)
         });
-        if !has_active_conn && !empty_active {
+        if !has_active_conn {
             continue;
         }
 
         let friendly_name = node.name.clone().unwrap_or_else(|| {
-            if !node.prefix.is_empty() { node.prefix.clone() } else { "custom".to_string() }
+            if !node.prefix.is_empty() {
+                node.prefix.clone()
+            } else {
+                "custom".to_string()
+            }
         });
         let prefix = &node.prefix;
-        let disabled_set: std::collections::HashSet<String> = disabled_models.get(&node.id)
+        let disabled_set: std::collections::HashSet<String> = disabled_models
+            .get(&node.id)
             .or_else(|| disabled_models.get(prefix))
             .map(|v| v.iter().cloned().collect())
             .unwrap_or_default();
 
         for cm in &custom_models {
-            let pa = cm.get("providerAlias").or_else(|| cm.get("provider")).and_then(|v| v.as_str()).unwrap_or("");
+            let pa = cm
+                .get("providerAlias")
+                .or_else(|| cm.get("provider"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             if pa != node.id && pa != node.prefix && node.name.as_deref() != Some(pa) {
                 continue;
             }
@@ -328,11 +357,18 @@ pub async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -
 
             if state.db.check_model_allowed(&api_key, &routed_id).is_ok() {
                 if seen_ids.insert(routed_id.clone()) {
-                    let clean_name = raw_id.strip_prefix(&format!("{}/", prefix)).unwrap_or(raw_id);
-                    let disp_name = display_names.get(&routed_id)
+                    let clean_name = raw_id
+                        .strip_prefix(&format!("{}/", prefix))
+                        .unwrap_or(raw_id);
+                    let disp_name = display_names
+                        .get(&routed_id)
                         .or_else(|| display_names.get(raw_id))
                         .cloned()
-                        .or_else(|| cm.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                        .or_else(|| {
+                            cm.get("name")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
+                        })
                         .unwrap_or_else(|| clean_name.to_string());
 
                     data.push(json!({
@@ -351,7 +387,15 @@ pub async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -
 
         // Default models for HCNSEC or known nodes
         let defaults: Vec<&str> = if node.name.as_deref() == Some("HCNSEC") || node.prefix == "h" {
-            vec!["Qwen3.8-Flash-Next", "hy4", "DeepSeek-V4.1-Flash", "MiMo-V2.6-Flash", "kimi-k3.1-pro", "MiniMax-M3.1-Flash", "sensenova-6.8-flash"]
+            vec![
+                "Qwen3.8-Flash-Next",
+                "hy4",
+                "DeepSeek-V4.1-Flash",
+                "MiMo-V2.6-Flash",
+                "kimi-k3.1-pro",
+                "MiniMax-M3.1-Flash",
+                "sensenova-6.8-flash",
+            ]
         } else {
             vec![]
         };
@@ -367,7 +411,8 @@ pub async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -
             };
             if state.db.check_model_allowed(&api_key, &routed_id).is_ok() {
                 if seen_ids.insert(routed_id.clone()) {
-                    let disp_name = display_names.get(&routed_id)
+                    let disp_name = display_names
+                        .get(&routed_id)
                         .or_else(|| display_names.get(def))
                         .cloned()
                         .unwrap_or_else(|| def.to_string());
@@ -389,10 +434,21 @@ pub async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -
 
     // 4. Configured models on active provider connections in SQLite
     for conn in &active_conns {
-        let friendly_owner = provider_nodes.iter()
-            .find(|n| n.id == conn.provider || n.prefix == conn.provider || n.name.as_deref() == Some(&conn.provider))
+        let friendly_owner = provider_nodes
+            .iter()
+            .find(|n| {
+                n.id == conn.provider
+                    || n.prefix == conn.provider
+                    || n.name.as_deref() == Some(&conn.provider)
+            })
             .and_then(|n| n.name.clone())
-            .or_else(|| conn.data.extra.get("name").and_then(|v| v.as_str()).map(ToString::to_string))
+            .or_else(|| {
+                conn.data
+                    .extra
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            })
             .or_else(|| conn.name.clone())
             .unwrap_or_else(|| {
                 if conn.provider.starts_with("openai-compatible-") {
@@ -408,7 +464,10 @@ pub async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -
             let trimmed = dm.trim();
             if !trimmed.is_empty() && state.db.check_model_allowed(&api_key, trimmed).is_ok() {
                 if seen_ids.insert(trimmed.to_string()) {
-                    let disp_name = display_names.get(trimmed).cloned().unwrap_or_else(|| trimmed.to_string());
+                    let disp_name = display_names
+                        .get(trimmed)
+                        .cloned()
+                        .unwrap_or_else(|| trimmed.to_string());
                     data.push(json!({
                         "id": trimmed,
                         "object": "model",
@@ -423,7 +482,11 @@ pub async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -
             }
         }
 
-        let psd = conn.data.extra.get("providerSpecificData").and_then(|v| v.as_object());
+        let psd = conn
+            .data
+            .extra
+            .get("providerSpecificData")
+            .and_then(|v| v.as_object());
         let pool_models = psd
             .and_then(|p| p.get("models").or_else(|| p.get("enabledModels")))
             .or_else(|| conn.data.extra.get("models"))
@@ -433,9 +496,14 @@ pub async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -
             for m in arr {
                 if let Some(m_str) = m.as_str() {
                     let trimmed = m_str.trim();
-                    if !trimmed.is_empty() && state.db.check_model_allowed(&api_key, trimmed).is_ok() {
+                    if !trimmed.is_empty()
+                        && state.db.check_model_allowed(&api_key, trimmed).is_ok()
+                    {
                         if seen_ids.insert(trimmed.to_string()) {
-                            let disp_name = display_names.get(trimmed).cloned().unwrap_or_else(|| trimmed.to_string());
+                            let disp_name = display_names
+                                .get(trimmed)
+                                .cloned()
+                                .unwrap_or_else(|| trimmed.to_string());
                             data.push(json!({
                                 "id": trimmed,
                                 "object": "model",
@@ -492,10 +560,21 @@ async fn query_live_upstream_models(
         .collect();
 
     for conn in active_connections {
-        let friendly_owner = provider_nodes.iter()
-            .find(|n| n.id == conn.provider || n.prefix == conn.provider || n.name.as_deref() == Some(&conn.provider))
+        let friendly_owner = provider_nodes
+            .iter()
+            .find(|n| {
+                n.id == conn.provider
+                    || n.prefix == conn.provider
+                    || n.name.as_deref() == Some(&conn.provider)
+            })
             .and_then(|n| n.name.clone())
-            .or_else(|| conn.data.extra.get("name").and_then(|v| v.as_str()).map(ToString::to_string))
+            .or_else(|| {
+                conn.data
+                    .extra
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            })
             .or_else(|| conn.name.clone())
             .unwrap_or_else(|| {
                 if conn.provider.starts_with("openai-compatible-") {
@@ -548,10 +627,15 @@ async fn query_live_upstream_models(
                                     && seen_ids.insert(id.to_string())
                                 {
                                     let clean_name = id.split('/').last().unwrap_or(id);
-                                    let disp_name = display_names.get(id)
+                                    let disp_name = display_names
+                                        .get(id)
                                         .or_else(|| display_names.get(clean_name))
                                         .cloned()
-                                        .or_else(|| m.get("name").and_then(|v| v.as_str()).map(ToString::to_string))
+                                        .or_else(|| {
+                                            m.get("name")
+                                                .and_then(|v| v.as_str())
+                                                .map(ToString::to_string)
+                                        })
                                         .unwrap_or_else(|| clean_name.to_string());
 
                                     data.push(json!({
@@ -583,7 +667,11 @@ fn populate_connection_parameters(conn: &mut UpstreamConnection, pc: &ProviderCo
     conn.base_url = pc.data.base_url.clone();
     conn.api_key = pc.data.api_key.clone();
 
-    let psd = pc.data.extra.get("providerSpecificData").and_then(|v| v.as_object());
+    let psd = pc
+        .data
+        .extra
+        .get("providerSpecificData")
+        .and_then(|v| v.as_object());
     if pc.provider.eq_ignore_ascii_case("azure") {
         if conn.base_url.is_none() {
             conn.base_url = psd
@@ -602,7 +690,9 @@ fn populate_connection_parameters(conn: &mut UpstreamConnection, pc: &ProviderCo
             .or_else(|| pc.data.extra.get("apiVersion"))
             .and_then(|v| v.as_str())
             .map(ToString::to_string);
-    } else if pc.provider.eq_ignore_ascii_case("bedrock") || pc.provider.eq_ignore_ascii_case("bedrock-xai") {
+    } else if pc.provider.eq_ignore_ascii_case("bedrock")
+        || pc.provider.eq_ignore_ascii_case("bedrock-xai")
+    {
         conn.region = psd
             .and_then(|p| p.get("region"))
             .or_else(|| pc.data.extra.get("region"))
@@ -628,7 +718,10 @@ fn resolve_target_for_candidate(
         if matched_prefix.is_none() {
             if let Some(ref name) = node.name {
                 let name_slash = format!("{}/", name);
-                if candidate.to_lowercase().starts_with(&name_slash.to_lowercase()) {
+                if candidate
+                    .to_lowercase()
+                    .starts_with(&name_slash.to_lowercase())
+                {
                     matched_prefix = Some(candidate[..name_slash.len()].to_string());
                 }
             }
@@ -651,17 +744,32 @@ fn resolve_target_for_candidate(
             conn.provider = node.name.clone().unwrap_or_else(|| node.prefix.clone());
             conn.base_url = Some(node.base_url.clone());
 
-            if let Some(mapping_val) = node.data.get("schemaMapping").or_else(|| node.data.get("schema_mapping")) {
-                if let Ok(mapping) = serde_json::from_value::<crate::custom_adapter::CustomSchemaMapping>(mapping_val.clone()) {
+            if let Some(mapping_val) = node
+                .data
+                .get("schemaMapping")
+                .or_else(|| node.data.get("schema_mapping"))
+            {
+                if let Ok(mapping) = serde_json::from_value::<
+                    crate::custom_adapter::CustomSchemaMapping,
+                >(mapping_val.clone())
+                {
                     conn.schema_mapping = Some(mapping);
                 }
             } else if node.node_type.as_deref() == Some("custom") {
-                if let Ok(mapping) = serde_json::from_value::<crate::custom_adapter::CustomSchemaMapping>(node.data.clone()) {
+                if let Ok(mapping) = serde_json::from_value::<
+                    crate::custom_adapter::CustomSchemaMapping,
+                >(node.data.clone())
+                {
                     conn.schema_mapping = Some(mapping);
                 }
             }
 
-            if let Some(pc) = all_connections.iter().find(|c| c.is_active && (c.provider == node.id || c.provider == node.prefix || node.name.as_ref() == Some(&c.provider))) {
+            if let Some(pc) = all_connections.iter().find(|c| {
+                c.is_active
+                    && (c.provider == node.id
+                        || c.provider == node.prefix
+                        || node.name.as_ref() == Some(&c.provider))
+            }) {
                 conn.api_key = pc.data.api_key.clone();
                 if let Some(hdrs) = &pc.data.headers {
                     let mut hmap = HeaderMap::new();
@@ -701,7 +809,10 @@ fn resolve_target_for_candidate(
     }
 
     // 2. Check Cloudflare prefixes ("cf/", "cfr/", "@cf/")
-    if candidate.starts_with("cf/") || candidate.starts_with("cfr/") || candidate.starts_with("@cf/") {
+    if candidate.starts_with("cf/")
+        || candidate.starts_with("cfr/")
+        || candidate.starts_with("@cf/")
+    {
         let upstream_model = if candidate.starts_with("cf/") {
             candidate[3..].to_string()
         } else if candidate.starts_with("cfr/") {
@@ -711,23 +822,37 @@ fn resolve_target_for_candidate(
         };
 
         // Prefer Cloudflare Gateway node if configured
-        if let Some(cf_node) = provider_nodes.iter().find(|n| n.prefix == "cfr" || n.prefix == "cf") {
+        if let Some(cf_node) = provider_nodes
+            .iter()
+            .find(|n| n.prefix == "cfr" || n.prefix == "cf")
+        {
             let mut conn = UpstreamConnection::default();
             conn.provider = "cloudflare".to_string();
             conn.base_url = Some(cf_node.base_url.clone());
-            if let Some(pc) = all_connections.iter().find(|c| c.is_active && (c.provider == cf_node.id || c.provider == "cloudflare-ai")) {
+            if let Some(pc) = all_connections.iter().find(|c| {
+                c.is_active && (c.provider == cf_node.id || c.provider == "cloudflare-ai")
+            }) {
                 conn.api_key = pc.data.api_key.clone();
             }
             return (conn, upstream_model);
         }
 
         // Direct Cloudflare AI Run endpoint
-        if let Some(pc) = all_connections.iter().find(|c| c.is_active && c.provider == "cloudflare-ai") {
-            let account_id = pc.data.extra.get("providerSpecificData")
+        if let Some(pc) = all_connections
+            .iter()
+            .find(|c| c.is_active && c.provider == "cloudflare-ai")
+        {
+            let account_id = pc
+                .data
+                .extra
+                .get("providerSpecificData")
                 .and_then(|psd| psd.get("accountId"))
                 .and_then(|aid| aid.as_str())
                 .unwrap_or("1da22c19548115accf1b98ab7c562b2c");
-            let base_url = format!("https://api.cloudflare.com/client/v4/accounts/{}/ai/run", account_id);
+            let base_url = format!(
+                "https://api.cloudflare.com/client/v4/accounts/{}/ai/run",
+                account_id
+            );
             let mut conn = UpstreamConnection::default();
             conn.provider = "cloudflare-ai".to_string();
             conn.base_url = Some(base_url);
@@ -738,7 +863,10 @@ fn resolve_target_for_candidate(
 
     // 3. Check standard provider prefix (e.g. "vertex/gemini-4-carbon", "azure/gpt-5.6-terra", "bedrock/claude-3-sonnet")
     if let Some((p_prefix, m_part)) = candidate.split_once('/') {
-        if let Some(pc) = all_connections.iter().find(|c| c.is_active && c.provider.eq_ignore_ascii_case(p_prefix)) {
+        if let Some(pc) = all_connections
+            .iter()
+            .find(|c| c.is_active && c.provider.eq_ignore_ascii_case(p_prefix))
+        {
             let mut conn = UpstreamConnection::default();
             populate_connection_parameters(&mut conn, pc);
             return (conn, m_part.to_string());
@@ -751,7 +879,10 @@ fn resolve_target_for_candidate(
     }
 
     // 4. Match by defaultModel
-    if let Some(pc) = all_connections.iter().find(|c| c.is_active && c.data.default_model.as_deref() == Some(candidate)) {
+    if let Some(pc) = all_connections
+        .iter()
+        .find(|c| c.is_active && c.data.default_model.as_deref() == Some(candidate))
+    {
         let mut conn = UpstreamConnection::default();
         populate_connection_parameters(&mut conn, pc);
         return (conn, candidate.to_string());
@@ -760,16 +891,34 @@ fn resolve_target_for_candidate(
     // 4b. Check if candidate matches a model in any active custom node (e.g. "Qwen3.8-Flash-Next", "hy4")
     for node in provider_nodes {
         let has_active_conn = all_connections.iter().any(|c| {
-            c.is_active && (c.provider == node.id || c.provider == node.prefix || node.name.as_ref() == Some(&c.provider))
+            c.is_active
+                && (c.provider == node.id
+                    || c.provider == node.prefix
+                    || node.name.as_ref() == Some(&c.provider))
         });
         if has_active_conn {
             let is_hcnsec = node.name.as_deref() == Some("HCNSEC") || node.prefix == "h";
-            let matches_hcnsec = is_hcnsec && matches!(candidate, "Qwen3.8-Flash-Next" | "hy4" | "DeepSeek-V4.1-Flash" | "MiMo-V2.6-Flash" | "kimi-k3.1-pro" | "MiniMax-M3.1-Flash" | "sensenova-6.8-flash");
+            let matches_hcnsec = is_hcnsec
+                && matches!(
+                    candidate,
+                    "Qwen3.8-Flash-Next"
+                        | "hy4"
+                        | "DeepSeek-V4.1-Flash"
+                        | "MiMo-V2.6-Flash"
+                        | "kimi-k3.1-pro"
+                        | "MiniMax-M3.1-Flash"
+                        | "sensenova-6.8-flash"
+                );
             if matches_hcnsec {
                 let mut conn = UpstreamConnection::default();
                 conn.provider = node.name.clone().unwrap_or_else(|| node.prefix.clone());
                 conn.base_url = Some(node.base_url.clone());
-                if let Some(pc) = all_connections.iter().find(|c| c.is_active && (c.provider == node.id || c.provider == node.prefix || node.name.as_ref() == Some(&c.provider))) {
+                if let Some(pc) = all_connections.iter().find(|c| {
+                    c.is_active
+                        && (c.provider == node.id
+                            || c.provider == node.prefix
+                            || node.name.as_ref() == Some(&c.provider))
+                }) {
                     conn.api_key = pc.data.api_key.clone();
                 }
                 return (conn, candidate.to_string());
@@ -788,13 +937,20 @@ fn resolve_target_for_candidate(
         ("anthropic".to_string(), candidate.to_string())
     } else if candidate.contains("gemini") {
         ("vertex".to_string(), candidate.to_string())
-    } else if candidate.starts_with("gpt-") || candidate.starts_with("text-") || candidate.starts_with("dall-e") || candidate.starts_with("o1") || candidate.starts_with("o3") {
+    } else if candidate.starts_with("gpt-")
+        || candidate.starts_with("text-")
+        || candidate.starts_with("dall-e")
+        || candidate.starts_with("o1")
+        || candidate.starts_with("o3")
+    {
         ("openai".to_string(), candidate.to_string())
     } else {
         ("unknown".to_string(), candidate.to_string())
     };
 
-    let conn_opt = all_connections.iter().find(|c| c.is_active && c.provider.eq_ignore_ascii_case(&provider));
+    let conn_opt = all_connections
+        .iter()
+        .find(|c| c.is_active && c.provider.eq_ignore_ascii_case(&provider));
     let mut conn = UpstreamConnection::default();
     conn.provider = provider;
     if let Some(pc) = conn_opt {
@@ -867,7 +1023,9 @@ pub fn record_completion_usage_and_details(
     });
 
     if state.config.observability.log_usage_verbose
-        || std::env::var("LOG_USAGE_VERBOSE").map(|v| v == "1" || v == "true").unwrap_or(false)
+        || std::env::var("LOG_USAGE_VERBOSE")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false)
     {
         tracing::info!(
             "[USAGE_VERBOSE] {} | provider={:?} model={} in={} out={} (+buffer={}) latency={}ms",
@@ -883,7 +1041,9 @@ pub fn record_completion_usage_and_details(
 
     // Record consumed tokens for sliding window model TPM rate limiting
     if total_tokens > 0 {
-        state.rate_limiter.record_model_tokens(model, total_tokens as u64);
+        state
+            .rate_limiter
+            .record_model_tokens(model, total_tokens as u64);
     }
 
     state.db.queue_usage(UsageRecord {
@@ -905,7 +1065,11 @@ pub fn record_completion_usage_and_details(
 
     if resolve_should_record_request_details(&state.config) {
         state.db.record_request_detail(RequestDetail {
-            id: format!("req_{}_{}", chrono::Utc::now().timestamp_micros(), &api_key.id),
+            id: format!(
+                "req_{}_{}",
+                chrono::Utc::now().timestamp_micros(),
+                &api_key.id
+            ),
             timestamp: chrono::Utc::now().to_rfc3339(),
             provider: provider.map(str::to_string),
             model: Some(model.to_string()),
@@ -1072,9 +1236,15 @@ async fn execute_candidate_chat(
     all_connections: &[crate::db::ProviderConnection],
 ) -> Result<Response, (StatusCode, String)> {
     let start_time = std::time::Instant::now();
-    let (conn, target_model) = resolve_target_for_candidate(candidate, provider_nodes, all_connections);
-    tracing::info!("Candidate '{}' -> provider='{}', model='{}', base_url={:?}", 
-        candidate, conn.provider, target_model, conn.base_url);
+    let (conn, target_model) =
+        resolve_target_for_candidate(candidate, provider_nodes, all_connections);
+    tracing::info!(
+        "Candidate '{}' -> provider='{}', model='{}', base_url={:?}",
+        candidate,
+        conn.provider,
+        target_model,
+        conn.base_url
+    );
 
     let mut clean_req = req.clone();
     clean_req.model = target_model.clone();
@@ -1115,13 +1285,19 @@ async fn execute_candidate_chat(
     }
 
     if let Some(mapping) = &conn.schema_mapping {
-        let endpoint_url = mapping.endpoint_url.clone().or_else(|| conn.base_url.clone()).unwrap_or_else(|| {
-            "http://127.0.0.1:20139/api/worst/flat/execute".to_string()
-        });
+        let endpoint_url = mapping
+            .endpoint_url
+            .clone()
+            .or_else(|| conn.base_url.clone())
+            .unwrap_or_else(|| "http://127.0.0.1:20139/api/worst/flat/execute".to_string());
 
         if is_stream && mapping.stream_text_path.is_some() {
             let req_val = serde_json::to_value(&clean_req).unwrap_or_default();
-            match state.proxy.forward_custom_request(&endpoint_url, &req_val, &conn).await {
+            match state
+                .proxy
+                .forward_custom_request(&endpoint_url, &req_val, &conn)
+                .await
+            {
                 Ok(upstream_res) if upstream_res.status().is_success() => {
                     state.circuit_breaker.record_success(&conn.provider);
                     state.circuit_breaker.record_success(candidate);
@@ -1159,13 +1335,23 @@ async fn execute_candidate_chat(
             let mut non_stream_req = clean_req.clone();
             non_stream_req.stream = None;
             let req_val = serde_json::to_value(&non_stream_req).unwrap_or_default();
-            match state.proxy.forward_custom_request(&endpoint_url, &req_val, &conn).await {
+            match state
+                .proxy
+                .forward_custom_request(&endpoint_url, &req_val, &conn)
+                .await
+            {
                 Ok(upstream_res) => {
                     let status = upstream_res.status();
                     if status.is_success() {
                         let body_bytes = upstream_res.bytes().await.unwrap_or_default();
-                        if let Ok(raw_json) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
-                            match crate::custom_adapter::transform_custom_to_openai_response(&raw_json, mapping, &target_model) {
+                        if let Ok(raw_json) =
+                            serde_json::from_slice::<serde_json::Value>(&body_bytes)
+                        {
+                            match crate::custom_adapter::transform_custom_to_openai_response(
+                                &raw_json,
+                                mapping,
+                                &target_model,
+                            ) {
                                 Ok(mut openai_resp) => {
                                     state.circuit_breaker.record_success(&conn.provider);
                                     state.circuit_breaker.record_success(candidate);
@@ -1195,11 +1381,19 @@ async fn execute_candidate_chat(
                                         0,
                                         start_time.elapsed().as_millis() as u64,
                                         Some(&serde_json::to_value(&clean_req).unwrap_or_default()),
-                                        Some(&serde_json::to_value(&openai_resp).unwrap_or_default()),
+                                        Some(
+                                            &serde_json::to_value(&openai_resp).unwrap_or_default(),
+                                        ),
                                     );
 
                                     if is_stream {
-                                        return Ok(crate::custom_adapter::synthesize_openai_stream(openai_resp, target_model).into_response());
+                                        return Ok(
+                                            crate::custom_adapter::synthesize_openai_stream(
+                                                openai_resp,
+                                                target_model,
+                                            )
+                                            .into_response(),
+                                        );
                                     }
                                     return Ok((
                                         StatusCode::OK,
@@ -1228,7 +1422,11 @@ async fn execute_candidate_chat(
         }
     } else if conn.provider == "anthropic" {
         let claude_req = translator::openai_to_claude_request(&clean_req);
-        match state.proxy.forward_claude_messages(&claude_req, &conn).await {
+        match state
+            .proxy
+            .forward_claude_messages(&claude_req, &conn)
+            .await
+        {
             Ok(upstream_res) => {
                 let status = upstream_res.status();
                 if status.is_success() {
@@ -1261,7 +1459,8 @@ async fn execute_candidate_chat(
                     {
                         prompt_tokens = claude_resp.usage.input_tokens as i64;
                         completion_tokens = claude_resp.usage.output_tokens as i64;
-                        cached_tokens = claude_resp.usage.cache_read_input_tokens.unwrap_or(0) as i64;
+                        cached_tokens =
+                            claude_resp.usage.cache_read_input_tokens.unwrap_or(0) as i64;
 
                         let mut openai_resp = translator::claude_to_openai_response(&claude_resp);
                         if let Some(ref mut u) = openai_resp.usage {
@@ -1275,7 +1474,8 @@ async fn execute_candidate_chat(
                         body_bytes.to_vec()
                     };
 
-                    let resp_val: Option<serde_json::Value> = serde_json::from_slice(&final_body).ok();
+                    let resp_val: Option<serde_json::Value> =
+                        serde_json::from_slice(&final_body).ok();
 
                     record_completion_usage_and_details(
                         state,
@@ -1303,19 +1503,34 @@ async fn execute_candidate_chat(
                     let err_text = upstream_res.text().await.unwrap_or_default();
                     state.circuit_breaker.record_status(&conn.provider, status);
                     state.circuit_breaker.record_status(candidate, status);
-                    tracing::warn!("Candidate '{}' via '{}' failed [{}]: {}", candidate, conn.provider, status, err_text);
+                    tracing::warn!(
+                        "Candidate '{}' via '{}' failed [{}]: {}",
+                        candidate,
+                        conn.provider,
+                        status,
+                        err_text
+                    );
                     return Err((status, format!("[{}] {}", status, err_text)));
                 }
             }
             Err(e) => {
                 state.circuit_breaker.record_failure(&conn.provider);
                 state.circuit_breaker.record_failure(candidate);
-                tracing::warn!("Candidate '{}' via '{}' error: {}", candidate, conn.provider, e);
+                tracing::warn!(
+                    "Candidate '{}' via '{}' error: {}",
+                    candidate,
+                    conn.provider,
+                    e
+                );
                 return Err((StatusCode::BAD_GATEWAY, e.to_string()));
             }
         }
     } else {
-        match state.proxy.forward_chat_completions(&clean_req, &conn).await {
+        match state
+            .proxy
+            .forward_chat_completions(&clean_req, &conn)
+            .await
+        {
             Ok(upstream_res) => {
                 let status = upstream_res.status();
                 if status.is_success() {
@@ -1343,23 +1558,27 @@ async fn execute_candidate_chat(
                     let mut cached_tokens = 0i64;
                     let buffer = resolve_usage_buffer_tokens(&state.config);
 
-                    let mut final_body = if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
-                        if let Some(inner) = val.get("result") {
-                            serde_json::to_vec(inner).unwrap_or(body_bytes.to_vec())
+                    let mut final_body =
+                        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
+                            if let Some(inner) = val.get("result") {
+                                serde_json::to_vec(inner).unwrap_or(body_bytes.to_vec())
+                            } else {
+                                body_bytes.to_vec()
+                            }
                         } else {
                             body_bytes.to_vec()
-                        }
-                    } else {
-                        body_bytes.to_vec()
-                    };
+                        };
 
-                    let mut resp_val: Option<serde_json::Value> = serde_json::from_slice(&final_body).ok();
+                    let mut resp_val: Option<serde_json::Value> =
+                        serde_json::from_slice(&final_body).ok();
                     if let Some(ref mut val) = resp_val {
                         if let Some(usage) = val.get_mut("usage") {
                             if let Some(pt) = usage.get("prompt_tokens").and_then(|v| v.as_i64()) {
                                 prompt_tokens = pt;
                             }
-                            if let Some(ct) = usage.get("completion_tokens").and_then(|v| v.as_i64()) {
+                            if let Some(ct) =
+                                usage.get("completion_tokens").and_then(|v| v.as_i64())
+                            {
                                 completion_tokens = ct;
                             }
                             if let Some(cr) = usage.get("cached_tokens").and_then(|v| v.as_i64()) {
@@ -1402,14 +1621,25 @@ async fn execute_candidate_chat(
                     let err_text = upstream_res.text().await.unwrap_or_default();
                     state.circuit_breaker.record_status(&conn.provider, status);
                     state.circuit_breaker.record_status(candidate, status);
-                    tracing::warn!("Candidate '{}' via '{}' failed [{}]: {}", candidate, conn.provider, status, err_text);
+                    tracing::warn!(
+                        "Candidate '{}' via '{}' failed [{}]: {}",
+                        candidate,
+                        conn.provider,
+                        status,
+                        err_text
+                    );
                     return Err((status, format!("[{}] {}", status, err_text)));
                 }
             }
             Err(e) => {
                 state.circuit_breaker.record_failure(&conn.provider);
                 state.circuit_breaker.record_failure(candidate);
-                tracing::warn!("Candidate '{}' via '{}' error: {}", candidate, conn.provider, e);
+                tracing::warn!(
+                    "Candidate '{}' via '{}' error: {}",
+                    candidate,
+                    conn.provider,
+                    e
+                );
                 return Err((StatusCode::BAD_GATEWAY, e.to_string()));
             }
         }
@@ -1475,7 +1705,9 @@ pub async fn dashboard_chat_completions_handler(
         Ok(k) => k,
         Err(auth_err) => {
             // Allow dashboard internal sessions when valid or when requireLogin is disabled
-            if crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db).is_ok() {
+            if crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+                .is_ok()
+            {
                 ApiKey {
                     id: "dashboard-session".to_string(),
                     key: "dashboard-session".to_string(),
@@ -1518,14 +1750,20 @@ async fn handle_chat_completions_inner(
 
     let rtk_saved = crate::token_saver::compress_chat_request(&mut req);
     if rtk_saved > 0 {
-        tracing::info!("[RTK] compressed tool result messages, saved {} bytes", rtk_saved);
+        tracing::info!(
+            "[RTK] compressed tool result messages, saved {} bytes",
+            rtk_saved
+        );
     }
 
     let (_, clean_model) = proxy::strip_provider_prefix(&req.model);
 
     // Pre-flight model rate limiting check (RPM + estimated prompt TPM)
     let estimated_tokens = estimate_chat_tokens(&req);
-    if let Err(resp) = state.rate_limiter.check_model_rate_limit(&clean_model, estimated_tokens) {
+    if let Err(resp) = state
+        .rate_limiter
+        .check_model_rate_limit(&clean_model, estimated_tokens)
+    {
         return resp;
     }
 
@@ -1569,7 +1807,12 @@ async fn handle_chat_completions_inner(
     }
 
     let candidates = state.db.resolve_combo_chain(&req.model);
-    tracing::info!("Requested model '{}' expanded to {} candidate(s): {:?}", req.model, candidates.len(), candidates);
+    tracing::info!(
+        "Requested model '{}' expanded to {} candidate(s): {:?}",
+        req.model,
+        candidates.len(),
+        candidates
+    );
 
     let combo = state.db.get_combo_by_name(&req.model).ok().flatten();
     let (combo_strategy, combo_name) = match &combo {
@@ -1611,7 +1854,10 @@ async fn handle_chat_completions_inner(
 
         tracing::info!(
             "Speculative Hedged Racing active for combo '{:?}' between '{}' and '{}' with delay {:?}",
-            combo_name, c0, c1, hedged_delay
+            combo_name,
+            c0,
+            c1,
+            hedged_delay
         );
 
         let race_res = crate::combo_router::execute_hedged_race(
@@ -1647,7 +1893,10 @@ async fn handle_chat_completions_inner(
                 if let Some(ref cn) = combo_name {
                     state.combo_tracker.record_success(cn, &winner);
                 }
-                return state.token_cache.wrap_and_cache(cache_key.clone(), resp, is_stream).await;
+                return state
+                    .token_cache
+                    .wrap_and_cache(cache_key.clone(), resp, is_stream)
+                    .await;
             }
             Err((status, err)) => {
                 tracing::warn!("Hedged race between '{}' and '{}' failed: {}", c0, c1, err);
@@ -1660,22 +1909,49 @@ async fn handle_chat_completions_inner(
     let start_idx = if is_hedged_eligible { 2 } else { 0 };
 
     for (idx, candidate) in ordered_candidates.iter().enumerate().skip(start_idx) {
-        let (conn, _target_model) = resolve_target_for_candidate(candidate, &provider_nodes, &all_connections);
-        if state.circuit_breaker.is_open(&conn.provider) || state.circuit_breaker.is_open(candidate) {
-            tracing::warn!("Candidate '{}' (provider '{}') circuit breaker is OPEN, skipping without socket connection", candidate, conn.provider);
+        let (conn, _target_model) =
+            resolve_target_for_candidate(candidate, &provider_nodes, &all_connections);
+        if state.circuit_breaker.is_open(&conn.provider) || state.circuit_breaker.is_open(candidate)
+        {
+            tracing::warn!(
+                "Candidate '{}' (provider '{}') circuit breaker is OPEN, skipping without socket connection",
+                candidate,
+                conn.provider
+            );
             continue;
         }
         let _in_flight = state.combo_tracker.track_in_flight(candidate);
-        match execute_candidate_chat(candidate, &req, is_stream, &state, &api_key, &provider_nodes, &all_connections).await {
+        match execute_candidate_chat(
+            candidate,
+            &req,
+            is_stream,
+            &state,
+            &api_key,
+            &provider_nodes,
+            &all_connections,
+        )
+        .await
+        {
             Ok(resp) => {
                 if let Some(ref cn) = combo_name {
                     state.combo_tracker.record_success(cn, candidate);
                 }
-                return state.token_cache.wrap_and_cache(cache_key.clone(), resp, is_stream).await;
+                return state
+                    .token_cache
+                    .wrap_and_cache(cache_key.clone(), resp, is_stream)
+                    .await;
             }
             Err((status, err)) => {
-                state.combo_tracker.record_error_with_status(candidate, status);
-                tracing::warn!("Candidate {}/{} '{}' failed: {}", idx + 1, ordered_candidates.len(), candidate, err);
+                state
+                    .combo_tracker
+                    .record_error_with_status(candidate, status);
+                tracing::warn!(
+                    "Candidate {}/{} '{}' failed: {}",
+                    idx + 1,
+                    ordered_candidates.len(),
+                    candidate,
+                    err
+                );
                 last_status = status;
                 last_error = err;
             }
@@ -1730,8 +2006,13 @@ async fn execute_candidate_claude(
 ) -> Result<Response, (StatusCode, String)> {
     let start_time = std::time::Instant::now();
     let (provider_override, clean_model) = proxy::strip_provider_prefix(candidate);
-    let (mut conn, target_model) = resolve_target_for_candidate(candidate, provider_nodes, all_connections);
-    let clean_model = if !target_model.is_empty() { target_model } else { clean_model };
+    let (mut conn, target_model) =
+        resolve_target_for_candidate(candidate, provider_nodes, all_connections);
+    let clean_model = if !target_model.is_empty() {
+        target_model
+    } else {
+        clean_model
+    };
 
     if conn.provider.is_empty() {
         let active_connections = state
@@ -1782,14 +2063,20 @@ async fn execute_candidate_claude(
     }
 
     if let Some(mapping) = &conn.schema_mapping {
-        let endpoint_url = mapping.endpoint_url.clone().or_else(|| conn.base_url.clone()).unwrap_or_else(|| {
-            "http://127.0.0.1:20139/api/worst/flat/execute".to_string()
-        });
+        let endpoint_url = mapping
+            .endpoint_url
+            .clone()
+            .or_else(|| conn.base_url.clone())
+            .unwrap_or_else(|| "http://127.0.0.1:20139/api/worst/flat/execute".to_string());
         let openai_req = translator::claude_to_openai_request(&clean_req);
 
         if is_stream && mapping.stream_text_path.is_some() {
             let req_val = serde_json::to_value(&openai_req).unwrap_or_default();
-            match state.proxy.forward_custom_request(&endpoint_url, &req_val, &conn).await {
+            match state
+                .proxy
+                .forward_custom_request(&endpoint_url, &req_val, &conn)
+                .await
+            {
                 Ok(upstream_res) if upstream_res.status().is_success() => {
                     state.circuit_breaker.record_success(&conn.provider);
                     state.circuit_breaker.record_success(candidate);
@@ -1815,7 +2102,10 @@ async fn execute_candidate_claude(
                     let status = upstream_res.status();
                     state.circuit_breaker.record_status(&conn.provider, status);
                     state.circuit_breaker.record_status(candidate, status);
-                    return Err((upstream_res.status(), format!("Custom claude stream error: {}", upstream_res.status())));
+                    return Err((
+                        upstream_res.status(),
+                        format!("Custom claude stream error: {}", upstream_res.status()),
+                    ));
                 }
                 Err(e) => {
                     state.circuit_breaker.record_failure(&conn.provider);
@@ -1827,13 +2117,23 @@ async fn execute_candidate_claude(
             let mut non_stream_openai_req = openai_req;
             non_stream_openai_req.stream = None;
             let req_val = serde_json::to_value(&non_stream_openai_req).unwrap_or_default();
-            match state.proxy.forward_custom_request(&endpoint_url, &req_val, &conn).await {
+            match state
+                .proxy
+                .forward_custom_request(&endpoint_url, &req_val, &conn)
+                .await
+            {
                 Ok(upstream_res) => {
                     let status = upstream_res.status();
                     if status.is_success() {
                         let body_bytes = upstream_res.bytes().await.unwrap_or_default();
-                        if let Ok(raw_json) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
-                            match crate::custom_adapter::transform_custom_to_claude_response(&raw_json, mapping, &clean_model) {
+                        if let Ok(raw_json) =
+                            serde_json::from_slice::<serde_json::Value>(&body_bytes)
+                        {
+                            match crate::custom_adapter::transform_custom_to_claude_response(
+                                &raw_json,
+                                mapping,
+                                &clean_model,
+                            ) {
                                 Ok(mut claude_resp) => {
                                     state.circuit_breaker.record_success(&conn.provider);
                                     state.circuit_breaker.record_success(candidate);
@@ -1857,11 +2157,19 @@ async fn execute_candidate_claude(
                                         0,
                                         start_time.elapsed().as_millis() as u64,
                                         Some(&serde_json::to_value(&clean_req).unwrap_or_default()),
-                                        Some(&serde_json::to_value(&claude_resp).unwrap_or_default()),
+                                        Some(
+                                            &serde_json::to_value(&claude_resp).unwrap_or_default(),
+                                        ),
                                     );
 
                                     if is_stream {
-                                        return Ok(crate::custom_adapter::synthesize_claude_stream(claude_resp, clean_model).into_response());
+                                        return Ok(
+                                            crate::custom_adapter::synthesize_claude_stream(
+                                                claude_resp,
+                                                clean_model,
+                                            )
+                                            .into_response(),
+                                        );
                                     }
                                     return Ok((
                                         StatusCode::OK,
@@ -1871,7 +2179,10 @@ async fn execute_candidate_claude(
                                         .into_response());
                                 }
                                 Err(err) => {
-                                    return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Custom claude transform error: {}", err)));
+                                    return Err((
+                                        StatusCode::INTERNAL_SERVER_ERROR,
+                                        format!("Custom claude transform error: {}", err),
+                                    ));
                                 }
                             }
                         }
@@ -1916,7 +2227,10 @@ async fn execute_candidate_claude(
                 Err(e) => {
                     state.circuit_breaker.record_failure(&conn.provider);
                     state.circuit_breaker.record_failure(candidate);
-                    return Err((StatusCode::BAD_GATEWAY, format!("Upstream connection failed: {}", e)));
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        format!("Upstream connection failed: {}", e),
+                    ));
                 }
             }
         }
@@ -1930,7 +2244,8 @@ async fn execute_candidate_claude(
                 let buffer = resolve_usage_buffer_tokens(&state.config);
 
                 let mut final_body = body_bytes.clone();
-                let mut resp_val: Option<serde_json::Value> = serde_json::from_slice(&body_bytes).ok();
+                let mut resp_val: Option<serde_json::Value> =
+                    serde_json::from_slice(&body_bytes).ok();
                 if let Some(ref mut val) = resp_val {
                     if let Some(usage) = val.get_mut("usage") {
                         if let Some(it) = usage.get("input_tokens").and_then(|v| v.as_i64()) {
@@ -1939,7 +2254,10 @@ async fn execute_candidate_claude(
                         if let Some(ot) = usage.get("output_tokens").and_then(|v| v.as_i64()) {
                             completion_tokens = ot;
                         }
-                        if let Some(cr) = usage.get("cache_read_input_tokens").and_then(|v| v.as_i64()) {
+                        if let Some(cr) = usage
+                            .get("cache_read_input_tokens")
+                            .and_then(|v| v.as_i64())
+                        {
                             cached_tokens = cr;
                         }
                         if buffer > 0 {
@@ -1971,7 +2289,12 @@ async fn execute_candidate_claude(
                 if status.is_success() {
                     state.circuit_breaker.record_success(&conn.provider);
                     state.circuit_breaker.record_success(candidate);
-                    return Ok((status, [(header::CONTENT_TYPE, "application/json")], final_body).into_response());
+                    return Ok((
+                        status,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        final_body,
+                    )
+                        .into_response());
                 } else {
                     state.circuit_breaker.record_status(&conn.provider, status);
                     state.circuit_breaker.record_status(candidate, status);
@@ -1981,7 +2304,10 @@ async fn execute_candidate_claude(
             Err(e) => {
                 state.circuit_breaker.record_failure(&conn.provider);
                 state.circuit_breaker.record_failure(candidate);
-                return Err((StatusCode::BAD_GATEWAY, format!("Upstream connection failed: {}", e)));
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    format!("Upstream connection failed: {}", e),
+                ));
             }
         }
     } else {
@@ -2014,7 +2340,10 @@ async fn execute_candidate_claude(
                 Err(e) => {
                     state.circuit_breaker.record_failure(&conn.provider);
                     state.circuit_breaker.record_failure(candidate);
-                    return Err((StatusCode::BAD_GATEWAY, format!("Upstream connection failed: {}", e)));
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        format!("Upstream connection failed: {}", e),
+                    ));
                 }
             }
         }
@@ -2061,12 +2390,18 @@ async fn execute_candidate_claude(
                 }
                 state.circuit_breaker.record_status(&conn.provider, status);
                 state.circuit_breaker.record_status(candidate, status);
-                return Err((status, format!("[{}] Claude to OpenAI translation failure", status)));
+                return Err((
+                    status,
+                    format!("[{}] Claude to OpenAI translation failure", status),
+                ));
             }
             Err(e) => {
                 state.circuit_breaker.record_failure(&conn.provider);
                 state.circuit_breaker.record_failure(candidate);
-                return Err((StatusCode::BAD_GATEWAY, format!("Upstream connection failed: {}", e)));
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    format!("Upstream connection failed: {}", e),
+                ));
             }
         }
     }
@@ -2105,14 +2440,20 @@ pub async fn messages_handler(
 
     let rtk_saved = crate::token_saver::compress_claude_request(&mut req);
     if rtk_saved > 0 {
-        tracing::info!("[RTK] compressed Claude tool_result blocks, saved {} bytes", rtk_saved);
+        tracing::info!(
+            "[RTK] compressed Claude tool_result blocks, saved {} bytes",
+            rtk_saved
+        );
     }
 
     let (_, clean_model) = proxy::strip_provider_prefix(&req.model);
 
     // Pre-flight model rate limiting check (RPM + estimated prompt TPM)
     let estimated_tokens = estimate_claude_tokens(&req);
-    if let Err(resp) = state.rate_limiter.check_model_rate_limit(&clean_model, estimated_tokens) {
+    if let Err(resp) = state
+        .rate_limiter
+        .check_model_rate_limit(&clean_model, estimated_tokens)
+    {
         return resp;
     }
 
@@ -2156,7 +2497,12 @@ pub async fn messages_handler(
     }
 
     let candidates = state.db.resolve_combo_chain(&req.model);
-    tracing::info!("Requested Claude model '{}' expanded to {} candidate(s): {:?}", req.model, candidates.len(), candidates);
+    tracing::info!(
+        "Requested Claude model '{}' expanded to {} candidate(s): {:?}",
+        req.model,
+        candidates.len(),
+        candidates
+    );
 
     let combo = state.db.get_combo_by_name(&req.model).ok().flatten();
     let (combo_strategy, combo_name) = match &combo {
@@ -2199,7 +2545,10 @@ pub async fn messages_handler(
 
         tracing::info!(
             "Speculative Hedged Racing active for Claude combo '{:?}' between '{}' and '{}' with delay {:?}",
-            combo_name, c0, c1, hedged_delay
+            combo_name,
+            c0,
+            c1,
+            hedged_delay
         );
 
         let race_res = crate::combo_router::execute_hedged_race(
@@ -2235,10 +2584,18 @@ pub async fn messages_handler(
                 if let Some(ref cn) = combo_name {
                     state.combo_tracker.record_success(cn, &winner);
                 }
-                return state.token_cache.wrap_and_cache(cache_key.clone(), resp, is_stream).await;
+                return state
+                    .token_cache
+                    .wrap_and_cache(cache_key.clone(), resp, is_stream)
+                    .await;
             }
             Err((status, err)) => {
-                tracing::warn!("Hedged race between Claude candidates '{}' and '{}' failed: {}", c0, c1, err);
+                tracing::warn!(
+                    "Hedged race between Claude candidates '{}' and '{}' failed: {}",
+                    c0,
+                    c1,
+                    err
+                );
                 last_status = status;
                 last_error = err;
             }
@@ -2248,22 +2605,49 @@ pub async fn messages_handler(
     let start_idx = if is_hedged_eligible { 2 } else { 0 };
 
     for (idx, candidate) in ordered_candidates.iter().enumerate().skip(start_idx) {
-        let (conn, _target_model) = resolve_target_for_candidate(candidate, &provider_nodes, &all_connections);
-        if state.circuit_breaker.is_open(&conn.provider) || state.circuit_breaker.is_open(candidate) {
-            tracing::warn!("Claude candidate '{}' (provider '{}') circuit breaker is OPEN, skipping without socket connection", candidate, conn.provider);
+        let (conn, _target_model) =
+            resolve_target_for_candidate(candidate, &provider_nodes, &all_connections);
+        if state.circuit_breaker.is_open(&conn.provider) || state.circuit_breaker.is_open(candidate)
+        {
+            tracing::warn!(
+                "Claude candidate '{}' (provider '{}') circuit breaker is OPEN, skipping without socket connection",
+                candidate,
+                conn.provider
+            );
             continue;
         }
         let _in_flight = state.combo_tracker.track_in_flight(candidate);
-        match execute_candidate_claude(candidate, &req, is_stream, &state, &api_key, &provider_nodes, &all_connections).await {
+        match execute_candidate_claude(
+            candidate,
+            &req,
+            is_stream,
+            &state,
+            &api_key,
+            &provider_nodes,
+            &all_connections,
+        )
+        .await
+        {
             Ok(resp) => {
                 if let Some(ref cn) = combo_name {
                     state.combo_tracker.record_success(cn, candidate);
                 }
-                return state.token_cache.wrap_and_cache(cache_key.clone(), resp, is_stream).await;
+                return state
+                    .token_cache
+                    .wrap_and_cache(cache_key.clone(), resp, is_stream)
+                    .await;
             }
             Err((status, err)) => {
-                state.combo_tracker.record_error_with_status(candidate, status);
-                tracing::warn!("Claude candidate {}/{} '{}' failed: {}", idx + 1, ordered_candidates.len(), candidate, err);
+                state
+                    .combo_tracker
+                    .record_error_with_status(candidate, status);
+                tracing::warn!(
+                    "Claude candidate {}/{} '{}' failed: {}",
+                    idx + 1,
+                    ordered_candidates.len(),
+                    candidate,
+                    err
+                );
                 last_status = status;
                 last_error = err;
             }
@@ -2366,7 +2750,9 @@ pub async fn get_connections_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.load_provider_connections() {
@@ -2392,7 +2778,9 @@ pub async fn get_provider_nodes_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.load_provider_nodes() {
@@ -2410,7 +2798,9 @@ pub async fn create_provider_node_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let node_type = payload
@@ -2482,7 +2872,9 @@ pub async fn delete_provider_node_handler(
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.delete_provider_node(&id) {
@@ -2495,7 +2887,14 @@ pub async fn delete_provider_node_handler(
     }
 }
 
-fn parse_curl_command(curl: &str) -> (String, String, HashMap<String, String>, Option<serde_json::Value>) {
+fn parse_curl_command(
+    curl: &str,
+) -> (
+    String,
+    String,
+    HashMap<String, String>,
+    Option<serde_json::Value>,
+) {
     let mut method = "POST".to_string();
     let mut url = String::new();
     let mut headers = HashMap::new();
@@ -2546,7 +2945,13 @@ fn parse_curl_command(curl: &str) -> (String, String, HashMap<String, String>, O
                 headers.insert(k.trim().to_string(), v.trim().to_string());
             }
             i += 2;
-        } else if (tok == "-d" || tok == "--data" || tok == "--data-raw" || tok == "--data-binary" || tok == "--json") && i + 1 < tokens.len() {
+        } else if (tok == "-d"
+            || tok == "--data"
+            || tok == "--data-raw"
+            || tok == "--data-binary"
+            || tok == "--json")
+            && i + 1 < tokens.len()
+        {
             body_str = tokens[i + 1].clone();
             i += 2;
         } else if tok.starts_with("http://") || tok.starts_with("https://") {
@@ -2558,9 +2963,9 @@ fn parse_curl_command(curl: &str) -> (String, String, HashMap<String, String>, O
     }
 
     let body_json = if !body_str.is_empty() {
-        serde_json::from_str::<serde_json::Value>(&body_str).ok().or_else(|| {
-            Some(serde_json::Value::String(body_str))
-        })
+        serde_json::from_str::<serde_json::Value>(&body_str)
+            .ok()
+            .or_else(|| Some(serde_json::Value::String(body_str)))
     } else {
         None
     };
@@ -2585,16 +2990,30 @@ fn collect_candidate_paths(
             if !trimmed.is_empty() {
                 let lower_path = current_path.to_lowercase();
                 let mut score = 0;
-                if lower_path.contains("content") || lower_path.contains("text") || lower_path.contains("message") || lower_path.contains("response") || lower_path.contains("output") || lower_path.contains("raw_stream") {
+                if lower_path.contains("content")
+                    || lower_path.contains("text")
+                    || lower_path.contains("message")
+                    || lower_path.contains("response")
+                    || lower_path.contains("output")
+                    || lower_path.contains("raw_stream")
+                {
                     score += 60;
                 }
-                if lower_path.contains("result") || lower_path.contains("answer") || lower_path.contains("data") {
+                if lower_path.contains("result")
+                    || lower_path.contains("answer")
+                    || lower_path.contains("data")
+                {
                     score += 30;
                 }
                 if trimmed.len() > 10 {
                     score += 20;
                 }
-                if lower_path.ends_with("id") || lower_path.ends_with("model") || lower_path.ends_with("role") || lower_path.ends_with("type") || lower_path.ends_with("object") {
+                if lower_path.ends_with("id")
+                    || lower_path.ends_with("model")
+                    || lower_path.ends_with("role")
+                    || lower_path.ends_with("type")
+                    || lower_path.ends_with("object")
+                {
                     score -= 80;
                 }
                 text_candidates.push((current_path.to_string(), trimmed.to_string(), score));
@@ -2604,7 +3023,12 @@ fn collect_candidate_paths(
             if let Some(i) = n.as_i64() {
                 let lower_path = current_path.to_lowercase();
                 let mut score = 0;
-                if lower_path.contains("token") || lower_path.contains("prompt") || lower_path.contains("completion") || lower_path.contains("in_tok") || lower_path.contains("out_tok") {
+                if lower_path.contains("token")
+                    || lower_path.contains("prompt")
+                    || lower_path.contains("completion")
+                    || lower_path.contains("in_tok")
+                    || lower_path.contains("out_tok")
+                {
                     score += 50;
                 }
                 int_candidates.push((current_path.to_string(), i, score));
@@ -2639,11 +3063,21 @@ pub async fn probe_provider_node_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let mut url = payload.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let mut method = payload.get("method").and_then(|v| v.as_str()).unwrap_or("POST").to_string();
+    let mut url = payload
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut method = payload
+        .get("method")
+        .and_then(|v| v.as_str())
+        .unwrap_or("POST")
+        .to_string();
     let mut headers = HashMap::new();
     let mut body = payload.get("body").cloned();
 
@@ -2869,7 +3303,9 @@ pub async fn test_gateway_provider_node_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let node_opt = if let Some(id) = payload.get("id").and_then(|v| v.as_str()) {
@@ -2990,11 +3426,10 @@ pub async fn test_gateway_provider_node_handler(
     }
 }
 
-pub async fn get_combos_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+pub async fn get_combos_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.load_combos() {
@@ -3012,7 +3447,9 @@ pub async fn get_combo_by_id_handler(
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.get_combo_by_id(&id) {
@@ -3035,7 +3472,9 @@ pub async fn create_combo_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let name = match payload.get("name").and_then(|v| v.as_str()) {
@@ -3049,7 +3488,10 @@ pub async fn create_combo_handler(
         }
     };
 
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "Name can only contain letters, numbers, -, _ and ."})),
@@ -3143,7 +3585,9 @@ pub async fn update_combo_handler(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let mut combo = match state.db.get_combo_by_id(&id) {
@@ -3166,7 +3610,10 @@ pub async fn update_combo_handler(
 
     if let Some(new_name) = payload.get("name").and_then(|v| v.as_str()) {
         let trimmed = new_name.trim();
-        if !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+        if !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error": "Name can only contain letters, numbers, -, _ and ."})),
@@ -3229,7 +3676,9 @@ pub async fn delete_combo_handler(
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.delete_combo(&id) {
@@ -3252,7 +3701,9 @@ pub async fn bulk_delete_combos_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let ids: Vec<String> = payload
@@ -3279,7 +3730,9 @@ pub async fn auto_group_combos_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let mut all_models = Vec::new();
@@ -3383,11 +3836,10 @@ pub async fn auto_group_combos_handler(
     .into_response()
 }
 
-pub async fn get_plans_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+pub async fn get_plans_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.load_plans() {
@@ -3404,14 +3856,17 @@ pub async fn get_proxy_pools_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    crate::proxy_pools::get_proxy_pools_handler(State(state), headers, Query(Default::default())).await
+    crate::proxy_pools::get_proxy_pools_handler(State(state), headers, Query(Default::default()))
+        .await
 }
 
 pub async fn require_login_handler(
     State(state): State<AppState>,
     req: axum::extract::Request,
 ) -> Response {
-    if state.db.pg_backend().is_some() {return Json(json!({"requireLogin":true,"tunnelDashboardAccess":false})).into_response();}
+    if state.db.pg_backend().is_some() {
+        return Json(json!({"requireLogin":true,"tunnelDashboardAccess":false})).into_response();
+    }
     if state.original.is_running() {
         return crate::original::proxy(State(state), req).await;
     }
@@ -3467,7 +3922,12 @@ fn is_local_request_headers(headers: &HeaderMap) -> bool {
     if headers.contains_key("x-9r-via-proxy") {
         return false;
     }
-    for key in ["cf-connecting-ip", "x-9r-real-ip", "x-forwarded-for", "x-real-ip"] {
+    for key in [
+        "cf-connecting-ip",
+        "x-9r-real-ip",
+        "x-forwarded-for",
+        "x-real-ip",
+    ] {
         if let Some(val) = headers.get(key).and_then(|v| v.to_str().ok()) {
             let first = val.split(',').next().unwrap_or("").trim();
             return is_loopback_host_str(first);
@@ -3497,8 +3957,15 @@ pub async fn login_handler(
         .or_else(|| operator_init.clone())
         .unwrap_or_else(|| "123456".to_string());
 
-    if state.db.pg_backend().is_some() && (expected_password.len()<12 || password.len()<12 || is_placeholder_initial_password(&password)) {
-        return crate::cluster::api::failure(StatusCode::FORBIDDEN,"explicit secure bootstrap credential required");
+    if state.db.pg_backend().is_some()
+        && (expected_password.len() < 12
+            || password.len() < 12
+            || is_placeholder_initial_password(&password))
+    {
+        return crate::cluster::api::failure(
+            StatusCode::FORBIDDEN,
+            "explicit secure bootstrap credential required",
+        );
     }
 
     let valid = if expected_password.starts_with("$2a$")
@@ -3545,11 +4012,13 @@ pub async fn login_handler(
                 value["mustChangePassword"] = json!(false);
                 crate::cluster::security_api::session_response(value)
             }
-            Err(_) => crate::cluster::api::failure(StatusCode::UNAUTHORIZED,"bootstrap session denied"),
+            Err(_) => {
+                crate::cluster::api::failure(StatusCode::UNAUTHORIZED, "bootstrap session denied")
+            }
         };
     }
     let token = crate::auth::create_dashboard_jwt(&state.config.jwt_secret);
-    let secure_flag = if std::env::var("AUTH_COOKIE_SECURE").map(|v| v == "true").unwrap_or(false) {
+    let secure_flag = if crate::auth::secure_cookie_enabled() {
         "; Secure"
     } else {
         ""
@@ -3574,31 +4043,31 @@ pub async fn login_handler(
         .into_response()
 }
 
-pub async fn logout_handler(State(state):State<AppState>,headers:HeaderMap) -> Response {
+pub async fn logout_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if state.db.pg_backend().is_some() {
-        let mut response=crate::cluster::security_api::logout(State(state),headers).await;
-        response.headers_mut().insert(header::SET_COOKIE,"auth_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict".parse().unwrap());
-        return response;
+        return crate::cluster::security_api::logout(State(state), headers).await;
     }
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (
-                header::SET_COOKIE,
-                "auth_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax",
-            ),
-        ],
-        Json(json!({"success": true})),
-    )
-        .into_response()
+    let mut response = (StatusCode::OK, Json(json!({"success": true}))).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        format!(
+            "auth_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{}",
+            if crate::auth::secure_cookie_enabled() {
+                "; Secure"
+            } else {
+                ""
+            }
+        )
+        .parse()
+        .unwrap(),
+    );
+    response
 }
 
-pub async fn auth_status_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if state.db.pg_backend().is_some() {return crate::cluster::security_api::session(State(state),headers).await;}
+pub async fn auth_status_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if state.db.pg_backend().is_some() {
+        return crate::cluster::security_api::session(State(state), headers).await;
+    }
     let settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
     let require_login = settings
         .get("requireLogin")
@@ -3655,11 +4124,10 @@ pub async fn models_meta_handler() -> Response {
     .into_response()
 }
 
-pub async fn get_providers_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+pub async fn get_providers_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.load_provider_connections() {
@@ -3687,16 +4155,16 @@ pub async fn create_provider_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let id = payload
         .get("id")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            format!("provider-{}", chrono::Utc::now().timestamp_millis())
-        });
+        .unwrap_or_else(|| format!("provider-{}", chrono::Utc::now().timestamp_millis()));
     let provider = payload
         .get("provider")
         .and_then(|v| v.as_str())
@@ -3715,7 +4183,10 @@ pub async fn create_provider_handler(
         .get("email")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    let priority = payload.get("priority").and_then(|v| v.as_i64()).unwrap_or(1);
+    let priority = payload
+        .get("priority")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1);
     let is_active = payload
         .get("isActive")
         .and_then(|v| v.as_bool())
@@ -3724,25 +4195,45 @@ pub async fn create_provider_handler(
     let api_key = payload
         .get("apiKey")
         .and_then(|v| v.as_str())
-        .or_else(|| payload.get("data").and_then(|d| d.get("apiKey")).and_then(|v| v.as_str()))
+        .or_else(|| {
+            payload
+                .get("data")
+                .and_then(|d| d.get("apiKey"))
+                .and_then(|v| v.as_str())
+        })
         .map(|s| s.to_string());
 
     let default_model = payload
         .get("defaultModel")
         .and_then(|v| v.as_str())
-        .or_else(|| payload.get("data").and_then(|d| d.get("defaultModel")).and_then(|v| v.as_str()))
+        .or_else(|| {
+            payload
+                .get("data")
+                .and_then(|d| d.get("defaultModel"))
+                .and_then(|v| v.as_str())
+        })
         .map(|s| s.to_string());
 
     let mut raw_map = serde_json::Map::new();
     if let Some(obj) = payload.as_object() {
         for (k, v) in obj {
-            if k != "id" && k != "provider" && k != "authType" && k != "name" && k != "email" && k != "priority" && k != "isActive" {
+            if k != "id"
+                && k != "provider"
+                && k != "authType"
+                && k != "name"
+                && k != "email"
+                && k != "priority"
+                && k != "isActive"
+            {
                 raw_map.insert(k.clone(), v.clone());
             }
         }
     }
     if !raw_map.contains_key("testStatus") {
-        let ts = payload.get("testStatus").and_then(|v| v.as_str()).unwrap_or("active");
+        let ts = payload
+            .get("testStatus")
+            .and_then(|v| v.as_str())
+            .unwrap_or("active");
         raw_map.insert("testStatus".to_string(), json!(ts));
     }
     if let Some(ref ak) = api_key {
@@ -3753,7 +4244,10 @@ pub async fn create_provider_handler(
 
     let data = ConnectionData {
         api_key,
-        base_url: payload.get("baseUrl").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        base_url: payload
+            .get("baseUrl")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
         headers: None,
         default_model,
         extra: HashMap::new(),
@@ -3801,20 +4295,21 @@ pub async fn validate_provider_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let provider = payload
         .get("provider")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let api_key = payload
-        .get("apiKey")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let api_key = payload.get("apiKey").and_then(|v| v.as_str()).unwrap_or("");
 
     // Custom provider nodes (e.g. node-*, prefix, or name)
-    let node_opt = state.db.get_provider_node_by_id(provider)
+    let node_opt = state
+        .db
+        .get_provider_node_by_id(provider)
         .ok()
         .flatten()
         .or_else(|| {
@@ -3823,7 +4318,10 @@ pub async fn validate_provider_handler(
                     n.id == provider
                         || n.prefix == provider
                         || n.name.as_deref() == Some(provider)
-                        || n.name.as_deref().map(|s| s.to_lowercase().replace(' ', "-")) == Some(provider.to_lowercase().replace(' ', "-"))
+                        || n.name
+                            .as_deref()
+                            .map(|s| s.to_lowercase().replace(' ', "-"))
+                            == Some(provider.to_lowercase().replace(' ', "-"))
                 })
             })
         });
@@ -3893,11 +4391,10 @@ pub async fn validate_provider_handler(
     Json(json!({ "valid": true })).into_response()
 }
 
-pub async fn get_keys_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+pub async fn get_keys_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.list_api_keys() {
@@ -3957,10 +4454,19 @@ pub fn serialize_admin_key(key: &crate::db::ApiKey, include_secret: bool) -> ser
     obj.insert("machineId".to_string(), json!(key.machine_id));
     obj.insert("isActive".to_string(), json!(key.is_active));
     obj.insert("createdAt".to_string(), json!(key.created_at));
-    obj.insert("rateLimitRequests".to_string(), json!(key.rate_limit_requests));
-    obj.insert("rateLimitWindowSeconds".to_string(), json!(key.rate_limit_window_seconds));
+    obj.insert(
+        "rateLimitRequests".to_string(),
+        json!(key.rate_limit_requests),
+    );
+    obj.insert(
+        "rateLimitWindowSeconds".to_string(),
+        json!(key.rate_limit_window_seconds),
+    );
     obj.insert("tokenLimitDaily".to_string(), json!(key.token_limit_daily));
-    obj.insert("tokenLimitMonthly".to_string(), json!(key.token_limit_monthly));
+    obj.insert(
+        "tokenLimitMonthly".to_string(),
+        json!(key.token_limit_monthly),
+    );
     obj.insert("allowedModels".to_string(), json!(key.allowed_models));
     obj.insert("blockedModels".to_string(), json!(key.blocked_models));
     obj.insert("allowedIPs".to_string(), json!(key.allowed_ips));
@@ -3969,21 +4475,34 @@ pub fn serialize_admin_key(key: &crate::db::ApiKey, include_secret: bool) -> ser
     obj.insert("description".to_string(), json!(key.description));
     obj.insert("ownerRef".to_string(), json!(key.owner_ref));
     obj.insert("budgetUsd".to_string(), json!(key.budget_usd));
-    obj.insert("budgetResetHours".to_string(), json!(key.budget_reset_hours));
-    obj.insert("budgetWindowStartedAt".to_string(), json!(key.budget_window_started_at));
+    obj.insert(
+        "budgetResetHours".to_string(),
+        json!(key.budget_reset_hours),
+    );
+    obj.insert(
+        "budgetWindowStartedAt".to_string(),
+        json!(key.budget_window_started_at),
+    );
     obj.insert("billingMode".to_string(), json!(key.billing_mode));
     obj.insert("byokProvider".to_string(), json!(key.byok_provider));
-    obj.insert("maxConcurrentRequests".to_string(), json!(key.max_concurrent_requests));
+    obj.insert(
+        "maxConcurrentRequests".to_string(),
+        json!(key.max_concurrent_requests),
+    );
     obj.insert("allowedProviders".to_string(), json!(key.allowed_providers));
     obj.insert("blockedProviders".to_string(), json!(key.blocked_providers));
     obj.insert("forceProvider".to_string(), json!(key.force_provider));
     obj.insert("forceModel".to_string(), json!(key.force_model));
     obj.insert("allowedEndpoints".to_string(), json!(key.allowed_endpoints));
     obj.insert("blockedEndpoints".to_string(), json!(key.blocked_endpoints));
-    let meta = serde_json::from_str::<serde_json::Value>(&key.metadata).unwrap_or_else(|_| json!({}));
+    let meta =
+        serde_json::from_str::<serde_json::Value>(&key.metadata).unwrap_or_else(|_| json!({}));
     obj.insert("metadata".to_string(), meta);
     obj.insert("updatedAt".to_string(), json!(key.updated_at));
-    obj.insert("regenerateVersion".to_string(), json!(key.regenerate_version));
+    obj.insert(
+        "regenerateVersion".to_string(),
+        json!(key.regenerate_version),
+    );
 
     serde_json::Value::Object(obj)
 }
@@ -3998,7 +4517,11 @@ fn normalize_list(val: Option<&serde_json::Value>) -> Result<Option<String>, &'s
         None => Ok(None),
         Some(serde_json::Value::Null) => Ok(Some(String::new())),
         Some(serde_json::Value::String(s)) => {
-            let parts: Vec<&str> = s.split(',').map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+            let parts: Vec<&str> = s
+                .split(',')
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty())
+                .collect();
             let mut unique = Vec::new();
             for p in parts {
                 if !unique.contains(&p) {
@@ -4068,21 +4591,42 @@ pub async fn create_key_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let name = payload.get("name").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+    let name = payload
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string());
     if name.is_none() || name.as_deref() == Some("") {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Name is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Name is required"})),
+        )
+            .into_response();
     }
-    let owner_ref = payload.get("ownerRef").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let owner_ref = payload
+        .get("ownerRef")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     if let Some(bm) = payload.get("billingMode").and_then(|v| v.as_str()) {
         if bm == "byok" {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "Configure BYOK credentials after creating the key"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "Configure BYOK credentials after creating the key"})),
+            )
+                .into_response();
         }
         if bm != "credits" {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid billingMode"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "Invalid billingMode"})),
+            )
+                .into_response();
         }
     }
 
@@ -4091,61 +4635,144 @@ pub async fn create_key_handler(
         None => {
             use ring::rand::SecureRandom;
             let mut random_bytes = [0u8; 16];
-            if ring::rand::SystemRandom::new().fill(&mut random_bytes).is_err() {
+            if ring::rand::SystemRandom::new()
+                .fill(&mut random_bytes)
+                .is_err()
+            {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({"error": "Unable to generate API key ID"})),
-                ).into_response();
+                )
+                    .into_response();
             }
-            let suffix: String = random_bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            let suffix: String = random_bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
             format!("key-{suffix}")
         }
     };
 
     let mut custom_key_val = None;
-    if let Some(custom_key) = payload.get("key").and_then(|v| v.as_str()).map(|s| s.trim()) {
+    if let Some(custom_key) = payload
+        .get("key")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+    {
         if !custom_key.is_empty() {
             if custom_key.len() > 512 {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error": "Custom key must be 512 characters or fewer"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "Custom key must be 512 characters or fewer"})),
+                )
+                    .into_response();
             }
-            if state.db.get_api_key_by_key(custom_key).ok().flatten().is_some() {
-                return (StatusCode::CONFLICT, Json(json!({"error": "API key already in use"}))).into_response();
+            if state
+                .db
+                .get_api_key_by_key(custom_key)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({"error": "API key already in use"})),
+                )
+                    .into_response();
             }
             custom_key_val = Some(custom_key.to_string());
         }
     }
 
-    let machine_id = payload.get("machineId").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let raw_key = custom_key_val.unwrap_or_else(|| crate::auth::generate_api_key(machine_id.as_deref()));
+    let machine_id = payload
+        .get("machineId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let raw_key =
+        custom_key_val.unwrap_or_else(|| crate::auth::generate_api_key(machine_id.as_deref()));
 
-    let rate_limit_requests = payload.get("rateLimitRequests").and_then(|v| v.as_i64()).unwrap_or(0);
-    let rate_limit_window_seconds = payload.get("rateLimitWindowSeconds").and_then(|v| v.as_i64()).unwrap_or(60);
-    let token_limit_daily = payload.get("tokenLimitDaily").and_then(|v| v.as_i64()).unwrap_or(0);
-    let token_limit_monthly = payload.get("tokenLimitMonthly").and_then(|v| v.as_i64()).unwrap_or(0);
-    let max_concurrent_requests = payload.get("maxConcurrentRequests").and_then(|v| v.as_i64()).unwrap_or(0);
+    let rate_limit_requests = payload
+        .get("rateLimitRequests")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let rate_limit_window_seconds = payload
+        .get("rateLimitWindowSeconds")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(60);
+    let token_limit_daily = payload
+        .get("tokenLimitDaily")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let token_limit_monthly = payload
+        .get("tokenLimitMonthly")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let max_concurrent_requests = payload
+        .get("maxConcurrentRequests")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
 
-    let allowed_models = normalize_list(payload.get("allowedModels")).unwrap_or(None).unwrap_or_else(|| "*".to_string());
-    let blocked_models = normalize_list(payload.get("blockedModels")).unwrap_or(None).unwrap_or_default();
-    let allowed_ips = normalize_list(payload.get("allowedIPs")).unwrap_or(None).unwrap_or_default();
-    let blocked_ips = normalize_list(payload.get("blockedIPs")).unwrap_or(None).unwrap_or_default();
-    let allowed_providers = normalize_list(payload.get("allowedProviders")).unwrap_or(None).unwrap_or_default();
-    let blocked_providers = normalize_list(payload.get("blockedProviders")).unwrap_or(None).unwrap_or_default();
-    let allowed_endpoints = normalize_list(payload.get("allowedEndpoints")).unwrap_or(None).unwrap_or_default();
-    let blocked_endpoints = normalize_list(payload.get("blockedEndpoints")).unwrap_or(None).unwrap_or_default();
+    let allowed_models = normalize_list(payload.get("allowedModels"))
+        .unwrap_or(None)
+        .unwrap_or_else(|| "*".to_string());
+    let blocked_models = normalize_list(payload.get("blockedModels"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let allowed_ips = normalize_list(payload.get("allowedIPs"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let blocked_ips = normalize_list(payload.get("blockedIPs"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let allowed_providers = normalize_list(payload.get("allowedProviders"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let blocked_providers = normalize_list(payload.get("blockedProviders"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let allowed_endpoints = normalize_list(payload.get("allowedEndpoints"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let blocked_endpoints = normalize_list(payload.get("blockedEndpoints"))
+        .unwrap_or(None)
+        .unwrap_or_default();
 
     let budget_usd = payload.get("budgetUsd").and_then(|v| v.as_f64());
     let budget_reset_hours = payload.get("budgetResetHours").and_then(|v| v.as_f64());
-    let budget_window_started_at = payload.get("budgetWindowStartedAt").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let description = payload.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let expires_at = payload.get("expiresAt").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let metadata = payload.get("metadata").map(|v| if v.is_string() { v.as_str().unwrap().to_string() } else { serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string()) }).unwrap_or_else(|| "{}".to_string());
+    let budget_window_started_at = payload
+        .get("budgetWindowStartedAt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let description = payload
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let expires_at = payload
+        .get("expiresAt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let metadata = payload
+        .get("metadata")
+        .map(|v| {
+            if v.is_string() {
+                v.as_str().unwrap().to_string()
+            } else {
+                serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string())
+            }
+        })
+        .unwrap_or_else(|| "{}".to_string());
 
     let key = crate::db::ApiKey {
         id: id.clone(),
         key: raw_key.clone(),
         name,
         machine_id,
-        is_active: payload.get("isActive").and_then(|v| v.as_bool()).unwrap_or(true),
+        is_active: payload
+            .get("isActive")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
         created_at: chrono::Utc::now().to_rfc3339(),
         rate_limit_requests,
         rate_limit_window_seconds,
@@ -4161,8 +4788,16 @@ pub async fn create_key_handler(
         max_concurrent_requests,
         allowed_providers,
         blocked_providers,
-        force_provider: payload.get("forceProvider").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        force_model: payload.get("forceModel").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        force_provider: payload
+            .get("forceProvider")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        force_model: payload
+            .get("forceModel")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
         allowed_endpoints,
         blocked_endpoints,
         budget_usd,
@@ -4193,21 +4828,42 @@ pub async fn get_key_detail_handler(
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let key = match state.db.get_api_key_by_id(&id).or_else(|_| state.db.get_api_key_by_key(&id)) {
+    let key = match state
+        .db
+        .get_api_key_by_id(&id)
+        .or_else(|_| state.db.get_api_key_by_key(&id))
+    {
         Ok(Some(k)) => k,
-        _ => return (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Key not found"})),
+            )
+                .into_response();
+        }
     };
     let is_admin = crate::auth::verify_admin_api_token(&headers);
     let mut serialized = serialize_api_key(&key, false);
     if is_admin {
         let budget = state.db.get_budget_state(&key);
         if let Some(obj) = serialized.as_object_mut() {
-            obj.insert("budgetRemainingUsd".to_string(), budget.get("remaining").cloned().unwrap_or(json!(null)));
-            obj.insert("budgetResetAt".to_string(), budget.get("resetsAt").cloned().unwrap_or(json!(null)));
-            obj.insert("budgetSpendWindowUsd".to_string(), budget.get("used").cloned().unwrap_or(json!(null)));
+            obj.insert(
+                "budgetRemainingUsd".to_string(),
+                budget.get("remaining").cloned().unwrap_or(json!(null)),
+            );
+            obj.insert(
+                "budgetResetAt".to_string(),
+                budget.get("resetsAt").cloned().unwrap_or(json!(null)),
+            );
+            obj.insert(
+                "budgetSpendWindowUsd".to_string(),
+                budget.get("used").cloned().unwrap_or(json!(null)),
+            );
         }
         Json(serialized).into_response()
     } else {
@@ -4221,12 +4877,24 @@ pub async fn update_key_handler(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let mut key = match state.db.get_api_key_by_id(&id).or_else(|_| state.db.get_api_key_by_key(&id)) {
+    let mut key = match state
+        .db
+        .get_api_key_by_id(&id)
+        .or_else(|_| state.db.get_api_key_by_key(&id))
+    {
         Ok(Some(k)) => k,
-        _ => return (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Key not found"})),
+            )
+                .into_response();
+        }
     };
     if let Some(n) = body.get("name").and_then(|v| v.as_str()) {
         key.name = Some(n.trim().to_string());
@@ -4276,7 +4944,11 @@ pub async fn update_key_handler(
     key.updated_at = Some(chrono::Utc::now().to_rfc3339());
 
     if let Err(e) = state.db.save_api_key(&key) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
     }
     let serialized = serialize_api_key(&key, false);
     Json(json!({ "key": serialized })).into_response()
@@ -4287,12 +4959,18 @@ pub async fn regenerate_key_handler(
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.regenerate_api_key(&id) {
         Ok(Some(k)) => Json(serialize_api_key(&k, true)).into_response(),
-        _ => (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response(),
+        _ => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "Key not found"})),
+        )
+            .into_response(),
     }
 }
 
@@ -4302,21 +4980,39 @@ pub async fn byok_key_handler(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let mut key = match state.db.get_api_key_by_id(&id) {
         Ok(Some(k)) => k,
-        _ => return (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Key not found"})),
+            )
+                .into_response();
+        }
     };
-    if body.get("credentialsCiphertext").is_none() || body.get("credentialsCiphertext").unwrap().is_null() {
+    if body.get("credentialsCiphertext").is_none()
+        || body.get("credentialsCiphertext").unwrap().is_null()
+    {
         key.billing_mode = "credits".to_string();
         key.byok_provider = None;
         let _ = state.db.save_api_key(&key);
         return Json(json!({ "billingMode": "credits" })).into_response();
     }
-    let Some(provider) = body.get("provider").and_then(|v| v.as_str()).map(|s| s.trim()) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "provider is required"}))).into_response();
+    let Some(provider) = body
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "provider is required"})),
+        )
+            .into_response();
     };
     key.billing_mode = "byok".to_string();
     key.byok_provider = Some(provider.to_string());
@@ -4329,12 +5025,20 @@ pub async fn byok_clear_handler(
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let mut key = match state.db.get_api_key_by_id(&id) {
         Ok(Some(k)) => k,
-        _ => return (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Key not found"})),
+            )
+                .into_response();
+        }
     };
     key.billing_mode = "credits".to_string();
     key.byok_provider = None;
@@ -4347,11 +5051,15 @@ pub async fn delete_key_handler(
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.delete_api_key(&id) {
-        Ok(true) => Json(json!({ "success": true, "message": "Key deleted successfully" })).into_response(),
+        Ok(true) => {
+            Json(json!({ "success": true, "message": "Key deleted successfully" })).into_response()
+        }
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "API key not found" })),
@@ -4374,7 +5082,11 @@ pub async fn admin_gateway_get_handler(
     headers: HeaderMap,
 ) -> Response {
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
     let gw = settings.get("gatewayControl").cloned().unwrap_or_else(|| {
@@ -4395,7 +5107,11 @@ pub async fn admin_gateway_put_handler(
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let mut settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
     let current_gw = settings.get("gatewayControl").cloned().unwrap_or_else(|| {
@@ -4408,40 +5124,87 @@ pub async fn admin_gateway_put_handler(
         })
     });
 
-    let disabled = body.get("disabled").and_then(|v| v.as_bool())
-        .unwrap_or_else(|| current_gw.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false));
-    let reason_val = body.get("reason").and_then(|v| v.as_str())
-        .unwrap_or_else(|| current_gw.get("reason").and_then(|v| v.as_str()).unwrap_or(""));
+    let disabled = body
+        .get("disabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| {
+            current_gw
+                .get("disabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        });
+    let reason_val = body
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| {
+            current_gw
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+        });
     if reason_val.len() > 500 {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "reason must be 500 characters or fewer"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "reason must be 500 characters or fewer"})),
+        )
+            .into_response();
     }
-    let drain = body.get("drain").and_then(|v| v.as_bool())
-        .unwrap_or_else(|| current_gw.get("drain").and_then(|v| v.as_bool()).unwrap_or(false));
+    let drain = body
+        .get("drain")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| {
+            current_gw
+                .get("drain")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        });
 
     let blocked_providers = match body.get("blockedProviders") {
         Some(v) => {
             let Some(arr) = v.as_array() else {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error": "blockedProviders must be a string array"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "blockedProviders must be a string array"})),
+                )
+                    .into_response();
             };
             if arr.iter().any(|item| !item.is_string()) {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error": "blockedProviders must be a string array"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "blockedProviders must be a string array"})),
+                )
+                    .into_response();
             }
             v.clone()
         }
-        None => current_gw.get("blockedProviders").cloned().unwrap_or_else(|| json!([])),
+        None => current_gw
+            .get("blockedProviders")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
     };
 
     let blocked_models = match body.get("blockedModels") {
         Some(v) => {
             let Some(arr) = v.as_array() else {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error": "blockedModels must be a string array"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "blockedModels must be a string array"})),
+                )
+                    .into_response();
             };
             if arr.iter().any(|item| !item.is_string()) {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error": "blockedModels must be a string array"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "blockedModels must be a string array"})),
+                )
+                    .into_response();
             }
             v.clone()
         }
-        None => current_gw.get("blockedModels").cloned().unwrap_or_else(|| json!([])),
+        None => current_gw
+            .get("blockedModels")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
     };
 
     let new_gw = json!({
@@ -4484,21 +5247,42 @@ pub async fn admin_audit_handler(
     headers: HeaderMap,
     axum::extract::Query(query): axum::extract::Query<AdminAuditQuery>,
 ) -> Response {
-    if state.db.pg_backend().is_some() {return crate::cluster::security_api::audit_log(State(state),headers).await;}
+    if state.db.pg_backend().is_some() {
+        return crate::cluster::security_api::audit_log(State(state), headers).await;
+    }
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let Some(ref owner) = query.owner_ref else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "ownerRef is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ownerRef is required"})),
+        )
+            .into_response();
     };
     let owner_trimmed = owner.trim();
     if owner_trimmed.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "ownerRef is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ownerRef is required"})),
+        )
+            .into_response();
     }
     let limit = query.limit.unwrap_or(100);
-    match state.db.list_audit_events(Some(owner_trimmed), query.action.as_deref(), limit) {
+    match state
+        .db
+        .list_audit_events(Some(owner_trimmed), query.action.as_deref(), limit)
+    {
         Ok(events) => Json(json!({ "events": events })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
     }
 }
 
@@ -4514,21 +5298,38 @@ pub async fn admin_keys_get_handler(
     axum::extract::Query(query): axum::extract::Query<AdminKeysQuery>,
 ) -> Response {
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let Some(ref owner) = query.owner_ref else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "ownerRef is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ownerRef is required"})),
+        )
+            .into_response();
     };
     let owner_trimmed = owner.trim();
     if owner_trimmed.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "ownerRef is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ownerRef is required"})),
+        )
+            .into_response();
     }
     match state.db.list_api_keys_by_owner(owner_trimmed) {
         Ok(keys) => {
-            let serialized: Vec<serde_json::Value> = keys.iter().map(|k| serialize_admin_key(k, false)).collect();
+            let serialized: Vec<serde_json::Value> =
+                keys.iter().map(|k| serialize_admin_key(k, false)).collect();
             Json(json!({ "keys": serialized })).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
     }
 }
 
@@ -4538,111 +5339,252 @@ pub async fn admin_keys_post_handler(
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
-    let Some(owner) = body.get("ownerRef").and_then(|v| v.as_str()).map(|s| s.trim()) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "ownerRef is required"}))).into_response();
+    let Some(owner) = body
+        .get("ownerRef")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ownerRef is required"})),
+        )
+            .into_response();
     };
     if owner.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "ownerRef is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ownerRef is required"})),
+        )
+            .into_response();
     }
     let Some(name) = body.get("name").and_then(|v| v.as_str()).map(|s| s.trim()) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "name is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "name is required"})),
+        )
+            .into_response();
     };
     if name.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "name is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "name is required"})),
+        )
+            .into_response();
     }
 
     if let Some(bm) = body.get("billingMode").and_then(|v| v.as_str()) {
         if bm == "byok" {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "Configure BYOK credentials after creating the key"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "Configure BYOK credentials after creating the key"})),
+            )
+                .into_response();
         }
         if bm != "credits" {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "billingMode must be credits or byok"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "billingMode must be credits or byok"})),
+            )
+                .into_response();
         }
     }
 
     // Parse lists
-    let allowed_models = normalize_list(body.get("allowedModels")).unwrap_or(None).unwrap_or_default();
-    let blocked_models = normalize_list(body.get("blockedModels")).unwrap_or(None).unwrap_or_default();
-    let allowed_ips = normalize_list(body.get("allowedIPs")).unwrap_or(None).unwrap_or_default();
-    let blocked_ips = normalize_list(body.get("blockedIPs")).unwrap_or(None).unwrap_or_default();
-    let allowed_providers = normalize_list(body.get("allowedProviders")).unwrap_or(None).unwrap_or_default();
-    let blocked_providers = normalize_list(body.get("blockedProviders")).unwrap_or(None).unwrap_or_default();
-    let allowed_endpoints = normalize_list(body.get("allowedEndpoints")).unwrap_or(None).unwrap_or_default();
-    let blocked_endpoints = normalize_list(body.get("blockedEndpoints")).unwrap_or(None).unwrap_or_default();
+    let allowed_models = normalize_list(body.get("allowedModels"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let blocked_models = normalize_list(body.get("blockedModels"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let allowed_ips = normalize_list(body.get("allowedIPs"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let blocked_ips = normalize_list(body.get("blockedIPs"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let allowed_providers = normalize_list(body.get("allowedProviders"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let blocked_providers = normalize_list(body.get("blockedProviders"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let allowed_endpoints = normalize_list(body.get("allowedEndpoints"))
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let blocked_endpoints = normalize_list(body.get("blockedEndpoints"))
+        .unwrap_or(None)
+        .unwrap_or_default();
 
     // Conflict checks
     if !allowed_models.is_empty() && !blocked_models.is_empty() {
         let am: Vec<&str> = allowed_models.split(',').collect();
         let bm: Vec<&str> = blocked_models.split(',').collect();
         if am.iter().any(|m| bm.contains(m)) {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "allowedModels and blockedModels must not overlap"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "allowedModels and blockedModels must not overlap"})),
+            )
+                .into_response();
         }
     }
     if !allowed_ips.is_empty() && !blocked_ips.is_empty() {
         let aip: Vec<&str> = allowed_ips.split(',').collect();
         let bip: Vec<&str> = blocked_ips.split(',').collect();
         if aip.iter().any(|ip| bip.contains(ip)) {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "allowedIPs and blockedIPs must not overlap"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "allowedIPs and blockedIPs must not overlap"})),
+            )
+                .into_response();
         }
     }
     for ip in allowed_ips.split(',').filter(|s| !s.is_empty()) {
         if !is_valid_ip_rule(ip) {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "allowedIPs contains an invalid IP or CIDR"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "allowedIPs contains an invalid IP or CIDR"})),
+            )
+                .into_response();
         }
     }
     for ip in blocked_ips.split(',').filter(|s| !s.is_empty()) {
         if !is_valid_ip_rule(ip) {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "blockedIPs contains an invalid IP or CIDR"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "blockedIPs contains an invalid IP or CIDR"})),
+            )
+                .into_response();
         }
     }
 
-    let force_provider = body.get("forceProvider").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let force_model = body.get("forceModel").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let force_provider = body
+        .get("forceProvider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let force_model = body
+        .get("forceModel")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if !force_model.is_empty() && !blocked_models.is_empty() {
         let bm: Vec<&str> = blocked_models.split(',').collect();
         if bm.contains(&force_model.as_str()) {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "forceModel must not be in blockedModels"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "forceModel must not be in blockedModels"})),
+            )
+                .into_response();
         }
     }
     if !force_provider.is_empty() && !blocked_providers.is_empty() {
         let bp: Vec<&str> = blocked_providers.split(',').collect();
         if bp.contains(&force_provider.as_str()) {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "forceProvider must not be in blockedProviders"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "forceProvider must not be in blockedProviders"})),
+            )
+                .into_response();
         }
     }
 
-    let machine_id = body.get("machineId").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let machine_id = body
+        .get("machineId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     let mut custom_key_val = None;
     if let Some(custom_key) = body.get("key").and_then(|v| v.as_str()).map(|s| s.trim()) {
         if !custom_key.is_empty() {
             if custom_key.len() > 512 {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error": "key must be 512 characters or fewer"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "key must be 512 characters or fewer"})),
+                )
+                    .into_response();
             }
-            if state.db.get_api_key_by_key(custom_key).ok().flatten().is_some() {
-                return (StatusCode::CONFLICT, Json(json!({"error": "API key already in use"}))).into_response();
+            if state
+                .db
+                .get_api_key_by_key(custom_key)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({"error": "API key already in use"})),
+                )
+                    .into_response();
             }
             custom_key_val = Some(custom_key.to_string());
         }
     }
 
-    let id = body.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())
+    let id = body
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
         .unwrap_or_else(|| format!("{:x}", chrono::Utc::now().timestamp_micros()));
-    let key_secret = custom_key_val.unwrap_or_else(|| crate::auth::generate_api_key(machine_id.as_deref()));
+    let key_secret =
+        custom_key_val.unwrap_or_else(|| crate::auth::generate_api_key(machine_id.as_deref()));
 
-    let is_active = body.get("isActive").and_then(|v| v.as_bool()).unwrap_or(true);
-    let rate_limit_requests = body.get("rateLimitRequests").and_then(|v| v.as_i64()).unwrap_or(0);
-    let rate_limit_window_seconds = body.get("rateLimitWindowSeconds").and_then(|v| v.as_i64()).unwrap_or(60);
-    let token_limit_daily = body.get("tokenLimitDaily").and_then(|v| v.as_i64()).unwrap_or(0);
-    let token_limit_monthly = body.get("tokenLimitMonthly").and_then(|v| v.as_i64()).unwrap_or(0);
-    let max_concurrent_requests = body.get("maxConcurrentRequests").and_then(|v| v.as_i64()).unwrap_or(0);
+    let is_active = body
+        .get("isActive")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let rate_limit_requests = body
+        .get("rateLimitRequests")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let rate_limit_window_seconds = body
+        .get("rateLimitWindowSeconds")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(60);
+    let token_limit_daily = body
+        .get("tokenLimitDaily")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let token_limit_monthly = body
+        .get("tokenLimitMonthly")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let max_concurrent_requests = body
+        .get("maxConcurrentRequests")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
     let budget_usd = body.get("budgetUsd").and_then(|v| v.as_f64());
     let budget_reset_hours = body.get("budgetResetHours").and_then(|v| v.as_f64());
-    let budget_window_started_at = body.get("budgetWindowStartedAt").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let description = body.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let expires_at = body.get("expiresAt").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let metadata = body.get("metadata").map(|v| if v.is_string() { v.as_str().unwrap().to_string() } else { serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string()) }).unwrap_or_else(|| "{}".to_string());
+    let budget_window_started_at = body
+        .get("budgetWindowStartedAt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let description = body
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let expires_at = body
+        .get("expiresAt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let metadata = body
+        .get("metadata")
+        .map(|v| {
+            if v.is_string() {
+                v.as_str().unwrap().to_string()
+            } else {
+                serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string())
+            }
+        })
+        .unwrap_or_else(|| "{}".to_string());
 
     let api_key = crate::db::ApiKey {
         id: id.clone(),
@@ -4680,7 +5622,11 @@ pub async fn admin_keys_post_handler(
     };
 
     if let Err(e) = state.db.save_api_key(&api_key) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
     }
 
     let serialized = serialize_admin_key(&api_key, true);
@@ -4705,14 +5651,28 @@ pub async fn admin_key_detail_get_handler(
     axum::extract::Query(query): axum::extract::Query<AdminKeysQuery>,
 ) -> Response {
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let Some(ref owner) = query.owner_ref else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "ownerRef is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ownerRef is required"})),
+        )
+            .into_response();
     };
     let key = match state.db.get_api_key_by_id(&id) {
         Ok(Some(k)) if k.owner_ref.as_deref() == Some(owner.trim()) => k,
-        _ => return (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Key not found"})),
+            )
+                .into_response();
+        }
     };
     Json(serialize_admin_key(&key, false)).into_response()
 }
@@ -4725,19 +5685,37 @@ pub async fn admin_key_detail_put_handler(
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let Some(ref owner) = query.owner_ref else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "ownerRef is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ownerRef is required"})),
+        )
+            .into_response();
     };
     if let Some(body_owner) = body.get("ownerRef").and_then(|v| v.as_str()) {
         if body_owner.trim() != owner.trim() {
-            return (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response();
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Key not found"})),
+            )
+                .into_response();
         }
     }
     let mut key = match state.db.get_api_key_by_id(&id) {
         Ok(Some(k)) if k.owner_ref.as_deref() == Some(owner.trim()) => k,
-        _ => return (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Key not found"})),
+            )
+                .into_response();
+        }
     };
     let before_serialized = serialize_admin_key(&key, false);
 
@@ -4807,7 +5785,11 @@ pub async fn admin_key_detail_put_handler(
     key.updated_at = Some(chrono::Utc::now().to_rfc3339());
 
     if let Err(e) = state.db.save_api_key(&key) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
     }
     let after_serialized = serialize_admin_key(&key, false);
 
@@ -4833,14 +5815,28 @@ pub async fn admin_key_detail_delete_handler(
     axum::extract::Query(query): axum::extract::Query<AdminKeysQuery>,
 ) -> Response {
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let Some(ref owner) = query.owner_ref else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "ownerRef is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ownerRef is required"})),
+        )
+            .into_response();
     };
     let existing = match state.db.get_api_key_by_id(&id) {
         Ok(Some(k)) if k.owner_ref.as_deref() == Some(owner.trim()) => k,
-        _ => return (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Key not found"})),
+            )
+                .into_response();
+        }
     };
 
     match state.db.delete_api_key(&id) {
@@ -4857,7 +5853,11 @@ pub async fn admin_key_detail_delete_handler(
             }));
             Json(json!({ "message": "Key deleted successfully" })).into_response()
         }
-        _ => (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response(),
+        _ => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "Key not found"})),
+        )
+            .into_response(),
     }
 }
 
@@ -4868,14 +5868,32 @@ pub async fn admin_key_rotate_handler(
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
-    let Some(owner) = body.get("ownerRef").and_then(|v| v.as_str()).map(|s| s.trim()) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "ownerRef is required"}))).into_response();
+    let Some(owner) = body
+        .get("ownerRef")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "ownerRef is required"})),
+        )
+            .into_response();
     };
     let _existing = match state.db.get_api_key_by_id(&id) {
         Ok(Some(k)) if k.owner_ref.as_deref() == Some(owner) => k,
-        _ => return (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Key not found"})),
+            )
+                .into_response();
+        }
     };
     match state.db.regenerate_api_key(&id) {
         Ok(Some(new_key)) => {
@@ -4891,7 +5909,11 @@ pub async fn admin_key_rotate_handler(
             }));
             Json(serialize_admin_key(&new_key, true)).into_response()
         }
-        _ => (StatusCode::NOT_FOUND, Json(json!({"error": "Key not found"}))).into_response(),
+        _ => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "Key not found"})),
+        )
+            .into_response(),
     }
 }
 
@@ -4901,22 +5923,45 @@ pub async fn key_actions_debit_handler(
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let Some(key_id) = body.get("keyId").and_then(|v| v.as_str()).map(|s| s.trim()) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "keyId and requestId are required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "keyId and requestId are required"})),
+        )
+            .into_response();
     };
-    let Some(request_id) = body.get("requestId").and_then(|v| v.as_str()).map(|s| s.trim()) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "keyId and requestId are required"}))).into_response();
+    let Some(request_id) = body
+        .get("requestId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "keyId and requestId are required"})),
+        )
+            .into_response();
     };
     if key_id.is_empty() || request_id.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "keyId and requestId are required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "keyId and requestId are required"})),
+        )
+            .into_response();
     }
 
     let reserve_usd = body.get("reserveUsd").and_then(|v| v.as_f64());
     let commit_usd = body.get("commitUsd").and_then(|v| v.as_f64());
 
-    match state.db.debit_budget(key_id, request_id, reserve_usd, commit_usd) {
+    match state
+        .db
+        .debit_budget(key_id, request_id, reserve_usd, commit_usd)
+    {
         Ok(budget) => Json(json!({ "budget": budget })).into_response(),
         Err((code, msg, opt_budget)) => {
             let mut err_obj = json!({ "error": msg });
@@ -4942,7 +5987,11 @@ pub async fn observability_alerts_handler(
     axum::extract::Query(query): axum::extract::Query<ObservabilityQuery>,
 ) -> Response {
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let alerts = state.db.get_alerts(query.tenant.as_deref());
     Json(json!({ "alerts": alerts })).into_response()
@@ -4954,14 +6003,21 @@ pub async fn observability_metrics_handler(
     axum::extract::Query(query): axum::extract::Query<ObservabilityQuery>,
 ) -> Response {
     if !crate::auth::verify_admin_api_token(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let snapshot = state.db.get_metrics_snapshot(query.tenant.as_deref());
     if query.format.as_deref() == Some("prometheus") {
         let text = state.db.get_prometheus_metrics(&snapshot);
         return (
             StatusCode::OK,
-            [(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
+            [(
+                header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            )],
             text,
         )
             .into_response();
@@ -4969,11 +6025,10 @@ pub async fn observability_metrics_handler(
     Json(snapshot).into_response()
 }
 
-pub async fn get_settings_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+pub async fn get_settings_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let mut base = match state.db.load_settings() {
@@ -4986,18 +6041,37 @@ pub async fn get_settings_handler(
         .get("password")
         .and_then(|v| v.as_str())
         .map(|s| !s.is_empty())
-        .unwrap_or(false) || initial_pwd.is_some();
-    let oidc_issuer_url = base.get("oidcIssuerUrl").and_then(|v| v.as_str()).unwrap_or("");
-    let oidc_client_id = base.get("oidcClientId").and_then(|v| v.as_str()).unwrap_or("");
-    let oidc_client_secret = base.get("oidcClientSecret").and_then(|v| v.as_str()).unwrap_or("");
-    let oidc_configured = !oidc_issuer_url.is_empty() && !oidc_client_id.is_empty() && !oidc_client_secret.is_empty();
+        .unwrap_or(false)
+        || initial_pwd.is_some();
+    let oidc_issuer_url = base
+        .get("oidcIssuerUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let oidc_client_id = base
+        .get("oidcClientId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let oidc_client_secret = base
+        .get("oidcClientSecret")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let oidc_configured =
+        !oidc_issuer_url.is_empty() && !oidc_client_id.is_empty() && !oidc_client_secret.is_empty();
 
     let enable_request_logs = std::env::var("ENABLE_REQUEST_LOGS")
         .map(|v| v == "true")
-        .unwrap_or_else(|_| base.get("enableRequestLogs").and_then(|v| v.as_bool()).unwrap_or(true));
+        .unwrap_or_else(|_| {
+            base.get("enableRequestLogs")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+        });
     let enable_translator = std::env::var("ENABLE_TRANSLATOR")
         .map(|v| v == "true")
-        .unwrap_or_else(|_| base.get("enableTranslator").and_then(|v| v.as_bool()).unwrap_or(true));
+        .unwrap_or_else(|_| {
+            base.get("enableTranslator")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+        });
 
     if let Some(obj) = base.as_object_mut() {
         obj.remove("password");
@@ -5025,7 +6099,10 @@ pub async fn get_settings_handler(
         obj.insert("enableTranslator".to_string(), json!(enable_translator));
         obj.insert("vertexCarbonFallback".to_string(), json!(true));
         obj.insert("maxRetries".to_string(), json!(3));
-        obj.insert("rateLimit".to_string(), state.rate_limiter.to_settings_json());
+        obj.insert(
+            "rateLimit".to_string(),
+            state.rate_limiter.to_settings_json(),
+        );
     }
 
     (
@@ -5087,7 +6164,9 @@ pub async fn patch_settings_handler(
     headers: HeaderMap,
     Json(mut payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let mut current = state.db.load_settings().unwrap_or_else(|_| json!({}));
@@ -5161,10 +6240,21 @@ pub async fn patch_settings_handler(
                 .and_then(|v| v.as_str())
                 .map(|s| !s.is_empty())
                 .unwrap_or(false);
-            let oidc_issuer_url = current.get("oidcIssuerUrl").and_then(|v| v.as_str()).unwrap_or("");
-            let oidc_client_id = current.get("oidcClientId").and_then(|v| v.as_str()).unwrap_or("");
-            let oidc_client_secret = current.get("oidcClientSecret").and_then(|v| v.as_str()).unwrap_or("");
-            let oidc_configured = !oidc_issuer_url.is_empty() && !oidc_client_id.is_empty() && !oidc_client_secret.is_empty();
+            let oidc_issuer_url = current
+                .get("oidcIssuerUrl")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let oidc_client_id = current
+                .get("oidcClientId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let oidc_client_secret = current
+                .get("oidcClientSecret")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let oidc_configured = !oidc_issuer_url.is_empty()
+                && !oidc_client_id.is_empty()
+                && !oidc_client_secret.is_empty();
 
             let mut safe = current.clone();
             if let Some(obj) = safe.as_object_mut() {
@@ -5173,7 +6263,10 @@ pub async fn patch_settings_handler(
                 obj.remove("mitmSudoEncrypted");
                 obj.insert("hasPassword".to_string(), json!(has_password));
                 obj.insert("oidcConfigured".to_string(), json!(oidc_configured));
-                obj.insert("rateLimit".to_string(), state.rate_limiter.to_settings_json());
+                obj.insert(
+                    "rateLimit".to_string(),
+                    state.rate_limiter.to_settings_json(),
+                );
             }
 
             (
@@ -5219,10 +6312,7 @@ fn is_database_authorized(
                 if prov == exp {
                     return true;
                 }
-                if exp.starts_with("$2a$")
-                    || exp.starts_with("$2b$")
-                    || exp.starts_with("$2y$")
-                {
+                if exp.starts_with("$2a$") || exp.starts_with("$2b$") || exp.starts_with("$2y$") {
                     bcrypt::verify(prov, &exp).unwrap_or(false)
                 } else {
                     false
@@ -5341,10 +6431,10 @@ pub async fn import_database_handler(
     }
 }
 
-pub async fn get_require_login_handler(
-    State(state): State<AppState>,
-) -> Response {
-    if state.db.pg_backend().is_some() {return Json(json!({"requireLogin":true,"tunnelDashboardAccess":false})).into_response();}
+pub async fn get_require_login_handler(State(state): State<AppState>) -> Response {
+    if state.db.pg_backend().is_some() {
+        return Json(json!({"requireLogin":true,"tunnelDashboardAccess":false})).into_response();
+    }
     let settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
     let require_login = settings
         .get("requireLogin")
@@ -5466,9 +6556,7 @@ pub async fn shutdown_handler() -> Response {
     .into_response()
 }
 
-pub async fn test_oidc_handler(
-    Json(payload): Json<serde_json::Value>,
-) -> Response {
+pub async fn test_oidc_handler(Json(payload): Json<serde_json::Value>) -> Response {
     let issuer_url = payload
         .get("issuerUrl")
         .or_else(|| payload.get("oidcIssuerUrl"))
@@ -5490,9 +6578,7 @@ pub async fn test_oidc_handler(
     .into_response()
 }
 
-pub async fn test_saml_handler(
-    Json(_payload): Json<serde_json::Value>,
-) -> Response {
+pub async fn test_saml_handler(Json(_payload): Json<serde_json::Value>) -> Response {
     Json(json!({
         "ok": true,
         "message": "SAML configuration test simulated successfully"
@@ -5500,11 +6586,10 @@ pub async fn test_saml_handler(
     .into_response()
 }
 
-pub async fn get_usage_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+pub async fn get_usage_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     Json(json!({
@@ -5565,9 +6650,8 @@ pub async fn usage_stream_handler() -> Response {
         "pending": { "byModel": {}, "byAccount": {} }
     });
 
-    let initial_event = Ok::<_, std::convert::Infallible>(
-        Event::default().data(initial.to_string()),
-    );
+    let initial_event =
+        Ok::<_, std::convert::Infallible>(Event::default().data(initial.to_string()));
     let s = stream::once(async move { initial_event });
     Sse::new(s).keep_alive(KeepAlive::default()).into_response()
 }
@@ -5582,7 +6666,9 @@ pub async fn usage_chart_handler(
     headers: HeaderMap,
     axum::extract::Query(query): axum::extract::Query<UsageChartQuery>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let period = query.period.as_deref().unwrap_or("7d");
@@ -5616,7 +6702,9 @@ pub async fn usage_api_keys_handler(
     headers: HeaderMap,
     axum::extract::Query(query): axum::extract::Query<UsageApiKeysQuery>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let period = query.period.as_deref().unwrap_or("7d");
@@ -5642,7 +6730,9 @@ pub async fn usage_providers_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.get_usage_providers() {
@@ -5678,7 +6768,9 @@ pub async fn usage_request_details_handler(
     headers: HeaderMap,
     axum::extract::Query(query): axum::extract::Query<UsageRequestDetailsQuery>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let page = query.page.unwrap_or(1);
@@ -5717,7 +6809,9 @@ pub async fn usage_logs_handler(
     headers: HeaderMap,
     axum::extract::Query(query): axum::extract::Query<UsageLogsQuery>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let limit = query.limit.unwrap_or(200);
@@ -5737,7 +6831,9 @@ pub async fn get_console_logs_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let guard = state.console_buffer.logs.read().await;
@@ -5757,7 +6853,9 @@ pub async fn delete_console_logs_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     state.console_buffer.clear().await;
@@ -5772,9 +6870,7 @@ pub async fn delete_console_logs_handler(
         .into_response()
 }
 
-pub async fn console_logs_stream_handler(
-    State(state): State<AppState>,
-) -> Response {
+pub async fn console_logs_stream_handler(State(state): State<AppState>) -> Response {
     let mut rx = state.console_buffer.tx.subscribe();
     let initial_logs: Vec<String> = {
         let guard = state.console_buffer.logs.read().await;
@@ -5827,22 +6923,33 @@ pub async fn provider_connection_models_handler(
     headers: HeaderMap,
     axum::extract::Path(connection_id): axum::extract::Path<String>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
 
     let all_conns = state.db.load_provider_connections().unwrap_or_default();
-    let conn = all_conns.into_iter().find(|c| c.id == connection_id || c.provider == connection_id);
+    let conn = all_conns
+        .into_iter()
+        .find(|c| c.id == connection_id || c.provider == connection_id);
 
     let (provider_id, api_key) = match &conn {
-        Some(c) => (c.provider.clone(), c.data.api_key.clone().unwrap_or_default()),
+        Some(c) => (
+            c.provider.clone(),
+            c.data.api_key.clone().unwrap_or_default(),
+        ),
         None => (connection_id.clone(), String::new()),
     };
 
     let all_nodes = state.db.load_provider_nodes().unwrap_or_default();
-    let matching_node = all_nodes.into_iter().find(|n| n.id == provider_id || n.name.as_deref() == Some(&provider_id) || n.prefix == provider_id);
+    let matching_node = all_nodes.into_iter().find(|n| {
+        n.id == provider_id || n.name.as_deref() == Some(&provider_id) || n.prefix == provider_id
+    });
 
-    let raw_base = matching_node.as_ref().map(|n| n.base_url.as_str())
+    let raw_base = matching_node
+        .as_ref()
+        .map(|n| n.base_url.as_str())
         .or_else(|| conn.as_ref().and_then(|c| c.data.base_url.as_deref()))
         .unwrap_or("");
 
@@ -5884,29 +6991,42 @@ pub async fn provider_connection_models_handler(
         if let Ok(resp) = req_builder.send().await {
             if resp.status().is_success() {
                 if let Ok(json_data) = resp.json::<serde_json::Value>().await {
-                    let list = json_data.get("data")
+                    let list = json_data
+                        .get("data")
                         .or_else(|| json_data.get("models"))
                         .or_else(|| json_data.as_array().map(|_| &json_data))
                         .and_then(|v| v.as_array())
                         .cloned()
                         .unwrap_or_default();
 
-                    let mapped_models: Vec<serde_json::Value> = list.into_iter().filter_map(|m| {
-                        let id = m.get("id").or_else(|| m.get("model")).or_else(|| m.get("name"))?.as_str()?;
-                        let name = m.get("name").or_else(|| m.get("displayName"))?.as_str().unwrap_or(id);
-                        Some(json!({
-                            "id": id,
-                            "name": name,
-                            "rawId": id
-                        }))
-                    }).collect();
+                    let mapped_models: Vec<serde_json::Value> = list
+                        .into_iter()
+                        .filter_map(|m| {
+                            let id = m
+                                .get("id")
+                                .or_else(|| m.get("model"))
+                                .or_else(|| m.get("name"))?
+                                .as_str()?;
+                            let name = m
+                                .get("name")
+                                .or_else(|| m.get("displayName"))?
+                                .as_str()
+                                .unwrap_or(id);
+                            Some(json!({
+                                "id": id,
+                                "name": name,
+                                "rawId": id
+                            }))
+                        })
+                        .collect();
 
                     if !mapped_models.is_empty() {
                         return Json(json!({
                             "provider": provider_id,
                             "connectionId": connection_id,
                             "models": mapped_models
-                        })).into_response();
+                        }))
+                        .into_response();
                     }
                 }
             }
@@ -5914,45 +7034,75 @@ pub async fn provider_connection_models_handler(
     }
 
     if let Ok(cms) = state.db.load_custom_models() {
-        let matching_cms: Vec<serde_json::Value> = cms.into_iter().filter(|m| {
-            let pa = m.get("providerAlias").or_else(|| m.get("provider")).and_then(|v| v.as_str()).unwrap_or("");
-            pa == provider_id || pa == connection_id || matching_node.as_ref().map(|n| n.prefix.as_str() == pa || n.name.as_deref() == Some(pa)).unwrap_or(false)
-        }).map(|m| {
-            let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let name = m.get("name").and_then(|v| v.as_str()).unwrap_or(id);
-            json!({
-                "id": id,
-                "name": name,
-                "rawId": id
+        let matching_cms: Vec<serde_json::Value> = cms
+            .into_iter()
+            .filter(|m| {
+                let pa = m
+                    .get("providerAlias")
+                    .or_else(|| m.get("provider"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                pa == provider_id
+                    || pa == connection_id
+                    || matching_node
+                        .as_ref()
+                        .map(|n| n.prefix.as_str() == pa || n.name.as_deref() == Some(pa))
+                        .unwrap_or(false)
             })
-        }).collect();
+            .map(|m| {
+                let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let name = m.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+                json!({
+                    "id": id,
+                    "name": name,
+                    "rawId": id
+                })
+            })
+            .collect();
         if !matching_cms.is_empty() {
             return Json(json!({
                 "provider": provider_id,
                 "connectionId": connection_id,
                 "models": matching_cms
-            })).into_response();
+            }))
+            .into_response();
         }
     }
 
-    let default_candidates = if matching_node.as_ref().map(|n| n.name.as_deref() == Some("HCNSEC") || n.prefix == "h").unwrap_or(false) {
-        vec!["Qwen3.8-Flash-Next", "hy4", "DeepSeek-V4.1-Flash", "MiMo-V2.6-Flash", "kimi-k3.1-pro", "MiniMax-M3.1-Flash", "sensenova-6.8-flash"]
+    let default_candidates = if matching_node
+        .as_ref()
+        .map(|n| n.name.as_deref() == Some("HCNSEC") || n.prefix == "h")
+        .unwrap_or(false)
+    {
+        vec![
+            "Qwen3.8-Flash-Next",
+            "hy4",
+            "DeepSeek-V4.1-Flash",
+            "MiMo-V2.6-Flash",
+            "kimi-k3.1-pro",
+            "MiniMax-M3.1-Flash",
+            "sensenova-6.8-flash",
+        ]
     } else {
         vec!["default", "chat", "main"]
     };
-    let fallback_models: Vec<serde_json::Value> = default_candidates.into_iter().map(|m| {
-        json!({
-            "id": m,
-            "name": m,
-            "rawId": m
+    let fallback_models: Vec<serde_json::Value> = default_candidates
+        .into_iter()
+        .map(|m| {
+            json!({
+                "id": m,
+                "name": m,
+                "rawId": m
+            })
         })
-    }).collect();
+        .collect();
 
     Json(json!({
         "provider": provider_id,
         "connectionId": connection_id,
         "models": fallback_models
-    })).into_response()
+    }))
+    .into_response()
 }
 
 // ============================================================================
@@ -5963,7 +7113,9 @@ pub async fn get_custom_models_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let models = state.db.load_custom_models().unwrap_or_default();
@@ -5975,12 +7127,18 @@ pub async fn post_custom_models_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     match state.db.save_custom_model(&payload) {
         Ok(_) => Json(json!({ "success": true, "added": payload })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -5989,10 +7147,13 @@ pub async fn delete_custom_models_handler(
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let provider_alias = params.get("providerAlias")
+    let provider_alias = params
+        .get("providerAlias")
         .or_else(|| params.get("provider"))
         .map(|s| s.as_str())
         .unwrap_or("");
@@ -6000,12 +7161,20 @@ pub async fn delete_custom_models_handler(
     let model_type = params.get("type").map(|s| s.as_str()).unwrap_or("llm");
 
     if provider_alias.is_empty() || id.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "providerAlias and id required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "providerAlias and id required" })),
+        )
+            .into_response();
     }
 
     match state.db.delete_custom_model(provider_alias, id, model_type) {
         Ok(_) => Json(json!({ "success": true })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -6013,7 +7182,9 @@ pub async fn get_model_display_names_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let display_names = state.db.load_model_display_names().unwrap_or_default();
@@ -6025,17 +7196,33 @@ pub async fn put_model_display_names_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let model_id = payload.get("modelId").and_then(|v| v.as_str()).unwrap_or("");
-    let display_name = payload.get("displayName").and_then(|v| v.as_str()).unwrap_or("");
+    let model_id = payload
+        .get("modelId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let display_name = payload
+        .get("displayName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if model_id.is_empty() || display_name.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "modelId and displayName required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "modelId and displayName required" })),
+        )
+            .into_response();
     }
     match state.db.set_model_display_name(model_id, display_name) {
         Ok(_) => Json(json!({ "success": true })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -6044,16 +7231,26 @@ pub async fn delete_model_display_names_handler(
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let model_id = params.get("modelId").map(|s| s.as_str()).unwrap_or("");
     if model_id.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "modelId required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "modelId required" })),
+        )
+            .into_response();
     }
     match state.db.delete_model_display_name(model_id) {
         Ok(_) => Json(json!({ "success": true })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -6062,7 +7259,9 @@ pub async fn get_disabled_models_handler(
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let disabled = state.db.load_disabled_models().unwrap_or_default();
@@ -6079,22 +7278,40 @@ pub async fn post_disabled_models_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let provider_alias = payload.get("providerAlias").and_then(|v| v.as_str()).unwrap_or("");
-    let ids: Vec<String> = payload.get("ids")
+    let provider_alias = payload
+        .get("providerAlias")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let ids: Vec<String> = payload
+        .get("ids")
         .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
 
     if provider_alias.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "providerAlias required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "providerAlias required" })),
+        )
+            .into_response();
     }
 
     match state.db.disable_models(provider_alias, &ids) {
         Ok(_) => Json(json!({ "success": true })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -6103,12 +7320,21 @@ pub async fn delete_disabled_models_handler(
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
-    let provider_alias = params.get("providerAlias").map(|s| s.as_str()).unwrap_or("");
+    let provider_alias = params
+        .get("providerAlias")
+        .map(|s| s.as_str())
+        .unwrap_or("");
     if provider_alias.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "providerAlias required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "providerAlias required" })),
+        )
+            .into_response();
     }
     let id_opt = params.get("id").map(|s| s.to_string());
     let ids = match id_opt {
@@ -6117,7 +7343,11 @@ pub async fn delete_disabled_models_handler(
     };
     match state.db.enable_models(provider_alias, &ids) {
         Ok(_) => Json(json!({ "success": true })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -6125,7 +7355,9 @@ pub async fn get_model_aliases_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let aliases = state.db.load_model_aliases().unwrap_or_default();
@@ -6137,17 +7369,27 @@ pub async fn put_model_aliases_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let model = payload.get("model").and_then(|v| v.as_str()).unwrap_or("");
     let alias = payload.get("alias").and_then(|v| v.as_str()).unwrap_or("");
     if model.is_empty() || alias.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "model and alias required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "model and alias required" })),
+        )
+            .into_response();
     }
     match state.db.set_model_alias(alias, model) {
         Ok(_) => Json(json!({ "success": true, "model": model, "alias": alias })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -6156,16 +7398,26 @@ pub async fn delete_model_aliases_handler(
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let alias = params.get("alias").map(|s| s.as_str()).unwrap_or("");
     if alias.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "alias required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "alias required" })),
+        )
+            .into_response();
     }
     match state.db.delete_model_alias(alias) {
         Ok(_) => Json(json!({ "success": true })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -6174,12 +7426,18 @@ pub async fn post_model_test_handler(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let model = payload.get("model").and_then(|v| v.as_str()).unwrap_or("");
     if model.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "Model required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Model required" })),
+        )
+            .into_response();
     }
 
     let all_conns = state.db.load_provider_connections().unwrap_or_default();
@@ -6192,7 +7450,8 @@ pub async fn post_model_test_handler(
             "latencyMs": 0,
             "status": 404,
             "error": format!("No active connection or base URL configured for model '{}'", model)
-        })).into_response();
+        }))
+        .into_response();
     }
 
     let base_url = conn.base_url.unwrap_or_else(|| {
@@ -6210,7 +7469,8 @@ pub async fn post_model_test_handler(
         .unwrap_or_default();
 
     let start = std::time::Instant::now();
-    let mut req = client.post(&endpoint)
+    let mut req = client
+        .post(&endpoint)
         .header("Content-Type", "application/json");
 
     if let Some(ref key) = conn.api_key {
@@ -6237,7 +7497,8 @@ pub async fn post_model_test_handler(
                     "ok": true,
                     "latencyMs": latency_ms,
                     "status": status
-                })).into_response()
+                }))
+                .into_response()
             } else {
                 let err_text = res.text().await.unwrap_or_default();
                 Json(json!({
@@ -6245,7 +7506,8 @@ pub async fn post_model_test_handler(
                     "latencyMs": latency_ms,
                     "status": status,
                     "error": err_text
-                })).into_response()
+                }))
+                .into_response()
             }
         }
         Err(e) => {
@@ -6255,7 +7517,8 @@ pub async fn post_model_test_handler(
                 "latencyMs": latency_ms,
                 "status": 500,
                 "error": e.to_string()
-            })).into_response()
+            }))
+            .into_response()
         }
     }
 }
@@ -6265,7 +7528,13 @@ pub async fn get_suggested_models_handler(
 ) -> Response {
     let url = match params.get("url") {
         Some(u) if !u.is_empty() => u,
-        _ => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Missing url" }))).into_response(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Missing url" })),
+            )
+                .into_response();
+        }
     };
 
     let client = reqwest::Client::builder()
@@ -6276,7 +7545,8 @@ pub async fn get_suggested_models_handler(
     match client.get(url).send().await {
         Ok(resp) if resp.status().is_success() => {
             if let Ok(val) = resp.json::<serde_json::Value>().await {
-                let list = val.get("data")
+                let list = val
+                    .get("data")
                     .or_else(|| val.get("models"))
                     .or_else(|| val.as_array().map(|_| &val))
                     .cloned()
@@ -6292,9 +7562,25 @@ pub async fn get_suggested_models_handler(
 
 pub async fn cli_tools_all_statuses_handler() -> Response {
     let tools = [
-        "claude", "codex", "opencode", "droid", "openclaw", "hermes",
-        "cowork", "cline", "kilo", "deepseek-tui", "jcode", "grok-build",
-        "devin", "pi", "omp", "crush", "forge", "smelt", "codewhale"
+        "claude",
+        "codex",
+        "opencode",
+        "droid",
+        "openclaw",
+        "hermes",
+        "cowork",
+        "cline",
+        "kilo",
+        "deepseek-tui",
+        "jcode",
+        "grok-build",
+        "devin",
+        "pi",
+        "omp",
+        "crush",
+        "forge",
+        "smelt",
+        "codewhale",
     ];
     let mut map = serde_json::Map::new();
     for tool in tools {
@@ -6312,10 +7598,39 @@ pub async fn cli_tools_all_statuses_handler() -> Response {
 
 pub async fn dashboard_models_handler(State(state): State<AppState>) -> Response {
     let base_models = [
-        ("openai", "gpt-4o", "GPT-4o", 128000, 4096, true, false, false),
-        ("openai", "gpt-4o-mini", "GPT-4o Mini", 128000, 4096, true, false, false),
-        ("openai", "o1", "OpenAI o1", 200000, 100000, true, false, true),
-        ("openai", "o3-mini", "OpenAI o3-mini", 200000, 100000, false, false, true),
+        (
+            "openai", "gpt-4o", "GPT-4o", 128000, 4096, true, false, false,
+        ),
+        (
+            "openai",
+            "gpt-4o-mini",
+            "GPT-4o Mini",
+            128000,
+            4096,
+            true,
+            false,
+            false,
+        ),
+        (
+            "openai",
+            "o1",
+            "OpenAI o1",
+            200000,
+            100000,
+            true,
+            false,
+            true,
+        ),
+        (
+            "openai",
+            "o3-mini",
+            "OpenAI o3-mini",
+            200000,
+            100000,
+            false,
+            false,
+            true,
+        ),
         (
             "anthropic",
             "claude-3-5-sonnet-20241022",
@@ -6346,8 +7661,26 @@ pub async fn dashboard_models_handler(State(state): State<AppState>) -> Response
             false,
             true,
         ),
-        ("google", "gemini-2.5-pro", "Gemini 2.5 Pro", 1000000, 8192, true, true, true),
-        ("google", "gemini-2.5-flash", "Gemini 2.5 Flash", 1000000, 8192, true, true, false),
+        (
+            "google",
+            "gemini-2.5-pro",
+            "Gemini 2.5 Pro",
+            1000000,
+            8192,
+            true,
+            true,
+            true,
+        ),
+        (
+            "google",
+            "gemini-2.5-flash",
+            "Gemini 2.5 Flash",
+            1000000,
+            8192,
+            true,
+            true,
+            false,
+        ),
         (
             "google",
             "gemini-3.8-flash-high",
@@ -6358,8 +7691,26 @@ pub async fn dashboard_models_handler(State(state): State<AppState>) -> Response
             true,
             true,
         ),
-        ("google", "gemini-4-carbon", "Gemini 4 Carbon", 1000000, 8192, true, true, true),
-        ("deepseek", "deepseek-chat", "DeepSeek Chat (V3)", 64000, 8000, false, false, false),
+        (
+            "google",
+            "gemini-4-carbon",
+            "Gemini 4 Carbon",
+            1000000,
+            8192,
+            true,
+            true,
+            true,
+        ),
+        (
+            "deepseek",
+            "deepseek-chat",
+            "DeepSeek Chat (V3)",
+            64000,
+            8000,
+            false,
+            false,
+            false,
+        ),
         (
             "deepseek",
             "deepseek-reasoner",
@@ -6380,8 +7731,19 @@ pub async fn dashboard_models_handler(State(state): State<AppState>) -> Response
             false,
             false,
         ),
-        ("qwen", "qwen-max", "Qwen Max", 32768, 8192, false, false, false),
-        ("qwen", "qwen-plus", "Qwen Plus", 128000, 8192, false, false, false),
+        (
+            "qwen", "qwen-max", "Qwen Max", 32768, 8192, false, false, false,
+        ),
+        (
+            "qwen",
+            "qwen-plus",
+            "Qwen Plus",
+            128000,
+            8192,
+            false,
+            false,
+            false,
+        ),
     ];
 
     let mut models = Vec::new();
@@ -6426,12 +7788,29 @@ pub async fn dashboard_models_handler(State(state): State<AppState>) -> Response
     if let Ok(nodes) = state.db.load_provider_nodes() {
         let all_conns = state.db.load_provider_connections().unwrap_or_default();
         for node in nodes {
-            let p = if !node.prefix.is_empty() { node.prefix.clone() } else { node.name.clone().unwrap_or_else(|| "custom".to_string()) };
-            let has_active_conn = all_conns.iter().any(|c| c.is_active && (c.provider == node.id || c.provider == node.prefix || node.name.as_ref() == Some(&c.provider)));
+            let p = if !node.prefix.is_empty() {
+                node.prefix.clone()
+            } else {
+                node.name.clone().unwrap_or_else(|| "custom".to_string())
+            };
+            let has_active_conn = all_conns.iter().any(|c| {
+                c.is_active
+                    && (c.provider == node.id
+                        || c.provider == node.prefix
+                        || node.name.as_ref() == Some(&c.provider))
+            });
             if has_active_conn {
                 // Common models for this node
                 let candidates = if node.name.as_deref() == Some("HCNSEC") || node.prefix == "h" {
-                    vec!["Qwen3.8-Flash-Next", "hy4", "DeepSeek-V4.1-Flash", "MiMo-V2.6-Flash", "kimi-k3.1-pro", "MiniMax-M3.1-Flash", "sensenova-6.8-flash"]
+                    vec![
+                        "Qwen3.8-Flash-Next",
+                        "hy4",
+                        "DeepSeek-V4.1-Flash",
+                        "MiMo-V2.6-Flash",
+                        "kimi-k3.1-pro",
+                        "MiniMax-M3.1-Flash",
+                        "sensenova-6.8-flash",
+                    ]
                 } else {
                     vec!["default", "chat", "main"]
                 };
@@ -6469,10 +7848,7 @@ pub async fn get_blocked_ips_handler(
         return resp;
     }
     let settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
-    let blocked = settings
-        .get("autoBlockedIPs")
-        .cloned()
-        .unwrap_or(json!([]));
+    let blocked = settings.get("autoBlockedIPs").cloned().unwrap_or(json!([]));
     Json(json!({ "blockedIPs": blocked })).into_response()
 }
 
@@ -6486,7 +7862,9 @@ pub async fn post_blocked_ips_handler(
     headers: HeaderMap,
     Json(payload): Json<BlockedIpsPayload>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let mut settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
@@ -6520,12 +7898,20 @@ pub async fn delete_blocked_ips_handler(
     headers: HeaderMap,
     axum::extract::Query(query): axum::extract::Query<DeleteBlockedIpQuery>,
 ) -> Response {
-    if let Err(resp) = crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
+    if let Err(resp) =
+        crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+    {
         return resp;
     }
     let ip = match query.ip {
         Some(i) if !i.trim().is_empty() => i.trim().to_string(),
-        _ => return (StatusCode::BAD_REQUEST, Json(json!({"error": "ip parameter required"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "ip parameter required"})),
+            )
+                .into_response();
+        }
     };
 
     let mut settings = state.db.load_settings().unwrap_or_else(|_| json!({}));
@@ -6726,7 +8112,10 @@ async fn internal_auth_middleware(
 }
 
 pub fn create_router(state: AppState) -> Router {
-    let cluster = crate::cluster::Cluster::with_model_limiter(state.db.pg_backend().map(|backend| backend.cluster_pool()), Some(state.rate_limiter.clone()));
+    let cluster = crate::cluster::Cluster::with_model_limiter(
+        state.db.pg_backend().map(|backend| backend.cluster_pool()),
+        Some(state.rate_limiter.clone()),
+    );
     if cluster.pool.is_some() {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let _guard = runtime.enter();
@@ -6737,7 +8126,9 @@ pub fn create_router(state: AppState) -> Router {
                 runtime.spawn(async move {
                     loop {
                         match notifications.recv().await {
-                            Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { let _ = events.send(()); },
+                            Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                let _ = events.send(());
+                            }
                             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                         }
                     }
@@ -6953,27 +8344,33 @@ pub fn create_router(state: AppState) -> Router {
         // Audio: Transcriptions (STT) & Speech (TTS)
         .route(
             "/v1/audio/transcriptions",
-            axum::routing::post(crate::media::transcriptions_handler).options(crate::media::audio_options_handler),
+            axum::routing::post(crate::media::transcriptions_handler)
+                .options(crate::media::audio_options_handler),
         )
         .route(
             "/audio/transcriptions",
-            axum::routing::post(crate::media::transcriptions_handler).options(crate::media::audio_options_handler),
+            axum::routing::post(crate::media::transcriptions_handler)
+                .options(crate::media::audio_options_handler),
         )
         .route(
             "/api/v1/audio/transcriptions",
-            axum::routing::post(crate::media::transcriptions_handler).options(crate::media::audio_options_handler),
+            axum::routing::post(crate::media::transcriptions_handler)
+                .options(crate::media::audio_options_handler),
         )
         .route(
             "/v1/audio/speech",
-            axum::routing::post(crate::media::speech_handler).options(crate::media::audio_options_handler),
+            axum::routing::post(crate::media::speech_handler)
+                .options(crate::media::audio_options_handler),
         )
         .route(
             "/audio/speech",
-            axum::routing::post(crate::media::speech_handler).options(crate::media::audio_options_handler),
+            axum::routing::post(crate::media::speech_handler)
+                .options(crate::media::audio_options_handler),
         )
         .route(
             "/api/v1/audio/speech",
-            axum::routing::post(crate::media::speech_handler).options(crate::media::audio_options_handler),
+            axum::routing::post(crate::media::speech_handler)
+                .options(crate::media::audio_options_handler),
         )
         // Web Fetch & Search & System One
         .route(
@@ -7099,7 +8496,8 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route(
             "/api/proxy-pools/cloudflare-deploy",
-            axum::routing::post(crate::proxy_pools::deploy_cloudflare_handler).options(options_handler),
+            axum::routing::post(crate::proxy_pools::deploy_cloudflare_handler)
+                .options(options_handler),
         )
         .route(
             "/api/proxy-pools/deno-deploy",
@@ -7107,7 +8505,8 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route(
             "/api/proxy-pools/netlify-deploy",
-            axum::routing::post(crate::proxy_pools::deploy_netlify_handler).options(options_handler),
+            axum::routing::post(crate::proxy_pools::deploy_netlify_handler)
+                .options(options_handler),
         )
         .route(
             "/api/proxy-pools/{id}",
@@ -7249,8 +8648,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route(
             "/api/admin/audit",
-            axum::routing::get(admin_audit_handler)
-                .options(options_handler),
+            axum::routing::get(admin_audit_handler).options(options_handler),
         )
         .route(
             "/api/admin/keys",
@@ -7273,20 +8671,16 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route(
             "/api/key-actions/debit",
-            axum::routing::post(key_actions_debit_handler)
-                .options(options_handler),
+            axum::routing::post(key_actions_debit_handler).options(options_handler),
         )
         .route(
             "/api/observability/alerts",
-            axum::routing::get(observability_alerts_handler)
-                .options(options_handler),
+            axum::routing::get(observability_alerts_handler).options(options_handler),
         )
         .route(
             "/api/observability/metrics",
-            axum::routing::get(observability_metrics_handler)
-                .options(options_handler),
+            axum::routing::get(observability_metrics_handler).options(options_handler),
         )
-
         .route(
             "/api/settings",
             axum::routing::get(get_settings_handler)
@@ -7420,11 +8814,9 @@ pub fn create_router(state: AppState) -> Router {
         )
         // Wave 1 native parity routers
         .merge(crate::oauth_api::oauth_router())
-        .merge(
-            crate::cli_tools_api::cli_tools_router().route_layer(
-                axum::middleware::from_fn_with_state(state.clone(), internal_auth_middleware),
-            ),
-        )
+        .merge(crate::cli_tools_api::cli_tools_router().route_layer(
+            axum::middleware::from_fn_with_state(state.clone(), internal_auth_middleware),
+        ))
         .merge(crate::sidecars_api::sidecars_router())
         .merge(crate::sso_misc_api::sso_misc_router())
         // Wave 2 native parity routers
@@ -7434,7 +8826,10 @@ pub fn create_router(state: AppState) -> Router {
         .fallback(crate::original::proxy)
         // Shared state
         .with_state(state.clone())
-        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::cluster::gateway::bridge));
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::cluster::gateway::bridge,
+        ));
 
     if let Some(limit_bytes) = body_limit {
         router = router
@@ -7448,11 +8843,14 @@ pub fn create_router(state: AppState) -> Router {
     }
 
     // Permissive CORS layer without injecting CORS headers into Vary
-    router.layer(
-        tower_http::cors::CorsLayer::permissive()
-            .vary(tower_http::cors::Vary::list([])),
-    ).merge(cluster_router).layer(axum::Extension(cluster))
-        .layer(axum::middleware::from_fn_with_state(state,crate::cluster::security_api::boundary))
+    router
+        .layer(tower_http::cors::CorsLayer::permissive().vary(tower_http::cors::Vary::list([])))
+        .merge(cluster_router)
+        .layer(axum::Extension(cluster))
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            crate::cluster::security_api::boundary,
+        ))
 }
 
 #[cfg(test)]
@@ -7484,9 +8882,12 @@ mod tests {
                 State(state.clone()),
                 HeaderMap::new(),
                 Json(json!({"name": name})),
-            ).await;
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::CREATED);
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
             created.push(serde_json::from_slice::<serde_json::Value>(&body).unwrap());
         }
         assert_ne!(created[0]["id"], created[1]["id"]);
@@ -7495,14 +8896,18 @@ mod tests {
             let raw_key = key["key"].as_str().unwrap();
             assert_eq!(db.get_api_key_by_id(id).unwrap().unwrap().key, raw_key);
             let mut headers = HeaderMap::new();
-            headers.insert(header::AUTHORIZATION, format!("Bearer {raw_key}").parse().unwrap());
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {raw_key}").parse().unwrap(),
+            );
             assert_eq!(authenticate(&headers, &db).unwrap().id, id);
         }
         let response = create_key_handler(
             State(state),
             HeaderMap::new(),
             Json(json!({"name": "Explicit key", "id": "key-user-supplied"})),
-        ).await;
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::CREATED);
         assert!(db.get_api_key_by_id("key-user-supplied").unwrap().is_some());
     }
@@ -7522,7 +8927,17 @@ mod tests {
         let combo_tracker = crate::combo_router::ComboTracker::new();
         let token_cache = crate::cache::TokenCache::default();
         let circuit_breaker = Arc::clone(&combo_tracker.circuit_breakers);
-        let state = AppState { config: Arc::clone(&config), db: db.clone(), proxy, original, combo_tracker, token_cache, circuit_breaker, console_buffer: ConsoleLogBuffer::new(), rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)) };
+        let state = AppState {
+            config: Arc::clone(&config),
+            db: db.clone(),
+            proxy,
+            original,
+            combo_tracker,
+            token_cache,
+            circuit_breaker,
+            console_buffer: ConsoleLogBuffer::new(),
+            rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)),
+        };
         let app = create_router(state);
 
         let req = Request::builder()
@@ -7542,105 +8957,122 @@ mod tests {
 
     #[tokio::test]
     async fn test_unauthorized_endpoints() {
-        crate::test_env::scope(&crate::test_env::admin_token("ADMIN_API_TOKEN", "super-secret-admin-token"), async {
-        let db = Database::open_in_memory().unwrap();
-        let config = Arc::new(Config {
-            data_dir: std::path::PathBuf::from("/tmp"),
-            db_path: std::path::PathBuf::from("/tmp/test.sqlite"),
-            port: 20127,
-            jwt_secret: "secret".to_string(),
-            ..Default::default()
-        });
-        let proxy = Arc::new(ProxyService::new());
-        let original = crate::original::Original::empty();
-        let combo_tracker = crate::combo_router::ComboTracker::new();
-        let token_cache = crate::cache::TokenCache::default();
-        let circuit_breaker = Arc::clone(&combo_tracker.circuit_breakers);
-        let state = AppState { config: Arc::clone(&config), db: db.clone(), proxy, original, combo_tracker, token_cache, circuit_breaker, console_buffer: ConsoleLogBuffer::new(), rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)) };
-        let app = create_router(state);
+        crate::test_env::scope(
+            &crate::test_env::admin_token("ADMIN_API_TOKEN", "super-secret-admin-token"),
+            async {
+                let db = Database::open_in_memory().unwrap();
+                let config = Arc::new(Config {
+                    data_dir: std::path::PathBuf::from("/tmp"),
+                    db_path: std::path::PathBuf::from("/tmp/test.sqlite"),
+                    port: 20127,
+                    jwt_secret: "secret".to_string(),
+                    ..Default::default()
+                });
+                let proxy = Arc::new(ProxyService::new());
+                let original = crate::original::Original::empty();
+                let combo_tracker = crate::combo_router::ComboTracker::new();
+                let token_cache = crate::cache::TokenCache::default();
+                let circuit_breaker = Arc::clone(&combo_tracker.circuit_breakers);
+                let state = AppState {
+                    config: Arc::clone(&config),
+                    db: db.clone(),
+                    proxy,
+                    original,
+                    combo_tracker,
+                    token_cache,
+                    circuit_breaker,
+                    console_buffer: ConsoleLogBuffer::new(),
+                    rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)),
+                };
+                let app = create_router(state);
 
-        // GET /v1/models without key
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/models")
-            .body(Body::empty())
-            .unwrap();
+                // GET /v1/models without key
+                let req = Request::builder()
+                    .method("GET")
+                    .uri("/v1/models")
+                    .body(Body::empty())
+                    .unwrap();
 
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        assert_eq!(&body[..], br#"{"error":"API key required"}"#);
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+                let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                assert_eq!(&body[..], br#"{"error":"API key required"}"#);
 
-        // POST /v1/chat/completions without key
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/chat/completions")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#))
-            .unwrap();
+                // POST /v1/chat/completions without key
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#,
+                    ))
+                    .unwrap();
 
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        assert_eq!(&body[..], br#"{"error":"API key required"}"#);
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+                let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                assert_eq!(&body[..], br#"{"error":"API key required"}"#);
 
-        // Enable requireLogin in settings for dashboard auth tests
-        db.save_settings(&json!({ "requireLogin": true })).unwrap();
+                // Enable requireLogin in settings for dashboard auth tests
+                db.save_settings(&json!({ "requireLogin": true })).unwrap();
 
-        // GET /api/keys without session or admin token -> 401
-        let req = Request::builder()
-            .method("GET")
-            .uri("/api/keys")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+                // GET /api/keys without session or admin token -> 401
+                let req = Request::builder()
+                    .method("GET")
+                    .uri("/api/keys")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
+                // GET /api/keys with x-admin-key -> 200
+                let req = Request::builder()
+                    .method("GET")
+                    .uri("/api/keys")
+                    .header("x-admin-key", "super-secret-admin-token")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
 
-        // GET /api/keys with x-admin-key -> 200
-        let req = Request::builder()
-            .method("GET")
-            .uri("/api/keys")
-            .header("x-admin-key", "super-secret-admin-token")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+                // POST /api/keys with x-admin-key -> 201
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/api/keys")
+                    .header("x-admin-key", "super-secret-admin-token")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"id":"key-test-auto","name":"Automation Key"}"#,
+                    ))
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::CREATED);
 
-        // POST /api/keys with x-admin-key -> 201
-        let req = Request::builder()
-            .method("POST")
-            .uri("/api/keys")
-            .header("x-admin-key", "super-secret-admin-token")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(r#"{"id":"key-test-auto","name":"Automation Key"}"#))
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::CREATED);
+                // DELETE /api/keys/key-test-auto with x-admin-key -> 200
+                let req = Request::builder()
+                    .method("DELETE")
+                    .uri("/api/keys/key-test-auto")
+                    .header("x-admin-key", "super-secret-admin-token")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
 
-        // DELETE /api/keys/key-test-auto with x-admin-key -> 200
-        let req = Request::builder()
-            .method("DELETE")
-            .uri("/api/keys/key-test-auto")
-            .header("x-admin-key", "super-secret-admin-token")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-
-        // DELETE /api/keys/key-test-auto without x-admin-key -> 401
-        let req = Request::builder()
-            .method("DELETE")
-            .uri("/api/keys/key-test-auto")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        }).await;
+                // DELETE /api/keys/key-test-auto without x-admin-key -> 401
+                let req = Request::builder()
+                    .method("DELETE")
+                    .uri("/api/keys/key-test-auto")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+            },
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -7687,7 +9119,17 @@ mod tests {
         let combo_tracker = crate::combo_router::ComboTracker::new();
         let token_cache = crate::cache::TokenCache::default();
         let circuit_breaker = Arc::clone(&combo_tracker.circuit_breakers);
-        let state = AppState { config: Arc::clone(&config), db: db.clone(), proxy, original, combo_tracker, token_cache, circuit_breaker, console_buffer: ConsoleLogBuffer::new(), rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)) };
+        let state = AppState {
+            config: Arc::clone(&config),
+            db: db.clone(),
+            proxy,
+            original,
+            combo_tracker,
+            token_cache,
+            circuit_breaker,
+            console_buffer: ConsoleLogBuffer::new(),
+            rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)),
+        };
         let app = create_router(state);
 
         let req = Request::builder()
@@ -7704,7 +9146,7 @@ mod tests {
             .unwrap();
         let json_val: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json_val["object"], "list");
-        assert!(json_val["data"].as_array().unwrap().len() >= 6);
+        assert!(json_val["data"].as_array().unwrap().is_empty(), "unconfigured providers must not advertise models");
     }
 
     #[tokio::test]
@@ -7752,7 +9194,8 @@ mod tests {
             custom_prompt: None,
             created_at: chrono::Utc::now().to_rfc3339(),
             updated_at: chrono::Utc::now().to_rfc3339(),
-        }).unwrap();
+        })
+        .unwrap();
 
         // 3. Add a provider connection with configured defaultModel and pool models
         db.save_provider_connection(&ProviderConnection {
@@ -7784,7 +9227,8 @@ mod tests {
             raw_data: String::new(),
             created_at: chrono::Utc::now().to_rfc3339(),
             updated_at: chrono::Utc::now().to_rfc3339(),
-        }).unwrap();
+        })
+        .unwrap();
 
         // 3b. Add an OpenAI provider connection
         db.save_provider_connection(&ProviderConnection {
@@ -7805,7 +9249,8 @@ mod tests {
             raw_data: String::new(),
             created_at: chrono::Utc::now().to_rfc3339(),
             updated_at: chrono::Utc::now().to_rfc3339(),
-        }).unwrap();
+        })
+        .unwrap();
 
         // 4. Test resolve_models_list_source:
         let config = Arc::new(Config {
@@ -7819,11 +9264,13 @@ mod tests {
         assert_eq!(resolve_models_list_source(&config, &db), "cached");
 
         // When DB settings has modelsListSource: "live"
-        db.save_settings(&json!({ "modelsListSource": "live" })).unwrap();
+        db.save_settings(&json!({ "modelsListSource": "live" }))
+            .unwrap();
         assert_eq!(resolve_models_list_source(&config, &db), "live");
 
         // Back to "cached"
-        db.save_settings(&json!({ "modelsListSource": "cached" })).unwrap();
+        db.save_settings(&json!({ "modelsListSource": "cached" }))
+            .unwrap();
         assert_eq!(resolve_models_list_source(&config, &db), "cached");
 
         let proxy = Arc::new(ProxyService::new());
@@ -7885,7 +9332,17 @@ mod tests {
         let combo_tracker = crate::combo_router::ComboTracker::new();
         let token_cache = crate::cache::TokenCache::default();
         let circuit_breaker = Arc::clone(&combo_tracker.circuit_breakers);
-        let state = AppState { config: Arc::clone(&config), db: db.clone(), proxy, original, combo_tracker, token_cache, circuit_breaker, console_buffer: ConsoleLogBuffer::new(), rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)) };
+        let state = AppState {
+            config: Arc::clone(&config),
+            db: db.clone(),
+            proxy,
+            original,
+            combo_tracker,
+            token_cache,
+            circuit_breaker,
+            console_buffer: ConsoleLogBuffer::new(),
+            rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)),
+        };
         let app = create_router(state);
 
         // 1. Create a combo
@@ -7893,16 +9350,20 @@ mod tests {
             .method("POST")
             .uri("/api/combos")
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{
+            .body(Body::from(
+                r#"{
                 "name": "code-mix",
                 "models": ["anthropic/claude-3-5-sonnet", "openai/gpt-4o"],
                 "strategy": "capacity"
-            }"#))
+            }"#,
+            ))
             .unwrap();
 
         let resp = app.clone().oneshot(create_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let created_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(created_json["name"], "code-mix");
         assert_eq!(created_json["strategy"], "capacity");
@@ -7916,7 +9377,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(get_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let get_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(get_json["combos"].as_array().unwrap().len(), 1);
 
@@ -7925,9 +9388,11 @@ mod tests {
             .method("PUT")
             .uri(format!("/api/combos/{}", combo_id))
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{
+            .body(Body::from(
+                r#"{
                 "strategy": "fusion"
-            }"#))
+            }"#,
+            ))
             .unwrap();
         let resp = app.clone().oneshot(update_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -7940,7 +9405,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(auto_group_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let ag_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(ag_json["count"].as_u64().unwrap() >= 2);
 
@@ -7969,7 +9436,17 @@ mod tests {
         let combo_tracker = crate::combo_router::ComboTracker::new();
         let token_cache = crate::cache::TokenCache::default();
         let circuit_breaker = Arc::clone(&combo_tracker.circuit_breakers);
-        let state = AppState { config: Arc::clone(&config), db: db.clone(), proxy, original, combo_tracker, token_cache, circuit_breaker, console_buffer: ConsoleLogBuffer::new(), rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)) };
+        let state = AppState {
+            config: Arc::clone(&config),
+            db: db.clone(),
+            proxy,
+            original,
+            combo_tracker,
+            token_cache,
+            circuit_breaker,
+            console_buffer: ConsoleLogBuffer::new(),
+            rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)),
+        };
         let app = create_router(state);
 
         // GET / should serve embedded index.html
@@ -7980,10 +9457,21 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let ct = resp.headers().get("content-type").unwrap().to_str().unwrap();
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert!(ct.contains("text/html"));
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        assert!(body.starts_with(b"<!DOCTYPE") || body.starts_with(b"<!doctype") || body.starts_with(b"<html"));
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            body.starts_with(b"<!DOCTYPE")
+                || body.starts_with(b"<!doctype")
+                || body.starts_with(b"<html")
+        );
 
         // SPA route fallback e.g. /combos should also return index.html
         let req = Request::builder()
@@ -7993,7 +9481,12 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let ct = resp.headers().get("content-type").unwrap().to_str().unwrap();
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert!(ct.contains("text/html"));
     }
 
@@ -8013,7 +9506,17 @@ mod tests {
         let combo_tracker = crate::combo_router::ComboTracker::new();
         let token_cache = crate::cache::TokenCache::default();
         let circuit_breaker = Arc::clone(&combo_tracker.circuit_breakers);
-        let state = AppState { config: Arc::clone(&config), db: db.clone(), proxy, original, combo_tracker, token_cache, circuit_breaker, console_buffer: ConsoleLogBuffer::new(), rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)) };
+        let state = AppState {
+            config: Arc::clone(&config),
+            db: db.clone(),
+            proxy,
+            original,
+            combo_tracker,
+            token_cache,
+            circuit_breaker,
+            console_buffer: ConsoleLogBuffer::new(),
+            rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)),
+        };
         let app = create_router(state);
 
         // Create combo with strategy: "hedged"
@@ -8021,17 +9524,22 @@ mod tests {
             .method("POST")
             .uri("/api/combos")
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{
+            .body(Body::from(
+                r#"{
                 "name": "fast-race",
                 "models": ["openai/gpt-4o", "azure/gpt-4o"],
                 "strategy": "hedged"
-            }"#))
+            }"#,
+            ))
             .unwrap();
 
         let resp = app.clone().oneshot(create_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
 
-        let combo = db.get_combo_by_name("fast-race").unwrap().expect("combo exists");
+        let combo = db
+            .get_combo_by_name("fast-race")
+            .unwrap()
+            .expect("combo exists");
         assert_eq!(combo.strategy.as_deref(), Some("hedged"));
         assert_eq!(
             crate::combo_router::ComboStrategy::parse(combo.strategy.as_deref().unwrap()),
@@ -8096,7 +9604,17 @@ mod tests {
         );
 
         let circuit_breaker = Arc::clone(&combo_tracker.circuit_breakers);
-        let state = AppState { rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)), config, db, proxy, original, combo_tracker, token_cache: token_cache.clone(), circuit_breaker, console_buffer: ConsoleLogBuffer::new() };
+        let state = AppState {
+            rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)),
+            config,
+            db,
+            proxy,
+            original,
+            combo_tracker,
+            token_cache: token_cache.clone(),
+            circuit_breaker,
+            console_buffer: ConsoleLogBuffer::new(),
+        };
         let app = create_router(state);
 
         // 2. Dispatch POST /v1/chat/completions with whitespace variation: "  what   is   2+2?  \n"
@@ -8111,9 +9629,14 @@ mod tests {
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.headers().get("x-9router-cache").unwrap(), "HIT");
-        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "application/json");
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
 
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let val: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(val["choices"][0]["message"]["content"], "4");
 
@@ -8129,7 +9652,10 @@ mod tests {
         let stream_resp = app.clone().oneshot(stream_req).await.unwrap();
         assert_eq!(stream_resp.status(), StatusCode::OK);
         assert_eq!(stream_resp.headers().get("x-9router-cache").unwrap(), "HIT");
-        assert_eq!(stream_resp.headers().get(header::CONTENT_TYPE).unwrap(), "text/event-stream");
+        assert_eq!(
+            stream_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/event-stream"
+        );
 
         // 4. Pre-seed cache for Claude message request
         let canonical_claude_req = ClaudeMessageRequest {
@@ -8167,9 +9693,16 @@ mod tests {
         let claude_resp = app.oneshot(claude_http_req).await.unwrap();
         assert_eq!(claude_resp.status(), StatusCode::OK);
         assert_eq!(claude_resp.headers().get("x-9router-cache").unwrap(), "HIT");
-        let claude_body = axum::body::to_bytes(claude_resp.into_body(), usize::MAX).await.unwrap();
+        let claude_body = axum::body::to_bytes(claude_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let claude_val: serde_json::Value = serde_json::from_slice(&claude_body).unwrap();
-        assert!(claude_val["content"].as_array().unwrap()[0]["text"].as_str().unwrap().contains("pong"));
+        assert!(
+            claude_val["content"].as_array().unwrap()[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("pong")
+        );
     }
 
     #[tokio::test]
@@ -8227,8 +9760,11 @@ mod tests {
             rolling_window: Duration::from_secs(60),
             canary_timeout: Duration::from_secs(30),
         };
-        let circuit_breaker = Arc::new(crate::circuit_breaker::CircuitBreakerRegistry::new(cb_config));
-        let combo_tracker = crate::combo_router::ComboTracker::with_circuit_breakers(Arc::clone(&circuit_breaker));
+        let circuit_breaker = Arc::new(crate::circuit_breaker::CircuitBreakerRegistry::new(
+            cb_config,
+        ));
+        let combo_tracker =
+            crate::combo_router::ComboTracker::with_circuit_breakers(Arc::clone(&circuit_breaker));
         let token_cache = crate::cache::TokenCache::default();
 
         let config = Arc::new(Config {
@@ -8276,12 +9812,16 @@ mod tests {
             .uri("/v1/chat/completions")
             .header("Authorization", "Bearer sk-cb-test-key")
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"model":"resilient-combo","messages":[{"role":"user","content":"hello cb"}]}"#))
+            .body(Body::from(
+                r#"{"model":"resilient-combo","messages":[{"role":"user","content":"hello cb"}]}"#,
+            ))
             .unwrap();
 
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let json_val: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json_val["choices"][0]["message"]["content"], "azure hello");
 
@@ -8300,7 +9840,9 @@ mod tests {
 
         let resp_all_open = app.clone().oneshot(req_all_open).await.unwrap();
         assert_eq!(resp_all_open.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body_all_open = axum::body::to_bytes(resp_all_open.into_body(), usize::MAX).await.unwrap();
+        let body_all_open = axum::body::to_bytes(resp_all_open.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let err_json: serde_json::Value = serde_json::from_slice(&body_all_open).unwrap();
         assert_eq!(err_json["error"]["type"], "combo_routing_error");
 
@@ -8310,7 +9852,10 @@ mod tests {
         assert!(circuit_breaker.is_available("openai/gpt-4o"));
         // Canary success resets state to Closed
         circuit_breaker.record_success("openai/gpt-4o");
-        assert_eq!(circuit_breaker.state("openai/gpt-4o"), crate::circuit_breaker::CircuitState::Closed);
+        assert_eq!(
+            circuit_breaker.state("openai/gpt-4o"),
+            crate::circuit_breaker::CircuitState::Closed
+        );
     }
 
     #[tokio::test]
@@ -8354,7 +9899,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let settings_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(settings_json["hasPassword"], false);
         assert!(settings_json.get("password").is_none());
@@ -8365,11 +9912,15 @@ mod tests {
             .uri("/api/settings")
             .header("Cookie", &auth_cookie)
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"newPassword":"secure-admin-pass","requireLogin":false}"#))
+            .body(Body::from(
+                r#"{"newPassword":"secure-admin-pass","requireLogin":false}"#,
+            ))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let patched_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(patched_json["hasPassword"], true);
         assert!(patched_json.get("password").is_none());
@@ -8382,7 +9933,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let req_login_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(req_login_json["requireLogin"], false);
 
@@ -8405,7 +9958,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let export_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(export_json.get("settings").is_some());
         assert!(export_json.get("combos").is_some());
@@ -8428,7 +9983,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let import_res: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(import_res["success"], true);
         assert_eq!(import_res["counts"]["combos"], 1);
@@ -8452,7 +10009,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let blocked_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(blocked_json["blockedIPs"], serde_json::json!(["5.6.7.8"]));
     }
@@ -8471,7 +10030,10 @@ mod tests {
         assert!(!is_local_request_headers(&remote_hdrs));
 
         let mut host_hdrs = HeaderMap::new();
-        host_hdrs.insert(header::HOST, "mihir-router.themihir.workers.dev".parse().unwrap());
+        host_hdrs.insert(
+            header::HOST,
+            "mihir-router.themihir.workers.dev".parse().unwrap(),
+        );
         assert!(!is_local_request_headers(&host_hdrs));
 
         let mut local_hdrs = HeaderMap::new();
@@ -8510,7 +10072,9 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let json_body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json_body["mustChangePassword"], true);
 
@@ -8546,18 +10110,12 @@ mod tests {
         // Custom server.max_body_mb
         let mut server_cfg = Config::default();
         server_cfg.server.max_body_mb = 50;
-        assert_eq!(
-            resolve_max_body_limit(&server_cfg),
-            Some(50 * 1024 * 1024)
-        );
+        assert_eq!(resolve_max_body_limit(&server_cfg), Some(50 * 1024 * 1024));
 
         // Custom streaming.max_body_mb
         let mut stream_cfg = Config::default();
         stream_cfg.streaming.max_body_mb = 10;
-        assert_eq!(
-            resolve_max_body_limit(&stream_cfg),
-            Some(10 * 1024 * 1024)
-        );
+        assert_eq!(resolve_max_body_limit(&stream_cfg), Some(10 * 1024 * 1024));
 
         // Disabled limit (0)
         let mut disabled_cfg = Config::default();
@@ -8617,7 +10175,12 @@ mod tests {
         let err_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
         assert_eq!(err_json["error"]["code"], "request_too_large");
         assert_eq!(err_json["error"]["type"], "invalid_request_error");
-        assert!(err_json["error"]["message"].as_str().unwrap().contains("1 MB"));
+        assert!(
+            err_json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("1 MB")
+        );
 
         // 2. POST /v1/messages (Claude endpoint) with body > 1 MB limit
         let large_body = vec![b'x'; 1024 * 1024 + 512]; // 1MB + 512B
@@ -8646,7 +10209,9 @@ mod tests {
             .method("POST")
             .uri("/v1/chat/completions")
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}]}"#,
+            ))
             .unwrap();
 
         let resp = app.clone().oneshot(small_req).await.unwrap();
@@ -8707,7 +10272,12 @@ mod tests {
             .unwrap();
         let err_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
         assert_eq!(err_json["error"]["code"], "request_too_large");
-        assert!(err_json["error"]["message"].as_str().unwrap().contains("2 MB"));
+        assert!(
+            err_json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("2 MB")
+        );
 
         // 2. Multipart request exceeding limit
         let req = Request::builder()
@@ -8851,7 +10421,9 @@ mod tests {
             .uri("/v1/chat/completions")
             .header("Authorization", "Bearer sk-wb-test-key")
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"wb chat test"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"wb chat test"}]}"#,
+            ))
             .unwrap();
 
         let resp1 = app.clone().oneshot(http_req1).await.unwrap();
@@ -8873,13 +10445,23 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
 
         let usage_count = db.get_usage_count().unwrap();
-        assert!(usage_count >= 2, "Expected at least 2 usage records, got {}", usage_count);
+        assert!(
+            usage_count >= 2,
+            "Expected at least 2 usage records, got {}",
+            usage_count
+        );
 
         let req_details_count = db.get_request_details_count().unwrap();
-        assert!(req_details_count >= 2, "Expected at least 2 request details, got {}", req_details_count);
+        assert!(
+            req_details_count >= 2,
+            "Expected at least 2 request details, got {}",
+            req_details_count
+        );
 
         let details = db.get_request_details(1, 10, None, None, None).unwrap();
-        let endpoints: Vec<String> = details["details"].as_array().unwrap()
+        let endpoints: Vec<String> = details["details"]
+            .as_array()
+            .unwrap()
             .iter()
             .filter_map(|d| d["endpoint"].as_str().map(|s| s.to_string()))
             .collect();
@@ -8982,8 +10564,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_streaming_write_behind_usage_and_interrupted_drop_guard() {
-        use std::time::Duration;
         use futures_util::StreamExt;
+        use std::time::Duration;
 
         let db = Database::open_in_memory().unwrap();
         let config = Arc::new(Config {
@@ -9040,7 +10622,9 @@ mod tests {
 
         // 1. Test normal stream completion through wrap_byte_stream_with_usage
         let byte_stream = futures_util::stream::iter(vec![
-            Ok::<_, std::io::Error>(axum::body::Bytes::from("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n")),
+            Ok::<_, std::io::Error>(axum::body::Bytes::from(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
+            )),
             Ok(axum::body::Bytes::from("data: [DONE]\n\n")),
         ]);
 
@@ -9092,219 +10676,287 @@ mod tests {
 
         let details = db.get_request_details(1, 10, None, None, None).unwrap();
         let items = details["details"].as_array().unwrap();
-        assert!(items.iter().any(|item| item["status"].as_str() == Some("interrupted")));
+        assert!(
+            items
+                .iter()
+                .any(|item| item["status"].as_str() == Some("interrupted"))
+        );
     }
 
     #[tokio::test]
     async fn test_admin_api_endpoints_full_lifecycle() {
-        crate::test_env::scope(&crate::test_env::admin_token("ADMIN_API_TOKEN", "test-admin-secret-xyz"), async {
-        let db = Database::open_in_memory().unwrap();
-        let config = Arc::new(Config {
-            data_dir: std::path::PathBuf::from("/tmp"),
-            db_path: std::path::PathBuf::from("/tmp/test-admin.sqlite"),
-            port: 20127,
-            jwt_secret: "secret".to_string(),
-            ..Default::default()
-        });
-        let proxy = Arc::new(ProxyService::new());
-        let original = crate::original::Original::empty();
-        let combo_tracker = crate::combo_router::ComboTracker::new();
-        let token_cache = crate::cache::TokenCache::default();
-        let circuit_breaker = Arc::clone(&combo_tracker.circuit_breakers);
-        let state = AppState {
-            rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)),
-            config,
-            db: db.clone(),
-            proxy,
-            original,
-            combo_tracker,
-            token_cache,
-            circuit_breaker,
-            console_buffer: ConsoleLogBuffer::new(),
-        };
-        let app = create_router(state);
+        crate::test_env::scope(
+            &crate::test_env::admin_token("ADMIN_API_TOKEN", "test-admin-secret-xyz"),
+            async {
+                let db = Database::open_in_memory().unwrap();
+                let config = Arc::new(Config {
+                    data_dir: std::path::PathBuf::from("/tmp"),
+                    db_path: std::path::PathBuf::from("/tmp/test-admin.sqlite"),
+                    port: 20127,
+                    jwt_secret: "secret".to_string(),
+                    ..Default::default()
+                });
+                let proxy = Arc::new(ProxyService::new());
+                let original = crate::original::Original::empty();
+                let combo_tracker = crate::combo_router::ComboTracker::new();
+                let token_cache = crate::cache::TokenCache::default();
+                let circuit_breaker = Arc::clone(&combo_tracker.circuit_breakers);
+                let state = AppState {
+                    rate_limiter: Arc::new(crate::ratelimit::RateLimiter::from_config(&config)),
+                    config,
+                    db: db.clone(),
+                    proxy,
+                    original,
+                    combo_tracker,
+                    token_cache,
+                    circuit_breaker,
+                    console_buffer: ConsoleLogBuffer::new(),
+                };
+                let app = create_router(state);
 
+                // 1. GET /api/admin/gateway without token -> 401
+                let req = Request::builder()
+                    .uri("/api/admin/gateway")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-        // 1. GET /api/admin/gateway without token -> 401
-        let req = Request::builder().uri("/api/admin/gateway").body(Body::empty()).unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+                // 2. GET /api/admin/gateway with Bearer token -> 200
+                let req = Request::builder()
+                    .uri("/api/admin/gateway")
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let body: serde_json::Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(body["gatewayControl"]["disabled"], false);
 
-        // 2. GET /api/admin/gateway with Bearer token -> 200
-        let req = Request::builder()
-            .uri("/api/admin/gateway")
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
-        assert_eq!(body["gatewayControl"]["disabled"], false);
+                // 3. PUT /api/admin/gateway with Bearer token -> 200
+                let req = Request::builder()
+                    .method("PUT")
+                    .uri("/api/admin/gateway")
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"disabled":true,"reason":"Testing gateway maintenance","drain":true}"#,
+                    ))
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let body: serde_json::Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(body["gatewayControl"]["disabled"], true);
+                assert_eq!(
+                    body["gatewayControl"]["reason"],
+                    "Testing gateway maintenance"
+                );
 
-        // 3. PUT /api/admin/gateway with Bearer token -> 200
-        let req = Request::builder()
-            .method("PUT")
-            .uri("/api/admin/gateway")
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(r#"{"disabled":true,"reason":"Testing gateway maintenance","drain":true}"#))
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
-        assert_eq!(body["gatewayControl"]["disabled"], true);
-        assert_eq!(body["gatewayControl"]["reason"], "Testing gateway maintenance");
+                // 4. POST /api/admin/keys without ownerRef -> 400
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/keys")
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"name":"Tenant Alpha Key"}"#))
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-        // 4. POST /api/admin/keys without ownerRef -> 400
-        let req = Request::builder()
-            .method("POST")
-            .uri("/api/admin/keys")
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(r#"{"name":"Tenant Alpha Key"}"#))
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+                // 5. POST /api/admin/keys with ownerRef -> 201 (secret included)
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/keys")
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"name":"Tenant Alpha Key","ownerRef":"tenant-alpha","budgetUsd":50.0}"#,
+                    ))
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::CREATED);
+                let created_key: serde_json::Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                let key_id = created_key["id"].as_str().unwrap().to_string();
+                let key_secret = created_key["key"].as_str().unwrap().to_string();
+                assert!(!key_secret.is_empty());
+                assert_eq!(created_key["ownerRef"], "tenant-alpha");
 
-        // 5. POST /api/admin/keys with ownerRef -> 201 (secret included)
-        let req = Request::builder()
-            .method("POST")
-            .uri("/api/admin/keys")
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(r#"{"name":"Tenant Alpha Key","ownerRef":"tenant-alpha","budgetUsd":50.0}"#))
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::CREATED);
-        let created_key: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
-        let key_id = created_key["id"].as_str().unwrap().to_string();
-        let key_secret = created_key["key"].as_str().unwrap().to_string();
-        assert!(!key_secret.is_empty());
-        assert_eq!(created_key["ownerRef"], "tenant-alpha");
+                // 6. GET /api/admin/keys?ownerRef=tenant-alpha -> 200 (secret omitted)
+                let req = Request::builder()
+                    .uri("/api/admin/keys?ownerRef=tenant-alpha")
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let list_body: serde_json::Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                let keys_arr = list_body["keys"].as_array().unwrap();
+                assert_eq!(keys_arr.len(), 1);
+                assert!(keys_arr[0].get("key").is_none());
 
-        // 6. GET /api/admin/keys?ownerRef=tenant-alpha -> 200 (secret omitted)
-        let req = Request::builder()
-            .uri("/api/admin/keys?ownerRef=tenant-alpha")
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let list_body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
-        let keys_arr = list_body["keys"].as_array().unwrap();
-        assert_eq!(keys_arr.len(), 1);
-        assert!(keys_arr[0].get("key").is_none());
+                // 7. GET /api/admin/keys/{id}?ownerRef=tenant-alpha -> 200
+                let req = Request::builder()
+                    .uri(format!("/api/admin/keys/{}?ownerRef=tenant-alpha", key_id))
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
 
-        // 7. GET /api/admin/keys/{id}?ownerRef=tenant-alpha -> 200
-        let req = Request::builder()
-            .uri(format!("/api/admin/keys/{}?ownerRef=tenant-alpha", key_id))
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+                // 8. PUT /api/admin/keys/{id}?ownerRef=tenant-alpha -> 200
+                let req = Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/admin/keys/{}?ownerRef=tenant-alpha", key_id))
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"description":"Updated description for tenant key"}"#,
+                    ))
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
 
-        // 8. PUT /api/admin/keys/{id}?ownerRef=tenant-alpha -> 200
-        let req = Request::builder()
-            .method("PUT")
-            .uri(format!("/api/admin/keys/{}?ownerRef=tenant-alpha", key_id))
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(r#"{"description":"Updated description for tenant key"}"#))
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+                // 9. POST /api/admin/keys/{id}/rotate -> 200 (returns new secret)
+                let req = Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/admin/keys/{}/rotate", key_id))
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"ownerRef":"tenant-alpha"}"#))
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let rotated: serde_json::Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                let new_key_secret = rotated["key"].as_str().unwrap().to_string();
+                assert_ne!(new_key_secret, key_secret);
 
-        // 9. POST /api/admin/keys/{id}/rotate -> 200 (returns new secret)
-        let req = Request::builder()
-            .method("POST")
-            .uri(format!("/api/admin/keys/{}/rotate", key_id))
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(r#"{"ownerRef":"tenant-alpha"}"#))
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let rotated: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
-        let new_key_secret = rotated["key"].as_str().unwrap().to_string();
-        assert_ne!(new_key_secret, key_secret);
+                // 10. POST /api/key-actions/debit -> reserve budget
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/api/key-actions/debit")
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"keyId":"{}","requestId":"req-abc-1","reserveUsd":2.5}}"#,
+                        key_id
+                    )))
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let debit_body: serde_json::Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(debit_body["budget"]["reserved"], true);
 
-        // 10. POST /api/key-actions/debit -> reserve budget
-        let req = Request::builder()
-            .method("POST")
-            .uri("/api/key-actions/debit")
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(format!(r#"{{"keyId":"{}","requestId":"req-abc-1","reserveUsd":2.5}}"#, key_id)))
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let debit_body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
-        assert_eq!(debit_body["budget"]["reserved"], true);
+                // 11. POST /api/key-actions/debit -> commit budget
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/api/key-actions/debit")
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"keyId":"{}","requestId":"req-abc-1","commitUsd":2.0}}"#,
+                        key_id
+                    )))
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let commit_body: serde_json::Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(commit_body["budget"]["committed"], true);
 
-        // 11. POST /api/key-actions/debit -> commit budget
-        let req = Request::builder()
-            .method("POST")
-            .uri("/api/key-actions/debit")
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(format!(r#"{{"keyId":"{}","requestId":"req-abc-1","commitUsd":2.0}}"#, key_id)))
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let commit_body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
-        assert_eq!(commit_body["budget"]["committed"], true);
+                // 12. GET /api/admin/audit?ownerRef=tenant-alpha -> 200
+                let req = Request::builder()
+                    .uri("/api/admin/audit?ownerRef=tenant-alpha")
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let audit_body: serde_json::Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                let events = audit_body["events"].as_array().unwrap();
+                assert!(!events.is_empty());
 
-        // 12. GET /api/admin/audit?ownerRef=tenant-alpha -> 200
-        let req = Request::builder()
-            .uri("/api/admin/audit?ownerRef=tenant-alpha")
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let audit_body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
-        let events = audit_body["events"].as_array().unwrap();
-        assert!(!events.is_empty());
+                // 13. GET /api/observability/alerts -> 200
+                let req = Request::builder()
+                    .uri("/api/observability/alerts")
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
 
-        // 13. GET /api/observability/alerts -> 200
-        let req = Request::builder()
-            .uri("/api/observability/alerts")
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+                // 14. GET /api/observability/metrics (JSON) -> 200
+                let req = Request::builder()
+                    .uri("/api/observability/metrics")
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
 
-        // 14. GET /api/observability/metrics (JSON) -> 200
-        let req = Request::builder()
-            .uri("/api/observability/metrics")
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+                // 15. GET /api/observability/metrics?format=prometheus -> 200
+                let req = Request::builder()
+                    .uri("/api/observability/metrics?format=prometheus")
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                assert_eq!(
+                    resp.headers().get(header::CONTENT_TYPE).unwrap(),
+                    "text/plain; version=0.0.4; charset=utf-8"
+                );
 
-        // 15. GET /api/observability/metrics?format=prometheus -> 200
-        let req = Request::builder()
-            .uri("/api/observability/metrics?format=prometheus")
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "text/plain; version=0.0.4; charset=utf-8");
-
-        // 16. DELETE /api/admin/keys/{id}?ownerRef=tenant-alpha -> 200
-        let req = Request::builder()
-            .method("DELETE")
-            .uri(format!("/api/admin/keys/{}?ownerRef=tenant-alpha", key_id))
-            .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        }).await;
+                // 16. DELETE /api/admin/keys/{id}?ownerRef=tenant-alpha -> 200
+                let req = Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/admin/keys/{}?ownerRef=tenant-alpha", key_id))
+                    .header(header::AUTHORIZATION, "Bearer test-admin-secret-xyz")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+            },
+        )
+        .await;
     }
 
     // =========================================================================
@@ -9398,7 +11050,9 @@ mod tests {
             .header("Authorization", "Bearer sk-ip-ratelimit-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "198.51.100.1")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
         let resp1 = app.clone().oneshot(req1).await.unwrap();
         assert_eq!(resp1.status(), StatusCode::OK);
@@ -9410,7 +11064,9 @@ mod tests {
             .header("Authorization", "Bearer sk-ip-ratelimit-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "198.51.100.1")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
         let resp2 = app.clone().oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
@@ -9422,13 +11078,17 @@ mod tests {
             .header("Authorization", "Bearer sk-ip-ratelimit-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "198.51.100.1")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
         let resp3 = app.clone().oneshot(req3).await.unwrap();
         assert_eq!(resp3.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(resp3.headers().contains_key(header::RETRY_AFTER));
 
-        let body3 = axum::body::to_bytes(resp3.into_body(), usize::MAX).await.unwrap();
+        let body3 = axum::body::to_bytes(resp3.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let json3: serde_json::Value = serde_json::from_slice(&body3).unwrap();
         assert_eq!(json3["error"]["code"], 429);
         assert_eq!(json3["error"]["type"], "rate_limit_error");
@@ -9441,7 +11101,9 @@ mod tests {
             .header("Authorization", "Bearer sk-ip-ratelimit-key")
             .header("Content-Type", "application/json")
             .header("cf-connecting-ip", "198.51.100.2")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
         let resp4 = app.clone().oneshot(req4).await.unwrap();
         assert_eq!(resp4.status(), StatusCode::OK);
@@ -9454,7 +11116,9 @@ mod tests {
             .header("Authorization", "Bearer sk-ip-ratelimit-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "198.51.100.1")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
         let resp5 = app.clone().oneshot(req5).await.unwrap();
         assert_eq!(resp5.status(), StatusCode::OK);
@@ -9569,7 +11233,9 @@ mod tests {
             .uri("/v1/chat/completions")
             .header("Authorization", "Bearer sk-model-ratelimit-key")
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#,
+            ))
             .unwrap();
         let resp1 = app.clone().oneshot(req1).await.unwrap();
         assert_eq!(resp1.status(), StatusCode::OK);
@@ -9580,7 +11246,9 @@ mod tests {
             .uri("/v1/chat/completions")
             .header("Authorization", "Bearer sk-model-ratelimit-key")
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#,
+            ))
             .unwrap();
         let resp2 = app.clone().oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
@@ -9591,13 +11259,17 @@ mod tests {
             .uri("/v1/chat/completions")
             .header("Authorization", "Bearer sk-model-ratelimit-key")
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#,
+            ))
             .unwrap();
         let resp3 = app.clone().oneshot(req3).await.unwrap();
         assert_eq!(resp3.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(resp3.headers().contains_key(header::RETRY_AFTER));
 
-        let body3 = axum::body::to_bytes(resp3.into_body(), usize::MAX).await.unwrap();
+        let body3 = axum::body::to_bytes(resp3.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let json3: serde_json::Value = serde_json::from_slice(&body3).unwrap();
         assert_eq!(json3["error"]["code"], 429);
         assert_eq!(json3["error"]["type"], "rate_limit_error");
@@ -9609,7 +11281,9 @@ mod tests {
             .uri("/v1/chat/completions")
             .header("Authorization", "Bearer sk-model-ratelimit-key")
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"model":"claude-3-7-sonnet","messages":[{"role":"user","content":"hi"}]}"#))
+            .body(Body::from(
+                r#"{"model":"claude-3-7-sonnet","messages":[{"role":"user","content":"hi"}]}"#,
+            ))
             .unwrap();
         let resp4 = app.clone().oneshot(req4).await.unwrap();
         assert_eq!(resp4.status(), StatusCode::OK);
@@ -9709,9 +11383,14 @@ mod tests {
             .header("Authorization", "Bearer sk-startup-rl-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "10.0.0.5")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
-        assert_eq!(app.clone().oneshot(req_m1).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            app.clone().oneshot(req_m1).await.unwrap().status(),
+            StatusCode::OK
+        );
 
         let req_m2 = Request::builder()
             .method("POST")
@@ -9719,13 +11398,19 @@ mod tests {
             .header("Authorization", "Bearer sk-startup-rl-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "10.0.0.5")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
         let resp_m2 = app.clone().oneshot(req_m2).await.unwrap();
         assert_eq!(resp_m2.status(), StatusCode::TOO_MANY_REQUESTS);
 
         // Non-allowlisted IP limit from DB: rpm=2 -> 3rd 429
-        for expected in [StatusCode::OK, StatusCode::OK, StatusCode::TOO_MANY_REQUESTS] {
+        for expected in [
+            StatusCode::OK,
+            StatusCode::OK,
+            StatusCode::TOO_MANY_REQUESTS,
+        ] {
             let req = Request::builder()
                 .method("POST")
                 .uri("/v1/chat/completions")
@@ -9806,7 +11491,10 @@ mod tests {
                 .header("x-forwarded-for", "203.0.113.77")
                 .body(Body::from(r#"{"model":"claude-3-7-sonnet","messages":[{"role":"user","content":"ping"}]}"#))
                 .unwrap();
-            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+            assert_eq!(
+                app.clone().oneshot(req).await.unwrap().status(),
+                StatusCode::OK
+            );
         }
 
         // 2. PATCH /api/settings to enable IP RPM=1 and gpt-4o RPM=1
@@ -9815,25 +11503,28 @@ mod tests {
             .uri("/api/settings")
             .header("Cookie", &auth_cookie)
             .header("Content-Type", "application/json")
-            .body(Body::from(serde_json::to_string(&json!({
-                "rateLimit": {
-                    "ip": {
-                        "enabled": true,
-                        "rpm": 1,
-                        "rps": null,
-                        "windowSecs": 60,
-                        "allowlist": ["10.9.9.9"]
-                    },
-                    "models": {
-                        "enabled": true,
-                        "defaultRpm": null,
-                        "defaultTpm": null,
-                        "limits": {
-                            "gpt-4o": { "rpm": 1, "tpm": 100000 }
+            .body(Body::from(
+                serde_json::to_string(&json!({
+                    "rateLimit": {
+                        "ip": {
+                            "enabled": true,
+                            "rpm": 1,
+                            "rps": null,
+                            "windowSecs": 60,
+                            "allowlist": ["10.9.9.9"]
+                        },
+                        "models": {
+                            "enabled": true,
+                            "defaultRpm": null,
+                            "defaultTpm": null,
+                            "limits": {
+                                "gpt-4o": { "rpm": 1, "tpm": 100000 }
+                            }
                         }
                     }
-                }
-            })).unwrap()))
+                }))
+                .unwrap(),
+            ))
             .unwrap();
         let patch_resp = app.clone().oneshot(patch_req).await.unwrap();
         assert_eq!(patch_resp.status(), StatusCode::OK);
@@ -9845,9 +11536,14 @@ mod tests {
             .header("Authorization", "Bearer sk-hotreload-rl-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "203.0.113.77")
-            .body(Body::from(r#"{"model":"claude-3-7-sonnet","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"claude-3-7-sonnet","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
-        assert_eq!(app.clone().oneshot(req_4).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            app.clone().oneshot(req_4).await.unwrap().status(),
+            StatusCode::OK
+        );
 
         let req_5 = Request::builder()
             .method("POST")
@@ -9855,9 +11551,14 @@ mod tests {
             .header("Authorization", "Bearer sk-hotreload-rl-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "203.0.113.77")
-            .body(Body::from(r#"{"model":"claude-3-7-sonnet","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"claude-3-7-sonnet","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
-        assert_eq!(app.clone().oneshot(req_5).await.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            app.clone().oneshot(req_5).await.unwrap().status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
 
         // Model gpt-4o (rpm=1) from allowlisted IP 10.9.9.9 -> 1st OK, 2nd 429
         let req_g1 = Request::builder()
@@ -9866,9 +11567,14 @@ mod tests {
             .header("Authorization", "Bearer sk-hotreload-rl-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "10.9.9.9")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
-        assert_eq!(app.clone().oneshot(req_g1).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            app.clone().oneshot(req_g1).await.unwrap().status(),
+            StatusCode::OK
+        );
 
         let req_g2 = Request::builder()
             .method("POST")
@@ -9876,9 +11582,14 @@ mod tests {
             .header("Authorization", "Bearer sk-hotreload-rl-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "10.9.9.9")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
-        assert_eq!(app.clone().oneshot(req_g2).await.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            app.clone().oneshot(req_g2).await.unwrap().status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
 
         // 3. PUT /api/settings to raise IP RPM=10 and disable model rate limits
         let put_req = Request::builder()
@@ -9886,12 +11597,15 @@ mod tests {
             .uri("/api/settings")
             .header("Cookie", &auth_cookie)
             .header("Content-Type", "application/json")
-            .body(Body::from(serde_json::to_string(&json!({
-                "rateLimit": {
-                    "ip": { "rpm": 10 },
-                    "models": { "enabled": false, "limits": {} }
-                }
-            })).unwrap()))
+            .body(Body::from(
+                serde_json::to_string(&json!({
+                    "rateLimit": {
+                        "ip": { "rpm": 10 },
+                        "models": { "enabled": false, "limits": {} }
+                    }
+                }))
+                .unwrap(),
+            ))
             .unwrap();
         let put_resp = app.clone().oneshot(put_req).await.unwrap();
         assert_eq!(put_resp.status(), StatusCode::OK);
@@ -9903,9 +11617,14 @@ mod tests {
             .header("Authorization", "Bearer sk-hotreload-rl-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "203.0.113.77")
-            .body(Body::from(r#"{"model":"claude-3-7-sonnet","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"claude-3-7-sonnet","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
-        assert_eq!(app.clone().oneshot(req_after_ip).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            app.clone().oneshot(req_after_ip).await.unwrap().status(),
+            StatusCode::OK
+        );
 
         let req_after_model = Request::builder()
             .method("POST")
@@ -9913,9 +11632,14 @@ mod tests {
             .header("Authorization", "Bearer sk-hotreload-rl-key")
             .header("Content-Type", "application/json")
             .header("x-forwarded-for", "10.9.9.9")
-            .body(Body::from(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#))
+            .body(Body::from(
+                r#"{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}"#,
+            ))
             .unwrap();
-        assert_eq!(app.clone().oneshot(req_after_model).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            app.clone().oneshot(req_after_model).await.unwrap().status(),
+            StatusCode::OK
+        );
 
         // 4. GET /api/settings reflects merged rateLimit state
         let get_req = Request::builder()
@@ -9926,11 +11650,16 @@ mod tests {
             .unwrap();
         let get_resp = app.clone().oneshot(get_req).await.unwrap();
         assert_eq!(get_resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(get_resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(get_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let settings_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(settings_json["rateLimit"]["ip"]["enabled"], true);
         assert_eq!(settings_json["rateLimit"]["ip"]["rpm"], 10);
-        assert_eq!(settings_json["rateLimit"]["ip"]["allowlist"], json!(["10.9.9.9"]));
+        assert_eq!(
+            settings_json["rateLimit"]["ip"]["allowlist"],
+            json!(["10.9.9.9"])
+        );
         assert_eq!(settings_json["rateLimit"]["models"]["enabled"], false);
         assert_eq!(settings_json["rateLimit"]["models"]["limits"], json!({}));
     }
@@ -9965,7 +11694,11 @@ mod tests {
 
         // 1. Auth enforcement (401 without API key) across all newly wired endpoints
         for (method, uri, body) in [
-            ("POST", "/v1/responses", r#"{"model":"gpt-4o","input":"hi"}"#),
+            (
+                "POST",
+                "/v1/responses",
+                r#"{"model":"gpt-4o","input":"hi"}"#,
+            ),
             (
                 "POST",
                 "/v1/responses/compact",
@@ -10041,7 +11774,11 @@ mod tests {
 
         // 3. GET /v1beta/models and /api/v1beta/models -> 200 JSON with models array
         for (uri, auth_header, auth_val) in [
-            ("/v1beta/models", "x-goog-api-key", "sk-router-integration-test"),
+            (
+                "/v1beta/models",
+                "x-goog-api-key",
+                "sk-router-integration-test",
+            ),
             (
                 "/api/v1beta/models",
                 "authorization",
@@ -10365,4 +12102,3 @@ mod tests {
         assert_eq!(models_kind.status(), StatusCode::OK);
     }
 }
-

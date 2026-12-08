@@ -6,7 +6,10 @@ use super::{
     secrets,
     telemetry::Telemetry,
 };
-use crate::cluster::{protocol::{self, Frame}, diagnostics::{SessionEnd, SessionLog}};
+use crate::cluster::{
+    diagnostics::{SessionEnd, SessionLog},
+    protocol::{self, Frame},
+};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -51,14 +54,27 @@ impl ControlTransport {
         &self,
         url: &str,
         config: WebSocketConfig,
-    ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>> {
+    ) -> Result<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    > {
         #[cfg(test)]
         if let Some(connector) = &self.connector {
             return Ok(tokio_tungstenite::connect_async_tls_with_config(
-                url, Some(config), false, Some(connector.clone()),
-            ).await?.0);
+                url,
+                Some(config),
+                false,
+                Some(connector.clone()),
+            )
+            .await?
+            .0);
         }
-        Ok(tokio_tungstenite::connect_async_with_config(url, Some(config), false).await?.0)
+        Ok(
+            tokio_tungstenite::connect_async_with_config(url, Some(config), false)
+                .await?
+                .0,
+        )
     }
 }
 
@@ -68,7 +84,7 @@ struct Active {
     cancelled_by_master: bool,
     lease: watch::Sender<Instant>,
     deadline: Instant,
-    task: Option<JoinHandle<(Runtime,Result<Value>)>>,
+    task: Option<JoinHandle<(Runtime, Result<Value>)>>,
     fence: Option<writer::Fence>,
     failure_queued: bool,
     requires_gpu: bool,
@@ -92,13 +108,18 @@ impl<T> Drop for AbortTask<T> {
 
 struct OperationTask {
     signed: crate::cluster::signing::SignedOperation,
-    task: Option<JoinHandle<(Runtime,Result<Value>)>>,
+    task: Option<JoinHandle<(Runtime, Result<Value>)>>,
     cancel: CancellationToken,
     terminal: Option<Value>,
 }
 
 impl Drop for OperationTask {
-    fn drop(&mut self) {self.cancel.cancel(); if let Some(task)=&self.task {task.abort();}}
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
 }
 
 const IDLE_RETRY_BASE: Duration = Duration::from_secs(1);
@@ -112,7 +133,11 @@ struct IdlePreparationRetry {
 
 impl IdlePreparationRetry {
     fn new(now: Instant) -> Self {
-        Self { next_attempt: now, delay: IDLE_RETRY_BASE, ready: false }
+        Self {
+            next_attempt: now,
+            delay: IDLE_RETRY_BASE,
+            ready: false,
+        }
     }
 
     fn due(&self, now: Instant) -> bool {
@@ -139,7 +164,11 @@ impl IdlePreparationRetry {
 
 #[derive(Debug)]
 struct RestartAgent;
-impl std::fmt::Display for RestartAgent {fn fmt(&self,formatter:&mut std::fmt::Formatter<'_>)->std::fmt::Result {formatter.write_str("Signed agent restart requested")}}
+impl std::fmt::Display for RestartAgent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Signed agent restart requested")
+    }
+}
 impl std::error::Error for RestartAgent {}
 
 pub async fn run(config: WorkerConfig) -> Result<()> {
@@ -151,7 +180,7 @@ pub async fn run(config: WorkerConfig) -> Result<()> {
         signal.cancel();
     }));
     let url = config.control_url.clone();
-    run_restarting(config,url,shutdown,true).await
+    run_restarting(config, url, shutdown, true).await
 }
 
 /// Explicit transport for integration tests; never selected by CLI/configuration.
@@ -177,7 +206,7 @@ pub async fn run_loopback_test(
             && parsed.fragment().is_none(),
         "Test WebSocket must be explicit IP loopback without credentials/query"
     );
-    run_restarting(config,url.into(),shutdown,false).await
+    run_restarting(config, url.into(), shutdown, false).await
 }
 
 async fn run_restarting(
@@ -189,7 +218,22 @@ async fn run_restarting(
     loop {
         let lock = InstanceLock::acquire(&config.root)?;
         let journal_path = config.root.join("state/operations.sqlite");
-        let replacement = Journal::open(&journal_path)?.pending_restart()?;
+        let replacement = {
+            let mut journal = Journal::open(&journal_path)?;
+            super::release_update::import_handoff_result(&config, &mut journal)?;
+            journal.pending_restart()?
+        };
+        if let Some(id) = replacement.as_deref() {
+            if super::release_update::load_intent(&config, id)
+                .is_ok_and(|intent| intent.state == "staged")
+            {
+                if let Err(error) = super::release_update::launch_handoff(&config, id) {
+                    restart_failed(&journal_path, id)?;
+                    return Err(error.context("Worker binary update handoff failed"));
+                }
+                return Ok(());
+            }
+        }
         if let Some(id) = &replacement {
             let loaded = (|| -> Result<WorkerConfig> {
                 let fresh = WorkerConfig::load(&config.root.join("config/worker.json"))?;
@@ -266,7 +310,10 @@ async fn run_inner(
     journal.interrupt_attempts()?;
     let healthy = Arc::new(AtomicBool::new(false));
     let mut initial_runtime = Runtime::new(config.clone(), healthy.clone()).await?;
-    if url.starts_with("ws://") { initial_runtime.loopback_media_transport(&url)?; }
+    let lan_task = super::lan_sync::spawn(config.clone()).await?;
+    if url.starts_with("ws://") {
+        initial_runtime.loopback_media_transport(&url)?;
+    }
     let mut runtime = Some(initial_runtime);
     let (telemetry_tx, telemetry) = watch::channel(Telemetry::sample(&config.root).await);
     let root = config.root.clone();
@@ -338,6 +385,7 @@ async fn run_inner(
     if let Some(runtime) = runtime.as_mut() {
         runtime.shutdown().await?;
     }
+    if let Some(task) = lan_task { task.abort(); }
     result
 }
 
@@ -424,7 +472,8 @@ async fn session(
             validate_token(&current_token)?.to_owned(),
         ));
         let metrics = telemetry.borrow().clone();
-        let register = json!({"hostname":super::telemetry::hostname(),"os_info":std::env::consts::OS,"models":runtime.as_ref().context("Runtime missing")?.inventory(),"command_profiles":super::commands::inventory(config)?,"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":journal.active_attempts()?,"telemetry":metrics});
+        let lan_sync = super::lan_sync::ensure_identity(config)?.and_then(|certificate| config.lan_sync.as_ref().map(|lan| json!({"address":lan.advertised_addr,"certificate_b64":base64::Engine::encode(&base64::engine::general_purpose::STANDARD, certificate)})));
+        let register = json!({"hostname":super::telemetry::hostname(),"os_info":std::env::consts::OS,"models":runtime.as_ref().context("Runtime missing")?.inventory(),"command_profiles":super::commands::inventory(config)?,"lan_sync":lan_sync,"storage_roots":config.lifecycle.storage_roots,"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":journal.active_attempts()?,"telemetry":metrics});
         send(
             &mut socket,
             protocol::envelope("REGISTER", &session, register),
@@ -451,8 +500,15 @@ async fn session(
     record.reason = match &result {
         Ok(()) => SessionEnd::LocalShutdown,
         Err(error) if error.is::<RestartAgent>() => SessionEnd::LocalRestart,
-        Err(error) if error.is::<CredentialPersistenceFailure>() || error.is::<rusqlite::Error>() => SessionEnd::LocalStateFailure,
-        Err(error) => error.downcast_ref::<SessionEnd>().copied().unwrap_or(SessionEnd::ApplicationRejected),
+        Err(error)
+            if error.is::<CredentialPersistenceFailure>() || error.is::<rusqlite::Error>() =>
+        {
+            SessionEnd::LocalStateFailure
+        }
+        Err(error) => error
+            .downcast_ref::<SessionEnd>()
+            .copied()
+            .unwrap_or(SessionEnd::ApplicationRejected),
     };
     result
 }
@@ -493,7 +549,7 @@ async fn registered_session(
     let (batches_tx, mut batches) = mpsc::channel::<Value>(32);
     let mut active: Option<Active> = None;
     let mut operation: Option<OperationTask> = None;
-    let (operation_tx,mut operation_events)=mpsc::channel::<Value>(32);
+    let (operation_tx, mut operation_events) = mpsc::channel::<Value>(32);
     let mut reconciled = false;
     let mut idle_retry = IdlePreparationRetry::new(Instant::now());
     let mut master_by = Instant::now() + Duration::from_secs(20);
@@ -632,10 +688,19 @@ async fn registered_session(
                                 journal.operation_event(id,"OP_RESULT",json!({"stage":"failed","success":false,"error_code":"command_interrupted_outcome_unknown","result":{"outcome":"interrupted_unknown","automatic_retry":false}}),Some(OperationState::Interrupted))?;
                             }
                             if replacement == Some(id.as_str()) && journal.pending_restart()?.as_deref() == Some(id.as_str()) {
-                                ensure!(signed.operation.action == crate::cluster::signing::Action::RestartAgent, "Restart intent action mismatch");
+                                let result = match signed.operation.action {
+                                    crate::cluster::signing::Action::RestartAgent => {
+                                        json!({"stage":"complete","success":true,"result":{"restart_agent":true,"restart_mode":"worker_subsystem","os_process_restarted":false}})
+                                    }
+                                    crate::cluster::signing::Action::UpdateAgent => {
+                                        super::release_update::result_for_replacement(config, id)?
+                                    }
+                                    _ => bail!("Restart intent action mismatch"),
+                                };
                                 // Redispatch after REGISTER/RECONCILE proves the master has
                                 // fenced this operation to this replacement session.
-                                journal.operation_event(id,"OP_RESULT",json!({"stage":"complete","success":true,"result":{"restart_agent":true,"restart_mode":"worker_subsystem","os_process_restarted":false}}),Some(OperationState::Succeeded))?;
+                                let state = if result["success"] == true {OperationState::Succeeded} else {OperationState::Failed};
+                                journal.operation_event(id,"OP_RESULT",result,Some(state))?;
                                 for event in journal.operation_events(id,0)? {emit_operation(&outgoing,&session,event).await?;}
                                 continue;
                             }
@@ -663,7 +728,8 @@ async fn registered_session(
                         if event["event_type"]=="OP_RESULT" {pending.terminal=Some(event);} else {emit_operation(&outgoing,&session,event).await?;}
                     }
                     let metrics=telemetry.borrow().clone();
-                    let register=json!({"models":runtime.as_ref().context("Runtime missing")?.inventory(),"command_profiles":super::commands::inventory(config)?,"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":[]});
+                    let lan_sync = super::lan_sync::ensure_identity(config)?.and_then(|certificate| config.lan_sync.as_ref().map(|lan| json!({"address":lan.advertised_addr,"certificate_b64":base64::Engine::encode(&base64::engine::general_purpose::STANDARD, certificate)})));
+                    let register=json!({"models":runtime.as_ref().context("Runtime missing")?.inventory(),"command_profiles":super::commands::inventory(config)?,"lan_sync":lan_sync,"storage_roots":config.lifecycle.storage_roots,"vram_total_mb":metrics.vram_total_mb().unwrap_or(0),"vram_free_mb":metrics.vram_free_mb().unwrap_or(0),"disk_free_bytes":metrics.disk_free_bytes.unwrap_or(0),"capacity":1,"runtime_healthy":false,"active_attempts":[]});
                     emit_raw(&outgoing,&session,"REGISTER",register).await?;
                     let terminal=match pending.terminal.clone() {Some(terminal)=>terminal,None=>journal.operation_event(&pending.signed.operation.operation_id,"OP_RESULT",json!({"stage":"failed","success":false,"error_code":"operation_failed"}),Some(OperationState::Failed))?};
                     pending.terminal=Some(terminal.clone());
@@ -729,12 +795,18 @@ async fn registered_session(
             }
         }
     }.await;
-    if let Some(mut pending)=operation.take() {
+    if let Some(mut pending) = operation.take() {
         pending.cancel.cancel();
-        if let Some(task)=pending.task.as_mut() {
-            match tokio::time::timeout(Duration::from_secs(3),&mut *task).await {
-                Ok(Ok((mut returned,_)))=>{returned.stop().await;*runtime=Some(returned);},
-                _=>{task.abort();let _=task.await;}
+        if let Some(task) = pending.task.as_mut() {
+            match tokio::time::timeout(Duration::from_secs(3), &mut *task).await {
+                Ok(Ok((mut returned, _))) => {
+                    returned.stop().await;
+                    *runtime = Some(returned);
+                }
+                _ => {
+                    task.abort();
+                    let _ = task.await;
+                }
             }
         }
     }
@@ -762,11 +834,17 @@ async fn registered_session(
 }
 
 fn execution_failure(active: &Active) -> &'static str {
-    if active.cancelled_by_master { "master_cancelled" }
-    else if Instant::now() >= active.deadline { "job_deadline" }
-    else if Instant::now() >= *active.lease.borrow() { "lease_expired" }
-    else if active.cancel.is_cancelled() { "execution_cancelled" }
-    else { "runtime_failed" }
+    if active.cancelled_by_master {
+        "master_cancelled"
+    } else if Instant::now() >= active.deadline {
+        "job_deadline"
+    } else if Instant::now() >= *active.lease.borrow() {
+        "lease_expired"
+    } else if active.cancel.is_cancelled() {
+        "execution_cancelled"
+    } else {
+        "runtime_failed"
+    }
 }
 
 fn idle_model(config: &WorkerConfig, runtime: &Runtime) -> Option<(String, String)> {
@@ -792,8 +870,17 @@ fn can_prepare_idle(config: &WorkerConfig, runtime: &Runtime, metrics: &Telemetr
         && (!runtime.requires_gpu_for(&model_id, &version) || metrics.gpu_memory_available())
 }
 
-fn start_warmup(config: &WorkerConfig, runtime: &mut Option<Runtime>, metrics: &Telemetry, active: &mut Option<Active>) -> Result<()> {
-    if active.is_some() || !runtime.as_ref().is_some_and(|runtime| can_prepare_idle(config, runtime, metrics)) {
+fn start_warmup(
+    config: &WorkerConfig,
+    runtime: &mut Option<Runtime>,
+    metrics: &Telemetry,
+    active: &mut Option<Active>,
+) -> Result<()> {
+    if active.is_some()
+        || !runtime
+            .as_ref()
+            .is_some_and(|runtime| can_prepare_idle(config, runtime, metrics))
+    {
         return Ok(());
     }
     let owned = runtime.as_ref().context("Runtime missing")?;
@@ -826,17 +913,51 @@ fn start_warmup(config: &WorkerConfig, runtime: &mut Option<Runtime>, metrics: &
     Ok(())
 }
 
-async fn operation_finished(operation:&mut Option<OperationTask>)->Result<(Runtime,Result<Value>)> {
-    match operation.as_mut().and_then(|operation|operation.task.as_mut()) {Some(task)=>Ok(task.await?),None=>std::future::pending().await}
+async fn operation_finished(
+    operation: &mut Option<OperationTask>,
+) -> Result<(Runtime, Result<Value>)> {
+    match operation
+        .as_mut()
+        .and_then(|operation| operation.task.as_mut())
+    {
+        Some(task) => Ok(task.await?),
+        None => std::future::pending().await,
+    }
 }
 
-async fn emit_raw(outgoing:&mpsc::Sender<writer::Outbound>,session:&str,kind:&str,data:Value)->Result<()> {
-    outgoing.send(writer::Outbound {identity:AttemptIdentity {job_id:String::new(),attempt_id:String::new(),lease_id:String::new(),session_id:session.into()},kind:kind.into(),data,fence:None}).await.context(SessionEnd::ChannelClosed)
+async fn emit_raw(
+    outgoing: &mpsc::Sender<writer::Outbound>,
+    session: &str,
+    kind: &str,
+    data: Value,
+) -> Result<()> {
+    outgoing
+        .send(writer::Outbound {
+            identity: AttemptIdentity {
+                job_id: String::new(),
+                attempt_id: String::new(),
+                lease_id: String::new(),
+                session_id: session.into(),
+            },
+            kind: kind.into(),
+            data,
+            fence: None,
+        })
+        .await
+        .context(SessionEnd::ChannelClosed)
 }
 
-async fn emit_operation(outgoing:&mpsc::Sender<writer::Outbound>,session:&str,mut event:Value)->Result<()> {
-    let kind=event.as_object_mut().and_then(|event|event.remove("event_type")).and_then(|kind|kind.as_str().map(str::to_owned)).context("Invalid durable operation event")?;
-    emit_raw(outgoing,session,&kind,event).await
+async fn emit_operation(
+    outgoing: &mpsc::Sender<writer::Outbound>,
+    session: &str,
+    mut event: Value,
+) -> Result<()> {
+    let kind = event
+        .as_object_mut()
+        .and_then(|event| event.remove("event_type"))
+        .and_then(|kind| kind.as_str().map(str::to_owned))
+        .context("Invalid durable operation event")?;
+    emit_raw(outgoing, session, &kind, event).await
 }
 
 async fn finished(active: &mut Option<Active>) -> Result<(Runtime, Result<Value>)> {
@@ -929,7 +1050,8 @@ impl SessionClock {
         now: Instant,
     ) -> Result<Instant> {
         let elapsed = timestamp.signed_duration_since(self.master).to_std()?;
-        let expiry = self.local
+        let expiry = self
+            .local
             .checked_add(elapsed)
             .context("Excessive master deadline")?;
         ensure!(
@@ -982,6 +1104,7 @@ async fn send(
         sink.send(Message::Text(frame.to_string().into())),
     )
     .await
-    .context(SessionEnd::SendFailure)?.context(SessionEnd::SendFailure)?;
+    .context(SessionEnd::SendFailure)?
+    .context(SessionEnd::SendFailure)?;
     Ok(())
 }

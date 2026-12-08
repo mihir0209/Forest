@@ -1,5 +1,5 @@
-use std::time::Duration;
 use serde_json::Value;
+use std::time::Duration;
 
 use crate::cli::common::{resolve_api_key, resolve_gateway_url};
 
@@ -34,12 +34,23 @@ pub struct ModelRow {
 
 pub fn parse_model_rows(val: &Value) -> Vec<ModelRow> {
     let empty_vec = vec![];
-    let models = val.get("data").and_then(|d| d.as_array()).unwrap_or(&empty_vec);
+    let models = val
+        .get("data")
+        .and_then(|d| d.as_array())
+        .unwrap_or(&empty_vec);
 
     let mut rows: Vec<ModelRow> = Vec::new();
     for m in models {
-        let id = m.get("id").and_then(|s| s.as_str()).unwrap_or("-").to_string();
-        let owned_by = m.get("owned_by").and_then(|s| s.as_str()).unwrap_or("gateway").to_string();
+        let id = m
+            .get("id")
+            .and_then(|s| s.as_str())
+            .unwrap_or("-")
+            .to_string();
+        let owned_by = m
+            .get("owned_by")
+            .and_then(|s| s.as_str())
+            .unwrap_or("gateway")
+            .to_string();
         let model_type = if owned_by == "custom" {
             "combo".to_string()
         } else {
@@ -61,13 +72,16 @@ pub fn render_models_table(val: &Value, base_url: &str) {
     let rows = parse_model_rows(val);
 
     if rows.is_empty() {
-        println!("\x1b[33m•\x1b[0m No models currently available from gateway at {}", base_url);
+        println!(
+            "\x1b[33m•\x1b[0m No models currently available from gateway at {}",
+            base_url
+        );
         return;
     }
 
-    let mut max_id_len = 8;        // "MODEL ID"
-    let mut max_prov_len = 17;    // "PROVIDER / ROUTE"
-    let mut max_type_len = 4;     // "TYPE"
+    let mut max_id_len = 8; // "MODEL ID"
+    let mut max_prov_len = 17; // "PROVIDER / ROUTE"
+    let mut max_type_len = 4; // "TYPE"
 
     for r in &rows {
         if r.id.len() > max_id_len {
@@ -117,7 +131,11 @@ pub fn render_models_table(val: &Value, base_url: &str) {
         );
     }
     println!("{}", sep_line);
-    println!("{} model(s) available via {}/v1/models", rows.len(), base_url);
+    println!(
+        "{} model(s) available via {}/v1/models",
+        rows.len(),
+        base_url
+    );
 }
 
 pub async fn run_models(args: &[String]) -> anyhow::Result<()> {
@@ -153,7 +171,10 @@ pub async fn run_models(args: &[String]) -> anyhow::Result<()> {
             }
             "--json" => json_output = true,
             other => {
-                eprintln!("Unknown option '{}'. Run '9r models --help' for usage.", other);
+                eprintln!(
+                    "Unknown option '{}'. Run '9r models --help' for usage.",
+                    other
+                );
                 return Ok(());
             }
         }
@@ -176,7 +197,10 @@ pub async fn run_models(args: &[String]) -> anyhow::Result<()> {
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("\x1b[31m✗ Error:\x1b[0m Could not connect to 9Router gateway at {}", base_url);
+            eprintln!(
+                "\x1b[31m✗ Error:\x1b[0m Could not connect to 9Router gateway at {}",
+                base_url
+            );
             eprintln!("  Reason: {}\n", e);
             eprintln!("Is the 9Router gateway running?");
             eprintln!("  Run '9r status' to check daemon status");
@@ -197,7 +221,10 @@ pub async fn run_models(args: &[String]) -> anyhow::Result<()> {
 
     if !status.is_success() {
         let err_body = resp.text().await.unwrap_or_default();
-        eprintln!("\x1b[31m✗ Gateway error (HTTP {}):\x1b[0m {}", status, err_body);
+        eprintln!(
+            "\x1b[31m✗ Gateway error (HTTP {}):\x1b[0m {}",
+            status, err_body
+        );
         return Ok(());
     }
 

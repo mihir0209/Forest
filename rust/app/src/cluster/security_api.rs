@@ -40,10 +40,21 @@ pub(super) fn router() -> Router<AppState> {
 pub(super) fn response(result: Result<Value>) -> Response {
     match result {
         Ok(value) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
-        Err(_) => super::api::failure(
+        Err(error) => super::api::failure(
             StatusCode::BAD_REQUEST,
-            "invalid or unauthorized security request",
+            security_message(&error),
         ),
+    }
+}
+
+fn security_message(error: &anyhow::Error) -> &'static str {
+    match error.to_string().as_str() {
+        "fresh MFA required" => "Verify your current authenticator code first. That verification permits sensitive actions for five minutes; rotation keeps the current authenticator active until the replacement is verified.",
+        "invalid or replayed MFA code" | "invalid MFA code" => "The six-digit code is invalid or was already used. Wait for the next code in your authenticator and try again.",
+        "MFA attempts exceeded" => "Too many MFA attempts. Wait for the next 30-second authenticator window before retrying.",
+        "enroll MFA first" => "Create an authenticator enrollment first, add its secret to your authenticator, then enter its six-digit code.",
+        "user session required" | "session required" | "invalid session" => "Sign in again with your dashboard account to manage its authenticator.",
+        _ => "invalid or unauthorized security request",
     }
 }
 
@@ -113,6 +124,9 @@ async fn create_user(
         let pool = security::pool(&state.db)?; let mut connection = pool.acquire().await?;
         let tx = connection.client_mut().transaction().await?;
         security::require_admin(&tx, &actor.id).await?;
+        if role != "user" || body.get("oidc_identity").is_some() {
+            require_sensitive_assurance(&tx, &actor).await?;
+        }
         tx.execute("INSERT INTO users(id,email,password_hash,display_name,quota_policy_json) VALUES($1,$2,$3,$4,$5::text::jsonb)", &[&id,&email,&hash,&body["display_name"].as_str().filter(|name| name.len()<=256),&policy.to_string()]).await?;
         tx.execute("INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)", &[&id,&role]).await?;
         bind_identity(&tx, &id, &body).await?;
@@ -126,8 +140,29 @@ async fn create_user(
             Json(value),
         )
             .into_response(),
+        Err(error) if is_assurance_failure(&error) => {
+            super::api::failure(StatusCode::FORBIDDEN, "fresh session MFA required")
+        }
         Err(error) => response(Err(error)),
     }
+}
+
+async fn require_sensitive_assurance(
+    tx: &tokio_postgres::Transaction<'_>,
+    actor: &Principal,
+) -> Result<()> {
+    let session = actor
+        .session_hash
+        .as_deref()
+        .context("persisted user session required")?;
+    require_assurance(tx, &actor.id, session).await
+}
+
+fn is_assurance_failure(error: &anyhow::Error) -> bool {
+    error.to_string().contains("fresh MFA required")
+        || error
+            .to_string()
+            .contains("persisted user session required")
 }
 
 async fn bind_identity(tx: &tokio_postgres::Transaction<'_>, id: &str, body: &Value) -> Result<()> {
@@ -166,7 +201,12 @@ async fn update_user(
         Ok(actor) => actor,
         Err(error) => return error,
     };
-    response(update(&state, &actor, &id, &body).await)
+    match update(&state, &actor, &id, &body).await {
+        Err(error) if is_assurance_failure(&error) => {
+            super::api::failure(StatusCode::FORBIDDEN, "fresh session MFA required")
+        }
+        result => response(result),
+    }
 }
 
 async fn update(state: &AppState, actor: &Principal, id: &str, body: &Value) -> Result<Value> {
@@ -202,6 +242,10 @@ async fn update(state: &AppState, actor: &Principal, id: &str, body: &Value) -> 
     if let Some(policy) = body.get("quotas") {
         quotas::validate(policy)?;
     }
+    let sensitive = body.get("role").is_some()
+        || body.get("status").and_then(Value::as_str) == Some("disabled")
+        || body.get("password").is_some()
+        || body.get("oidc_identity").is_some();
     let hash = if body.get("password").is_some() {
         let credential = text(body, "password", 72)?;
         ensure!(credential.len() >= 12, "credential too short");
@@ -213,6 +257,9 @@ async fn update(state: &AppState, actor: &Principal, id: &str, body: &Value) -> 
     let mut connection = pool.acquire().await?;
     let tx = connection.client_mut().transaction().await?;
     security::require_admin(&tx, &actor.id).await?;
+    if sensitive {
+        require_sensitive_assurance(&tx, actor).await?;
+    }
     ensure!(
         tx.query_opt("SELECT id FROM users WHERE id=$1 FOR UPDATE", &[&id])
             .await?
@@ -249,7 +296,12 @@ async fn delete_user(
         Ok(actor) => actor,
         Err(error) => return error,
     };
-    response(update(&state, &actor, &id, &json!({"status":"disabled"})).await)
+    match update(&state, &actor, &id, &json!({"status":"disabled"})).await {
+        Err(error) if is_assurance_failure(&error) => {
+            super::api::failure(StatusCode::FORBIDDEN, "fresh session MFA required")
+        }
+        result => response(result),
+    }
 }
 
 async fn login(
@@ -304,7 +356,7 @@ pub(crate) fn session_response(value: Value) -> Response {
 }
 
 pub(crate) fn session_cookie(value: &Value) -> String {
-    let secure = if std::env::var("AUTH_COOKIE_SECURE").as_deref() == Ok("true") {
+    let secure = if crate::auth::secure_cookie_enabled() {
         "; Secure"
     } else {
         ""
@@ -319,9 +371,11 @@ pub(crate) async fn session(State(state): State<AppState>, headers: HeaderMap) -
     match security::authenticate(&state,&headers) {
         Ok(actor)=>response(async {
             let pool=security::pool(&state.db)?;let connection=pool.acquire().await?;
-            let enabled:bool=connection.client().query_one("SELECT mfa_enabled FROM users WHERE id=$1", &[&actor.id]).await?.get(0);
+            let row=connection.client().query_one("SELECT mfa_enabled,mfa_pending_secret_enc IS NOT NULL FROM users WHERE id=$1", &[&actor.id]).await?;
+            let enabled:bool=row.get(0);
+            let fresh=actor.mfa_verified_at.is_some_and(|at| { let age=chrono::Utc::now().signed_duration_since(at); age>=chrono::Duration::zero() && age<chrono::Duration::minutes(5) });
             let csrf=security::csrf_for_headers(&headers,&state.config.jwt_secret).ok();
-            Ok(json!({"authenticated":true,"requireLogin":true,"authMode":"cluster","id":actor.id,"role":actor.role,"mfa_enabled":enabled,"mfa_verified_at":actor.mfa_verified_at,"csrf_token":csrf}))
+            Ok(json!({"authenticated":true,"requireLogin":true,"authMode":"cluster","id":actor.id,"role":actor.role,"mfa_enabled":enabled,"mfa_pending":row.get::<_,bool>(1),"mfa_fresh":enabled && fresh,"mfa_verified_at":actor.mfa_verified_at,"csrf_token":csrf}))
         }.await),Err(error)=>error
     }
 }
@@ -350,9 +404,16 @@ pub(crate) async fn logout(State(state): State<AppState>, headers: HeaderMap) ->
     );
     result.headers_mut().insert(
         header::SET_COOKIE,
-        "auth_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
-            .parse()
-            .unwrap(),
+        format!(
+            "auth_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict{}",
+            if crate::auth::secure_cookie_enabled() {
+                "; Secure"
+            } else {
+                ""
+            }
+        )
+        .parse()
+        .unwrap(),
     );
     result
 }
@@ -371,7 +432,9 @@ async fn enroll(State(state): State<AppState>, headers: HeaderMap) -> Response {
         if row.get::<_,bool>(0) { require_assurance(&tx,&actor.id,&session).await?; }
         tx.execute("UPDATE users SET mfa_pending_secret_enc=$2 WHERE id=$1", &[&actor.id,&encrypted]).await?;
         store::audit(&tx,&actor.id,&actor.id,"mfa.enroll").await?; tx.commit().await?;
-        Ok(json!({"secret":security::base32(&secret),"algorithm":"SHA1","digits":6,"period":30}))
+        let secret=security::base32(&secret);
+        let label=url::form_urlencoded::byte_serialize(format!("Forest:{}",actor.id).as_bytes()).collect::<String>();
+        Ok(json!({"otpauth_uri":format!("otpauth://totp/{label}?secret={secret}&issuer=Forest&algorithm=SHA1&digits=6&period=30"),"secret":secret,"algorithm":"SHA1","digits":6,"period":30}))
     }.await)
 }
 
@@ -507,16 +570,7 @@ async fn link_telegram(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let actor = match admin(&state, &headers) {
-        Ok(actor) => actor,
-        Err(error) => return error,
-    };
-    response(async{
-        let user=text(&body,"user_id",256)?;let telegram=body["telegram_user_id"].as_i64().filter(|id|*id>0).context("numeric Telegram ID required")?;
-        let pool=security::pool(&state.db)?;let mut connection=pool.acquire().await?;let tx=connection.client_mut().transaction().await?;security::require_admin(&tx,&actor.id).await?;
-        tx.execute("INSERT INTO telegram_admins(telegram_user_id,user_id) VALUES($1,$2) ON CONFLICT(telegram_user_id) DO UPDATE SET user_id=excluded.user_id,session_hash=NULL,active=true", &[&telegram,&user]).await?;
-        store::audit(&tx,&actor.id,user,"telegram.link").await?;tx.commit().await?;Ok(json!({"linked":true}))
-    }.await)
+    super::telegram_setup::link(State(state), headers, Json(body)).await
 }
 
 async fn authorize_telegram(

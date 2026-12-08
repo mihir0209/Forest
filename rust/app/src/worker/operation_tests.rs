@@ -24,7 +24,12 @@ pub(super) fn signer(config: &WorkerConfig) -> (SigningService, Ed25519KeyPair) 
     )
     .unwrap();
     (
-        SigningService::new(Some(&STANDARD.encode(document.as_ref())), None, vec!["https://repository.test/".into()]).unwrap(),
+        SigningService::new(
+            Some(&STANDARD.encode(document.as_ref())),
+            None,
+            vec!["https://repository.test/".into()],
+        )
+        .unwrap(),
         key,
     )
 }
@@ -62,6 +67,7 @@ pub(super) fn operation(action: Action, manifest: Option<SignedManifest>) -> Ope
         manifest,
         sources: BTreeMap::new(),
         command: None,
+        transfer: None,
     }
 }
 
@@ -192,29 +198,52 @@ async fn durable_operation_replay_nonce_and_signature_guards_survive_restart() {
 #[cfg(unix)]
 #[tokio::test]
 async fn embedding_signed_inventory_carries_workload_and_hides_incompatible_runtime() {
-    let mut config=worker();
-    let (_,key)=signer(&config);
-    let signed=package(&config,&key,"v1",b"GGUF embedding fixture","embedding");
-    let executable=config.root.join("runtimes/llama.cpp/pinned-runtime");
-    std::fs::write(&executable,b"pinned fixture only, never executed").unwrap();
-    fixture::set_mode(&executable,0o555);
-    config.llama=Some(crate::worker::config::LlamaConfig{executable:"runtimes/llama.cpp/pinned-runtime".into(),sha256:fixture::hash(&executable),runtime_version:"fixture-1".into(),models:vec![]});
-    let models=managed_llama(&config).unwrap();
-    assert_eq!(models.len(),1);assert_eq!(models[0].workload,"embedding");assert_eq!(models[0].manifest_sha256,signed.manifest.digest().unwrap());
-    let runtime=Runtime::new(config.clone(),Arc::new(AtomicBool::new(false))).await.unwrap();
-    assert!(runtime.supports_workload("embedding","pine","v1"));assert!(!runtime.supports_workload("text","pine","v1"));
-    assert_eq!(runtime.inventory()[0]["workload"],"embedding");
-    assert_eq!(runtime.inventory().as_array().unwrap().len(),1);
-    config.llama.as_mut().unwrap().runtime_version="unsupported-runtime".into();
-    let runtime=Runtime::new(config.clone(),Arc::new(AtomicBool::new(false))).await.unwrap();
-    assert_eq!(runtime.inventory(),json!([]));assert!(!runtime.supports_workload("embedding","pine","v1"));
-    config.llama=None;
-    let runtime=Runtime::new(config.clone(),Arc::new(AtomicBool::new(false))).await.unwrap();
-    assert_eq!(runtime.inventory(),json!([]));assert!(!runtime.supports_workload("embedding","pine","v1"));
-    let mut unsupported=signed.manifest;
-    unsupported.runtime="comfyui".into();assert!(unsupported.validate().is_err());
-    unsupported.runtime="llama.cpp".into();unsupported.workload="image".into();assert!(unsupported.validate().is_err());
-    unsupported.workload="embedding".into();let mut extra=unsupported.files[0].clone();extra.path="other.gguf".into();unsupported.files.push(extra);assert!(unsupported.validate().is_err());
+    let mut config = worker();
+    let (_, key) = signer(&config);
+    let signed = package(&config, &key, "v1", b"GGUF embedding fixture", "embedding");
+    let executable = config.root.join("runtimes/llama.cpp/pinned-runtime");
+    std::fs::write(&executable, b"pinned fixture only, never executed").unwrap();
+    fixture::set_mode(&executable, 0o555);
+    config.llama = Some(crate::worker::config::LlamaConfig {
+        executable: "runtimes/llama.cpp/pinned-runtime".into(),
+        sha256: fixture::hash(&executable),
+        runtime_version: "fixture-1".into(),
+        models: vec![],
+    });
+    let models = managed_llama(&config).unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].workload, "embedding");
+    assert_eq!(models[0].manifest_sha256, signed.manifest.digest().unwrap());
+    let runtime = Runtime::new(config.clone(), Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    assert!(runtime.supports_workload("embedding", "pine", "v1"));
+    assert!(!runtime.supports_workload("text", "pine", "v1"));
+    assert_eq!(runtime.inventory()[0]["workload"], "embedding");
+    assert_eq!(runtime.inventory().as_array().unwrap().len(), 1);
+    config.llama.as_mut().unwrap().runtime_version = "unsupported-runtime".into();
+    let runtime = Runtime::new(config.clone(), Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    assert_eq!(runtime.inventory(), json!([]));
+    assert!(!runtime.supports_workload("embedding", "pine", "v1"));
+    config.llama = None;
+    let runtime = Runtime::new(config.clone(), Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    assert_eq!(runtime.inventory(), json!([]));
+    assert!(!runtime.supports_workload("embedding", "pine", "v1"));
+    let mut unsupported = signed.manifest;
+    unsupported.runtime = "comfyui".into();
+    assert!(unsupported.validate().is_err());
+    unsupported.runtime = "llama.cpp".into();
+    unsupported.workload = "image".into();
+    assert!(unsupported.validate().is_err());
+    unsupported.workload = "embedding".into();
+    let mut extra = unsupported.files[0].clone();
+    extra.path = "other.gguf".into();
+    unsupported.files.push(extra);
+    assert!(unsupported.validate().is_err());
     std::fs::remove_dir_all(config.root).unwrap();
 }
 
@@ -383,6 +412,156 @@ fn release_verifier_authenticates_exact_raw_bytes_and_bounded_executable() {
     std::fs::remove_dir_all(config.root).unwrap();
 }
 
+#[test]
+fn release_verifier_rejects_signed_manifest_with_wrong_artifact_name_or_size() {
+    let config = worker();
+    let (_, key) = signer(&config);
+    let binary = config.root.join("9r-windows-x64.exe");
+    std::fs::write(&binary, b"trusted signed executable fixture").unwrap();
+    let manifest = config.root.join("release.json");
+    let signature = config.root.join("release.json.sig");
+    for invalid in [
+        json!({"format":"forest-release-v1","filename":"other.exe","bytes":32,"sha256":downloads::file_hash(&binary).unwrap()}),
+        json!({"format":"forest-release-v1","filename":"9r-windows-x64.exe","bytes":0,"sha256":downloads::file_hash(&binary).unwrap()}),
+        json!({"format":"forest-release-v1","filename":"9r-windows-x64.exe","bytes":u64::MAX,"sha256":downloads::file_hash(&binary).unwrap()}),
+    ] {
+        let bytes = serde_json::to_vec(&invalid).unwrap();
+        std::fs::write(&manifest, &bytes).unwrap();
+        std::fs::write(&signature, key.sign(&bytes).as_ref()).unwrap();
+        assert!(
+            verify_release(
+                &config.root.join("config/deployment-public.pem"),
+                &manifest,
+                &signature,
+                &binary
+            )
+            .is_err()
+        );
+    }
+    std::fs::remove_dir_all(config.root).unwrap();
+}
+
+#[test]
+fn update_operation_verifies_master_grants_and_deduplicates_durably() {
+    let config = worker();
+    let (service, _) = signer(&config);
+    let service = service
+        .with_worker_release_base("https://downloads.example/releases/v1/")
+        .unwrap();
+    let mut op = operation(Action::UpdateAgent, None);
+    op.sources = service.worker_release_sources(op.expires_at).unwrap();
+    let signed = service.sign(op).unwrap();
+    assert!(verify_operation(&config, &signed).is_ok());
+
+    let mut journal = Journal::open(&config.root.join("state/operations.sqlite")).unwrap();
+    assert_eq!(
+        accept(&config, &mut journal, &signed).unwrap(),
+        BeginOutcome::New
+    );
+    assert_eq!(
+        accept(&config, &mut journal, &signed).unwrap(),
+        BeginOutcome::Existing(OperationState::Received)
+    );
+    std::fs::remove_dir_all(config.root).unwrap();
+}
+
+#[test]
+fn failed_windows_handoff_receipt_becomes_replayable_durable_operation_result() {
+    let config = worker();
+    let (service, _) = signer(&config);
+    let service = service
+        .with_worker_release_base("https://downloads.example/releases/v1/")
+        .unwrap();
+    let mut operation = operation(Action::UpdateAgent, None);
+    operation.sources = service
+        .worker_release_sources(operation.expires_at)
+        .unwrap();
+    let signed = service.sign(operation).unwrap();
+    let id = &signed.operation.operation_id;
+    let mut journal = Journal::open(&config.root.join("state/operations.sqlite")).unwrap();
+    assert_eq!(
+        accept(&config, &mut journal, &signed).unwrap(),
+        BeginOutcome::New
+    );
+    journal
+        .transition(id, OperationState::Running, None)
+        .unwrap();
+    journal.request_restart(id).unwrap();
+
+    let executable = config.root.join("bin/9r.exe");
+    let staged = config
+        .root
+        .join("bin")
+        .join(format!("9r.exe.update-{id}.new"));
+    let backup = config
+        .root
+        .join("bin")
+        .join(format!("9r.exe.previous-{id}"));
+    let intent = crate::worker::release_update::PendingUpdate {
+        operation_id: id.clone(),
+        sha256: "a".repeat(64),
+        previous_sha256: "b".repeat(64),
+        executable,
+        staged,
+        backup,
+        task_name: format!("AI-Cluster-{}", config.worker_id),
+        state: "handoff_started".into(),
+    };
+    std::fs::write(
+        config
+            .root
+            .join("state")
+            .join(format!("worker-update-{id}.json")),
+        serde_json::to_vec(&intent).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        config
+            .root
+            .join("state")
+            .join(format!("worker-update-{id}.result.json")),
+        serde_json::json!({
+            "format":"forest-worker-update-result-v1",
+            "operation_id":id,
+            "compensation_complete":false,
+            "rollback_succeeded":false,
+            "scheduled_task_restart_succeeded":false
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    crate::worker::release_update::import_handoff_result(&config, &mut journal).unwrap();
+    let record = journal.get(id).unwrap().unwrap();
+    assert_eq!(record.state, OperationState::Failed);
+    assert!(
+        record
+            .result
+            .unwrap()
+            .contains("worker_update_handoff_failed")
+    );
+    assert!(journal.pending_restart().unwrap().is_none());
+    assert_eq!(
+        accept(&config, &mut journal, &signed).unwrap(),
+        BeginOutcome::Existing(OperationState::Failed)
+    );
+    let events = journal.operation_events(id, 0).unwrap();
+    assert_eq!(events.last().unwrap()["event_type"], "OP_RESULT");
+    assert_eq!(events.last().unwrap()["success"], false);
+    assert_eq!(
+        events.last().unwrap()["result"]["compensation_complete"],
+        false
+    );
+    assert!(
+        !config
+            .root
+            .join("state")
+            .join(format!("worker-update-{id}.result.json"))
+            .exists()
+    );
+    std::fs::remove_dir_all(config.root).unwrap();
+}
+
 #[tokio::test]
 async fn same_install_recovers_complete_and_partially_frozen_staging_but_rejects_corruption() {
     for frozen_file in ["weights.gguf", "forest.manifest.json", "all"] {
@@ -526,14 +705,26 @@ async fn restart_runner_persists_nonterminal_intent_without_any_terminal_write_o
     let config = worker();
     let (service, _) = signer(&config);
     let signed = service.sign(operation(Action::RestartAgent, None)).unwrap();
-    let runtime = Runtime::new(config.clone(), Arc::new(AtomicBool::new(false))).await.unwrap();
+    let runtime = Runtime::new(config.clone(), Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
     let (_, result, events) = execute_signed(&config, runtime, signed.clone()).await;
-    assert_eq!(result.unwrap()["restart_agent"],true);
-    assert_eq!(events.len(),1);
-    assert_eq!(events[0]["event_type"],"OP_PROGRESS");
+    assert_eq!(result.unwrap()["restart_agent"], true);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event_type"], "OP_PROGRESS");
     let journal = Journal::open(&config.root.join("state/operations.sqlite")).unwrap();
-    assert_eq!(journal.get(&signed.operation.operation_id).unwrap().unwrap().state,OperationState::Running);
-    assert_eq!(journal.pending_restart().unwrap().as_deref(),Some(signed.operation.operation_id.as_str()));
+    assert_eq!(
+        journal
+            .get(&signed.operation.operation_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OperationState::Running
+    );
+    assert_eq!(
+        journal.pending_restart().unwrap().as_deref(),
+        Some(signed.operation.operation_id.as_str())
+    );
     drop(journal);
     std::fs::remove_dir_all(config.root).unwrap();
 }

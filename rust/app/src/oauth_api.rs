@@ -4,28 +4,28 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::{
+    Json, Router,
     extract::{Path as AxumPath, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
-    Json, Router,
 };
+use base64::Engine;
 use base64::engine::general_purpose::{
     STANDARD as B64_STANDARD, URL_SAFE as B64_URL, URL_SAFE_NO_PAD as B64_URL_NO_PAD,
 };
-use base64::Engine;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection as SqliteConnection, OpenFlags};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 
 use crate::auth::verify_internal_auth;
 use crate::db::{ConnectionData, Database, ProviderConnection};
-use crate::routes::{options_handler, AppState};
+use crate::routes::{AppState, options_handler};
 
 // ============================================================================
 // Constants & Provider Registry
@@ -87,8 +87,7 @@ const XAI_PKCE_VERIFIER_BYTES: usize = 96;
 const GROK_CLI_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 const GROK_CLI_DEVICE_CODE_URL: &str = "https://auth.x.ai/oauth2/device/code";
 const GROK_CLI_TOKEN_URL: &str = "https://auth.x.ai/oauth2/token";
-const GROK_CLI_SCOPE: &str =
-    "openid profile email offline_access grok-cli:access api:access conversations:read conversations:write";
+const GROK_CLI_SCOPE: &str = "openid profile email offline_access grok-cli:access api:access conversations:read conversations:write";
 const GROK_CLI_VERSION: &str = "1.0.44";
 const GROK_CLI_PAGER_USER_AGENT: &str = "grok-pager/1.0.44 grok-shell/1.0.44 (linux; x86_64)";
 
@@ -1011,40 +1010,36 @@ fn create_provider_connection(
             if email.is_empty() {
                 None
             } else {
-                provider_conns
-                    .iter()
-                    .copied()
-                    .find(|c| {
-                        if c.auth_type != "oauth" || c.email.as_deref() != Some(email.as_str()) {
-                            return false;
-                        }
-                        let raw_val: Value =
-                            serde_json::from_str(&c.raw_data).unwrap_or(Value::Null);
-                        let existing_psd = raw_val
-                            .get("providerSpecificData")
-                            .and_then(|v| v.as_object());
-                        let existing_ws = existing_psd
-                            .and_then(|m| m.get("chatgptAccountId"))
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty());
-                        if input.provider == "codex" {
-                            return matches!((incoming_ws, existing_ws), (Some(a), Some(b)) if a == b);
-                        }
-                        match (incoming_ws, existing_ws) {
-                            (Some(a), Some(b)) => return a == b,
-                            (Some(_), None) | (None, Some(_)) => return false,
-                            (None, None) => {}
-                        }
-                        let existing_username = existing_psd
-                            .and_then(|m| m.get("username"))
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty());
-                        match (incoming_username, existing_username) {
-                            (Some(a), Some(b)) => a == b,
-                            (Some(_), None) | (None, Some(_)) => false,
-                            (None, None) => true,
-                        }
-                    })
+                provider_conns.iter().copied().find(|c| {
+                    if c.auth_type != "oauth" || c.email.as_deref() != Some(email.as_str()) {
+                        return false;
+                    }
+                    let raw_val: Value = serde_json::from_str(&c.raw_data).unwrap_or(Value::Null);
+                    let existing_psd = raw_val
+                        .get("providerSpecificData")
+                        .and_then(|v| v.as_object());
+                    let existing_ws = existing_psd
+                        .and_then(|m| m.get("chatgptAccountId"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty());
+                    if input.provider == "codex" {
+                        return matches!((incoming_ws, existing_ws), (Some(a), Some(b)) if a == b);
+                    }
+                    match (incoming_ws, existing_ws) {
+                        (Some(a), Some(b)) => return a == b,
+                        (Some(_), None) | (None, Some(_)) => return false,
+                        (None, None) => {}
+                    }
+                    let existing_username = existing_psd
+                        .and_then(|m| m.get("username"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty());
+                    match (incoming_username, existing_username) {
+                        (Some(a), Some(b)) => a == b,
+                        (Some(_), None) | (None, Some(_)) => false,
+                        (None, None) => true,
+                    }
+                })
             }
         } else {
             None
@@ -1161,8 +1156,7 @@ fn create_provider_connection(
         }
     } else {
         let mut conn_name = input.name;
-        if conn_name.is_none()
-            && (input.auth_type == "oauth" || input.auth_type == "access_token")
+        if conn_name.is_none() && (input.auth_type == "oauth" || input.auth_type == "access_token")
         {
             let fallback = input
                 .email
@@ -1304,8 +1298,8 @@ pub fn validate_microsoft_token_endpoint(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("token_endpoint is required".to_string());
     }
-    let parsed = url::Url::parse(trimmed)
-        .map_err(|_| "token_endpoint must be a valid URL".to_string())?;
+    let parsed =
+        url::Url::parse(trimmed).map_err(|_| "token_endpoint must be a valid URL".to_string())?;
     if parsed.scheme() != "https" {
         return Err("token_endpoint must use https".to_string());
     }
@@ -1454,10 +1448,7 @@ fn resolve_kiro_external_expires_at(
     {
         return (chrono::Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339();
     }
-    if let Some(exp) = payload
-        .and_then(|p| p.get("exp"))
-        .and_then(|v| v.as_i64())
-    {
+    if let Some(exp) = payload.and_then(|p| p.get("exp")).and_then(|v| v.as_i64()) {
         if let Some(dt) = chrono::DateTime::from_timestamp(exp, 0) {
             return dt.to_rfc3339();
         }
@@ -1482,8 +1473,19 @@ fn provider_flow_type(provider: &str) -> Result<&'static str, String> {
         "claude" | "codex" | "xai" | "gitlab" => Ok("authorization_code_pkce"),
         "antigravity" | "gemini-cli" | "iflow" | "cline" | "clinepass" | "trae" | "windsurf"
         | "zed" => Ok("authorization_code"),
-        "grok-cli" | "muse" | "nous" | "qoder" | "qoder-cn" | "github" | "kiro" | "kimi"
-        | "kilocode" | "codebuddy-cn" | "codebuddy-intl" | "glm" | "minimax-code"
+        "grok-cli"
+        | "muse"
+        | "nous"
+        | "qoder"
+        | "qoder-cn"
+        | "github"
+        | "kiro"
+        | "kimi"
+        | "kilocode"
+        | "codebuddy-cn"
+        | "codebuddy-intl"
+        | "glm"
+        | "minimax-code"
         | "minimax-code-global" => Ok("device_code"),
         "cursor" => Ok("import_token"),
         "kimchi" => Ok("browser_token"),
@@ -1513,8 +1515,8 @@ fn validate_xai_oauth_endpoint(raw_url: &str, field: &str) -> Result<String, Str
     if value.is_empty() {
         return Err(format!("xai discovery {} is empty", field));
     }
-    let parsed = url::Url::parse(value)
-        .map_err(|e| format!("xai discovery {} is invalid: {}", field, e))?;
+    let parsed =
+        url::Url::parse(value).map_err(|e| format!("xai discovery {} is invalid: {}", field, e))?;
     if parsed.scheme() != "https" {
         return Err(format!("xai discovery {} must use https: {}", field, value));
     }
@@ -1803,7 +1805,8 @@ async fn generate_auth_data(
                 Some(format!("{}?{}", auth_ep, qs))
             }
             "antigravity" => {
-                let mut u = url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap();
+                let mut u =
+                    url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap();
                 u.query_pairs_mut()
                     .append_pair("client_id", ANTIGRAVITY_CLIENT_ID)
                     .append_pair("response_type", "code")
@@ -1818,7 +1821,8 @@ async fn generate_auth_data(
                 Some(u.to_string())
             }
             "gemini-cli" => {
-                let mut u = url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap();
+                let mut u =
+                    url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap();
                 u.query_pairs_mut()
                     .append_pair("client_id", GOOGLE_CLIENT_ID)
                     .append_pair("response_type", "code")
@@ -2036,12 +2040,8 @@ async fn exchange_tokens(
                 .get("access_token")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            let info = id_token
-                .map(extract_codex_account_info)
-                .unwrap_or_default();
-            let email = info
-                .email
-                .or_else(|| extract_email_from_jwt(access_token));
+            let info = id_token.map(extract_codex_account_info).unwrap_or_default();
+            let email = info.email.or_else(|| extract_email_from_jwt(access_token));
             let mut mapped = json!({
                 "accessToken": access_token,
                 "refreshToken": tokens.get("refresh_token").and_then(|v| v.as_str()),
@@ -2579,7 +2579,8 @@ async fn exchange_trae_tokens(client: &reqwest::Client, code: &str) -> Result<Va
     let looks_callback = (trimmed.contains('?') || trimmed.contains('=') || trimmed.contains('&'))
         && (trimmed.contains("refreshToken") || trimmed.contains("refresh_token"));
 
-    let (access_token, refresh_token, expires_in, expires_at_str, auth_method) = if !looks_callback {
+    let (access_token, refresh_token, expires_in, expires_at_str, auth_method) = if !looks_callback
+    {
         let clean = trimmed
             .strip_prefix("Cloud-IDE-JWT ")
             .or_else(|| trimmed.strip_prefix("cloud-ide-jwt "))
@@ -2624,8 +2625,14 @@ async fn exchange_trae_tokens(client: &reqwest::Client, code: &str) -> Result<Va
         }
         let rt = pick(&["refreshToken", "refresh_token", "RefreshToken"])
             .ok_or_else(|| "Trae callback missing refreshToken".to_string())?;
-        let _lh = pick(&["loginHost", "login_host", "LoginHost", "host", "consoleHost"])
-            .ok_or_else(|| "Trae callback missing loginHost".to_string())?;
+        let _lh = pick(&[
+            "loginHost",
+            "login_host",
+            "LoginHost",
+            "host",
+            "consoleHost",
+        ])
+        .ok_or_else(|| "Trae callback missing loginHost".to_string())?;
         let cloudide_token = pick(&[
             "x-cloudide-token",
             "xCloudideToken",
@@ -2652,7 +2659,12 @@ async fn exchange_trae_tokens(client: &reqwest::Client, code: &str) -> Result<Va
             if let Some(ref ct) = cloudide_token {
                 req = req.header("x-cloudide-token", ct);
             }
-            match req.json(&body).timeout(Duration::from_secs(20)).send().await {
+            match req
+                .json(&body)
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await
+            {
                 Ok(res) => {
                     let status = res.status();
                     let text = res.text().await.unwrap_or_default();
@@ -2930,9 +2942,8 @@ async fn exchange_windsurf_tokens(
         .await?;
         let api_key = extract_json_path(&data, &[&["apiKey"], &["api_key"]])
             .ok_or_else(|| "Windsurf RegisterUser missing apiKey".to_string())?;
-        let api_server_url =
-            extract_json_path(&data, &[&["apiServerUrl"], &["api_server_url"]])
-                .unwrap_or_else(|| WINDSURF_DEFAULT_API_SERVER.to_string());
+        let api_server_url = extract_json_path(&data, &[&["apiServerUrl"], &["api_server_url"]])
+            .unwrap_or_else(|| WINDSURF_DEFAULT_API_SERVER.to_string());
         (api_key, api_server_url, Some(fb_token), "oauth")
     };
 
@@ -2947,7 +2958,8 @@ async fn exchange_windsurf_tokens(
         )
         .await
         {
-            if let Some(auth_token) = extract_json_path(&auth_res, &[&["authToken"], &["auth_token"]])
+            if let Some(auth_token) =
+                extract_json_path(&auth_res, &[&["authToken"], &["auth_token"]])
             {
                 if let Ok(user_res) = windsurf_seat_request(
                     client,
@@ -2988,7 +3000,10 @@ async fn fetch_zed_authenticated_user(
     let mut req = client
         .get(format!("{}/client/users/me", ZED_CLOUD_BASE_URL))
         .header(header::ACCEPT, "application/json")
-        .header(header::AUTHORIZATION, format!("{} {}", user_id, access_token));
+        .header(
+            header::AUTHORIZATION,
+            format!("{} {}", user_id, access_token),
+        );
     if let Some(sid) = system_id {
         if !sid.trim().is_empty() {
             req = req.header("x-zed-system-id", sid.trim());
@@ -3039,7 +3054,10 @@ fn normalize_zed_org_id(val: Option<&Value>) -> String {
     }
 }
 
-fn resolve_zed_organization_id(psd: Option<&Map<String, Value>>, user_info: Option<&Value>) -> String {
+fn resolve_zed_organization_id(
+    psd: Option<&Map<String, Value>>,
+    user_info: Option<&Value>,
+) -> String {
     if let Some(m) = psd {
         let explicit = normalize_zed_org_id(
             m.get("organizationId")
@@ -3132,15 +3150,12 @@ async fn fetch_kiro_profile_arn(client: &reqwest::Client, access_token: &str) ->
         return None;
     }
     let data: Value = resp.json().await.ok()?;
-    data.get("profiles")?
-        .as_array()?
-        .iter()
-        .find_map(|p| {
-            p.get("arn")
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
+    data.get("profiles")?.as_array()?.iter().find_map(|p| {
+        p.get("arn")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    })
 }
 
 async fn request_device_code(
@@ -3151,7 +3166,10 @@ async fn request_device_code(
 ) -> Result<Value, String> {
     let canon = canonical_provider(provider);
     if provider_flow_type(canon)? != "device_code" {
-        return Err(format!("Provider {} does not support device code flow", provider));
+        return Err(format!(
+            "Provider {} does not support device code flow",
+            provider
+        ));
     }
 
     match canon {
@@ -3270,7 +3288,9 @@ async fn request_device_code(
                 .get("verification_uri_complete")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("{}?user_code={}", KIMI_AUTHORIZE_DEVICE_URL, user_code));
+                .unwrap_or_else(|| {
+                    format!("{}?user_code={}", KIMI_AUTHORIZE_DEVICE_URL, user_code)
+                });
             Ok(json!({
                 "device_code": data.get("device_code"),
                 "user_code": user_code,
@@ -3390,7 +3410,11 @@ async fn request_device_code(
                 .append_pair("challenge_method", "S256")
                 .append_pair("machine_id", &machine_id)
                 .append_pair("nonce", &nonce);
-            let short_code: String = nonce.chars().take(8).collect::<String>().to_ascii_uppercase();
+            let short_code: String = nonce
+                .chars()
+                .take(8)
+                .collect::<String>()
+                .to_ascii_uppercase();
             Ok(json!({
                 "device_code": nonce,
                 "user_code": short_code,
@@ -3424,7 +3448,10 @@ async fn request_device_code(
             };
 
             let reg_res = client
-                .post(format!("https://oidc.{}.amazonaws.com/client/register", region))
+                .post(format!(
+                    "https://oidc.{}.amazonaws.com/client/register",
+                    region
+                ))
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::ACCEPT, "application/json")
                 .json(&json!({
@@ -3604,16 +3631,18 @@ async fn request_device_code(
                 .and_then(|v| v.as_i64())
                 .filter(|&v| v > 0)
                 .or_else(|| {
-                    body.get("expired_in").and_then(|v| v.as_i64()).and_then(|v| {
-                        if v <= 0 {
-                            None
-                        } else if v < 1_000_000_000_000 {
-                            Some(v)
-                        } else {
-                            let now_ms = chrono::Utc::now().timestamp_millis();
-                            Some(((v - now_ms + 999) / 1000).max(1))
-                        }
-                    })
+                    body.get("expired_in")
+                        .and_then(|v| v.as_i64())
+                        .and_then(|v| {
+                            if v <= 0 {
+                                None
+                            } else if v < 1_000_000_000_000 {
+                                Some(v)
+                            } else {
+                                let now_ms = chrono::Utc::now().timestamp_millis();
+                                Some(((v - now_ms + 999) / 1000).max(1))
+                            }
+                        })
                 })
                 .unwrap_or(600);
             let interval = body
@@ -3665,11 +3694,7 @@ fn glm_relative_seconds(val: Option<&Value>) -> Option<i64> {
         raw * 1000
     };
     let secs = (ms - chrono::Utc::now().timestamp_millis()) / 1000;
-    if secs > 0 {
-        Some(secs)
-    } else {
-        None
-    }
+    if secs > 0 { Some(secs) } else { None }
 }
 
 async fn glm_fetch_business_json(
@@ -3728,7 +3753,10 @@ async fn poll_for_token(
 ) -> Result<Value, String> {
     let canon = canonical_provider(provider);
     if provider_flow_type(canon)? != "device_code" {
-        return Err(format!("Provider {} does not support device code flow", provider));
+        return Err(format!(
+            "Provider {} does not support device code flow",
+            provider
+        ));
     }
 
     match canon {
@@ -3747,8 +3775,9 @@ async fn poll_for_token(
                 .map_err(|e| format!("GitHub poll failed: {}", e))?;
             let ok = resp.status().is_success();
             let text = resp.text().await.unwrap_or_default();
-            let data: Value = serde_json::from_str(&text)
-                .unwrap_or_else(|_| json!({ "error": "invalid_response", "error_description": text }));
+            let data: Value = serde_json::from_str(&text).unwrap_or_else(
+                |_| json!({ "error": "invalid_response", "error_description": text }),
+            );
             if !ok {
                 return Ok(json!({
                     "success": false,
@@ -3757,7 +3786,10 @@ async fn poll_for_token(
                 }));
             }
             let Some(access_token) = data.get("access_token").and_then(|v| v.as_str()) else {
-                let err = data.get("error").and_then(|v| v.as_str()).unwrap_or("no_access_token");
+                let err = data
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("no_access_token");
                 return Ok(json!({
                     "success": false,
                     "error": err,
@@ -3832,8 +3864,9 @@ async fn poll_for_token(
                 .map_err(|e| format!("Grok CLI poll failed: {}", e))?;
             let status_ok = resp.status().is_success();
             let text = resp.text().await.unwrap_or_default();
-            let data: Value = serde_json::from_str(&text)
-                .unwrap_or_else(|_| json!({ "error": "invalid_response", "error_description": text }));
+            let data: Value = serde_json::from_str(&text).unwrap_or_else(
+                |_| json!({ "error": "invalid_response", "error_description": text }),
+            );
             let err_str = data.get("error").and_then(|v| v.as_str()).unwrap_or("");
             let pending = err_str == "authorization_pending" || err_str == "slow_down";
             if !status_ok && !pending {
@@ -3934,8 +3967,9 @@ async fn poll_for_token(
                 .map_err(|e| format!("Muse poll failed: {}", e))?;
             let status_ok = resp.status().is_success();
             let text = resp.text().await.unwrap_or_default();
-            let data: Value = serde_json::from_str(&text)
-                .unwrap_or_else(|_| json!({ "error": "invalid_response", "error_description": text }));
+            let data: Value = serde_json::from_str(&text).unwrap_or_else(
+                |_| json!({ "error": "invalid_response", "error_description": text }),
+            );
             let err_str = data.get("error").and_then(|v| v.as_str()).unwrap_or("");
             let pending = err_str == "authorization_pending" || err_str == "slow_down";
             if !status_ok && !pending {
@@ -4086,8 +4120,9 @@ async fn poll_for_token(
                 .map_err(|e| format!("Nous poll failed: {}", e))?;
             let status_ok = resp.status().is_success();
             let text = resp.text().await.unwrap_or_default();
-            let data: Value = serde_json::from_str(&text)
-                .unwrap_or_else(|_| json!({ "error": "invalid_response", "error_description": text }));
+            let data: Value = serde_json::from_str(&text).unwrap_or_else(
+                |_| json!({ "error": "invalid_response", "error_description": text }),
+            );
             let err_str = data.get("error").and_then(|v| v.as_str()).unwrap_or("");
             let pending = err_str == "authorization_pending" || err_str == "slow_down";
             if !status_ok && !pending {
@@ -4125,7 +4160,10 @@ async fn poll_for_token(
                 .and_then(|v| v.as_str())
                 .unwrap_or(access_token);
             let mut psd = Map::new();
-            psd.insert("inferenceBaseUrl".to_string(), json!(NOUS_INFERENCE_BASE_URL));
+            psd.insert(
+                "inferenceBaseUrl".to_string(),
+                json!(NOUS_INFERENCE_BASE_URL),
+            );
             if let Some(ref ak) = agent_key_res {
                 if let Some(id) = ak.get("key_id").and_then(|v| v.as_str()) {
                     psd.insert("agentKeyId".to_string(), json!(id));
@@ -4214,16 +4252,24 @@ async fn poll_for_token(
                 .map_err(|e| format!("KiloCode poll failed: {}", e))?;
             let status = resp.status();
             if status == StatusCode::ACCEPTED {
-                return Ok(json!({ "success": false, "error": "authorization_pending", "pending": true }));
+                return Ok(
+                    json!({ "success": false, "error": "authorization_pending", "pending": true }),
+                );
             }
             if status == StatusCode::FORBIDDEN {
-                return Ok(json!({ "success": false, "error": "access_denied", "errorDescription": "Authorization denied by user" }));
+                return Ok(
+                    json!({ "success": false, "error": "access_denied", "errorDescription": "Authorization denied by user" }),
+                );
             }
             if status == StatusCode::GONE {
-                return Ok(json!({ "success": false, "error": "expired_token", "errorDescription": "Authorization code expired" }));
+                return Ok(
+                    json!({ "success": false, "error": "expired_token", "errorDescription": "Authorization code expired" }),
+                );
             }
             if !status.is_success() {
-                return Ok(json!({ "success": false, "error": "poll_failed", "errorDescription": format!("Poll failed: {}", status.as_u16()) }));
+                return Ok(
+                    json!({ "success": false, "error": "poll_failed", "errorDescription": format!("Poll failed: {}", status.as_u16()) }),
+                );
             }
             let data: Value = resp.json().await.unwrap_or(json!({}));
             if data.get("status").and_then(|v| v.as_str()) == Some("approved") {
@@ -4235,18 +4281,16 @@ async fn poll_for_token(
                         .send()
                         .await
                     {
-                        Ok(r) if r.status().is_success() => r
-                            .json::<Value>()
-                            .await
-                            .ok()
-                            .and_then(|p| {
+                        Ok(r) if r.status().is_success() => {
+                            r.json::<Value>().await.ok().and_then(|p| {
                                 p.get("organizations")?
                                     .as_array()?
                                     .first()?
                                     .get("id")
                                     .and_then(|v| v.as_str())
                                     .map(|s| s.to_string())
-                            }),
+                            })
+                        }
                         _ => None,
                     };
                     let mut tokens = json!({
@@ -4256,10 +4300,10 @@ async fn poll_for_token(
                         "email": data.get("userEmail").and_then(|v| v.as_str()),
                     });
                     if let Some(oid) = org_id {
-                        tokens.as_object_mut().unwrap().insert(
-                            "providerSpecificData".to_string(),
-                            json!({ "orgId": oid }),
-                        );
+                        tokens
+                            .as_object_mut()
+                            .unwrap()
+                            .insert("providerSpecificData".to_string(), json!({ "orgId": oid }));
                     }
                     return Ok(json!({ "success": true, "tokens": tokens }));
                 }
@@ -4268,9 +4312,17 @@ async fn poll_for_token(
         }
         "codebuddy-cn" | "codebuddy-intl" => {
             let (token_url, domain, ua) = if canon == "codebuddy-cn" {
-                (CODEBUDDY_CN_TOKEN_URL, "copilot.tencent.com", CODEBUDDY_CN_UA)
+                (
+                    CODEBUDDY_CN_TOKEN_URL,
+                    "copilot.tencent.com",
+                    CODEBUDDY_CN_UA,
+                )
             } else {
-                (CODEBUDDY_INTL_TOKEN_URL, "www.codebuddy.ai", CODEBUDDY_INTL_UA)
+                (
+                    CODEBUDDY_INTL_TOKEN_URL,
+                    "www.codebuddy.ai",
+                    CODEBUDDY_INTL_UA,
+                )
             };
             let mut u = url::Url::parse(token_url).unwrap();
             u.query_pairs_mut().append_pair("state", device_code);
@@ -4313,7 +4365,9 @@ async fn poll_for_token(
                 }
             }
             if code == Some(11217) {
-                return Ok(json!({ "success": false, "error": "authorization_pending", "pending": true }));
+                return Ok(
+                    json!({ "success": false, "error": "authorization_pending", "pending": true }),
+                );
             }
             Ok(json!({
                 "success": false,
@@ -4357,7 +4411,9 @@ async fn poll_for_token(
             };
             let st = resp.status();
             if st == StatusCode::ACCEPTED || st == StatusCode::NOT_FOUND {
-                return Ok(json!({ "success": false, "error": "authorization_pending", "pending": true }));
+                return Ok(
+                    json!({ "success": false, "error": "authorization_pending", "pending": true }),
+                );
             }
             let text = resp.text().await.unwrap_or_default();
             if !st.is_success() {
@@ -4367,13 +4423,19 @@ async fn poll_for_token(
                         msg = format!("Qoder device token poll failed: {}", m);
                     }
                 }
-                return Ok(json!({ "success": false, "error": "poll_failed", "errorDescription": msg }));
+                return Ok(
+                    json!({ "success": false, "error": "poll_failed", "errorDescription": msg }),
+                );
             }
             let Ok(body) = serde_json::from_str::<Value>(&text) else {
-                return Ok(json!({ "success": false, "error": "poll_failed", "errorDescription": "Qoder device token poll: invalid JSON response" }));
+                return Ok(
+                    json!({ "success": false, "error": "poll_failed", "errorDescription": "Qoder device token poll: invalid JSON response" }),
+                );
             };
             let Some(access_token) = body.get("token").and_then(|v| v.as_str()) else {
-                return Ok(json!({ "success": false, "error": "poll_failed", "errorDescription": "Qoder device token poll returned 200 but no token" }));
+                return Ok(
+                    json!({ "success": false, "error": "poll_failed", "errorDescription": "Qoder device token poll returned 200 but no token" }),
+                );
             };
 
             let (name, raw_email, org_id) = match client
@@ -4475,8 +4537,9 @@ async fn poll_for_token(
                 .await
                 .map_err(|e| format!("Kiro poll failed: {}", e))?;
             let text = resp.text().await.unwrap_or_default();
-            let data: Value = serde_json::from_str(&text)
-                .unwrap_or_else(|_| json!({ "error": "invalid_response", "error_description": text }));
+            let data: Value = serde_json::from_str(&text).unwrap_or_else(
+                |_| json!({ "error": "invalid_response", "error_description": text }),
+            );
 
             if let Some(access_token) = data.get("accessToken").and_then(|v| v.as_str()) {
                 let mut profile_arn = data
@@ -4538,7 +4601,11 @@ async fn poll_for_token(
             };
 
             let resp = client
-                .get(format!("{}/{}", GLM_CLI_POLL_URL, encode_uri_component(device_code)))
+                .get(format!(
+                    "{}/{}",
+                    GLM_CLI_POLL_URL,
+                    encode_uri_component(device_code)
+                ))
                 .bearer_auth(poll_token)
                 .timeout(Duration::from_secs(20))
                 .send()
@@ -4562,7 +4629,9 @@ async fn poll_for_token(
             let data = payload.get("data").cloned().unwrap_or(json!({}));
             let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("");
             if status == "pending" {
-                return Ok(json!({ "success": false, "error": "authorization_pending", "pending": true }));
+                return Ok(
+                    json!({ "success": false, "error": "authorization_pending", "pending": true }),
+                );
             }
             if status == "failed" {
                 return Ok(json!({
@@ -4614,7 +4683,9 @@ async fn poll_for_token(
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Z.ai business login response is missing access_token".to_string())?;
+                .ok_or_else(|| {
+                    "Z.ai business login response is missing access_token".to_string()
+                })?;
 
             let customer_info = glm_fetch_business_json(
                 client,
@@ -4625,24 +4696,17 @@ async fn poll_for_token(
             )
             .await?;
 
-            let (org_id, proj_id) = pick_glm_org_and_project(&customer_info)
-                .ok_or_else(|| {
-                    "Unable to resolve Z.ai organization and project for the coding plan"
-                        .to_string()
-                })?;
+            let (org_id, proj_id) = pick_glm_org_and_project(&customer_info).ok_or_else(|| {
+                "Unable to resolve Z.ai organization and project for the coding plan".to_string()
+            })?;
 
             let list_url = format!(
                 "{}/api/biz/v1/organization/{}/projects/{}/api_keys",
                 GLM_API_BASE_URL, org_id, proj_id
             );
-            let keys = glm_fetch_business_json(
-                client,
-                &list_url,
-                Some(&business_token),
-                None,
-                "api keys",
-            )
-            .await?;
+            let keys =
+                glm_fetch_business_json(client, &list_url, Some(&business_token), None, "api keys")
+                    .await?;
             let mut key_entry = keys
                 .as_array()
                 .and_then(|arr| {
@@ -4757,18 +4821,24 @@ async fn poll_for_token(
             let text = resp.text().await.unwrap_or_default();
             let body: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
 
-            if let Some(status) = body.get("status").and_then(|v| v.as_str()).map(|s| s.trim()) {
+            if let Some(status) = body
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+            {
                 if !status.is_empty() {
                     let err = match status {
                         "pending" => "authorization_pending",
                         "slow_down" => "slow_down",
                         "denied" | "access_denied" => "access_denied",
                         "expired" | "expired_token" => "expired_token",
-                        other => return Ok(json!({
-                            "success": false,
-                            "error": format!("unexpected_status:{}", other),
-                            "pending": false,
-                        })),
+                        other => {
+                            return Ok(json!({
+                                "success": false,
+                                "error": format!("unexpected_status:{}", other),
+                                "pending": false,
+                            }));
+                        }
                     };
                     return Ok(json!({
                         "success": false,
@@ -4777,7 +4847,11 @@ async fn poll_for_token(
                     }));
                 }
             }
-            if let Some(err) = body.get("error").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(err) = body
+                .get("error")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
                 return Ok(json!({
                     "success": false,
                     "error": err,
@@ -4791,7 +4865,9 @@ async fn poll_for_token(
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
             else {
-                return Ok(json!({ "success": false, "error": "no_access_token", "pending": false }));
+                return Ok(
+                    json!({ "success": false, "error": "no_access_token", "pending": false }),
+                );
             };
 
             let expires_in = body
@@ -4996,12 +5072,9 @@ async fn start_fixed_oauth_proxy(
                 &runtime().codex_sessions
             };
 
-            let session = st.as_ref().and_then(|s| {
-                sessions_lock
-                    .lock()
-                    .ok()
-                    .and_then(|m| m.get(s).cloned())
-            });
+            let session = st
+                .as_ref()
+                .and_then(|s| sessions_lock.lock().ok().and_then(|m| m.get(s).cloned()));
 
             if let (Some(st_key), Some(sess)) = (st.as_ref(), session) {
                 let res: Result<(String, Option<String>), String> = async {
@@ -5587,9 +5660,7 @@ pub fn extract_cursor_tokens_from_sqlite(
 
     if allow_fuzzy && (access_token.is_none() || machine_id.is_none()) {
         let fuzzy_lookup = |needles: &[&str]| -> Option<String> {
-            let mut stmt = conn
-                .prepare("SELECT key, value FROM itemTable")
-                .ok()?;
+            let mut stmt = conn.prepare("SELECT key, value FROM itemTable").ok()?;
             let rows = stmt
                 .query_map([], |row| {
                     let k: String = row.get(0)?;
@@ -5623,7 +5694,9 @@ pub fn cursor_auto_import_from_home(home: &Path) -> (StatusCode, Value) {
     let candidates: Vec<PathBuf> = if os == "macos" {
         vec![
             home.join("Library/Application Support/Cursor/User/globalStorage/state.vscdb"),
-            home.join("Library/Application Support/Cursor - Insiders/User/globalStorage/state.vscdb"),
+            home.join(
+                "Library/Application Support/Cursor - Insiders/User/globalStorage/state.vscdb",
+            ),
         ]
     } else if os == "windows" {
         let app_data = std::env::var_os("APPDATA")
@@ -5856,7 +5929,9 @@ pub fn read_desktop_pass_token_from_home(
     let src = if cfg!(windows) {
         home.join("AppData/Roaming/Xiaomi MiMo/Partitions/xiaomi-account/Network/Cookies")
     } else if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/Xiaomi MiMo/Partitions/xiaomi-account/Network/Cookies")
+        home.join(
+            "Library/Application Support/Xiaomi MiMo/Partitions/xiaomi-account/Network/Cookies",
+        )
     } else {
         home.join(".config/Xiaomi MiMo/Partitions/xiaomi-account/Network/Cookies")
     };
@@ -6124,7 +6199,9 @@ async fn read_zed_keyring_credentials(credentials_url: &str) -> Result<(String, 
         let items = parse_secret_tool_search(&merged);
         if let Some((_, Some(uid), Some(sec))) = items
             .iter()
-            .find(|(lbl, u, s)| lbl.as_deref() == Some(ZED_KEYRING_LABEL) && u.is_some() && s.is_some())
+            .find(|(lbl, u, s)| {
+                lbl.as_deref() == Some(ZED_KEYRING_LABEL) && u.is_some() && s.is_some()
+            })
             .or_else(|| items.iter().find(|(_, u, s)| u.is_some() && s.is_some()))
             .cloned()
         {
@@ -6139,7 +6216,10 @@ async fn read_zed_keyring_credentials(credentials_url: &str) -> Result<(String, 
             .map_err(|e| e.to_string())?;
         let token = String::from_utf8_lossy(&lookup.stdout).trim().to_string();
         if token.is_empty() {
-            return Err("Zed IDE session not found in the system keyring. Sign in to Zed, then retry.".to_string());
+            return Err(
+                "Zed IDE session not found in the system keyring. Sign in to Zed, then retry."
+                    .to_string(),
+            );
         }
         let uid = items
             .into_iter()
@@ -6199,7 +6279,12 @@ async fn detect_ide_installed(provider: &str) -> (bool, Option<String>) {
     let os = std::env::consts::OS;
     let paths: Vec<&str> = match (provider, os) {
         ("trae", "macos") => vec!["/Applications/Trae.app"],
-        ("trae", "linux") => vec!["/usr/bin/trae", "/usr/local/bin/trae", "/opt/trae", "/opt/Trae"],
+        ("trae", "linux") => vec![
+            "/usr/bin/trae",
+            "/usr/local/bin/trae",
+            "/opt/trae",
+            "/opt/Trae",
+        ],
         ("windsurf", "macos") => vec!["/Applications/Windsurf.app"],
         ("windsurf", "linux") => vec![
             "/usr/bin/windsurf",
@@ -6242,7 +6327,9 @@ fn resolve_mcode_data_dir(override_dir: Option<&str>) -> PathBuf {
     resolve_home_dir().join(".minimax")
 }
 
-fn resolve_mcode_lease_paths(data_dir: &Path) -> Result<(PathBuf, PathBuf), (&'static str, String)> {
+fn resolve_mcode_lease_paths(
+    data_dir: &Path,
+) -> Result<(PathBuf, PathBuf), (&'static str, String)> {
     if !data_dir.is_absolute() {
         return Err((
             "INVALID_REQUEST",
@@ -6296,7 +6383,10 @@ async fn send_mcode_lease_request(
     let json_bytes = serde_json::to_vec(&payload)
         .map_err(|e| ("INVALID_REQUEST", format!("JSON encode error: {}", e)))?;
     if json_bytes.is_empty() || json_bytes.len() > MCODE_MAX_FRAME_BYTES {
-        return Err(("INVALID_REQUEST", "Frame payload out of bounds.".to_string()));
+        return Err((
+            "INVALID_REQUEST",
+            "Frame payload out of bounds.".to_string(),
+        ));
     }
 
     let mut frame = Vec::with_capacity(4 + json_bytes.len());
@@ -6323,10 +6413,12 @@ async fn send_mcode_lease_request(
                 .await
                 .map_err(|e| ("BROKER_UNAVAILABLE", format!("Broker write error: {}", e)))?;
             let mut len_buf = [0u8; 4];
-            stream
-                .read_exact(&mut len_buf)
-                .await
-                .map_err(|_| ("BROKER_UNAVAILABLE", "Broker closed the connection early.".to_string()))?;
+            stream.read_exact(&mut len_buf).await.map_err(|_| {
+                (
+                    "BROKER_UNAVAILABLE",
+                    "Broker closed the connection early.".to_string(),
+                )
+            })?;
             let len = u32::from_be_bytes(len_buf) as usize;
             if len == 0 || len > MCODE_MAX_FRAME_BYTES {
                 return Err((
@@ -6335,12 +6427,18 @@ async fn send_mcode_lease_request(
                 ));
             }
             let mut body_buf = vec![0u8; len];
-            stream
-                .read_exact(&mut body_buf)
-                .await
-                .map_err(|_| ("BROKER_UNAVAILABLE", "Broker closed the connection early.".to_string()))?;
-            let resp: Value = serde_json::from_slice(&body_buf)
-                .map_err(|_| ("PROTOCOL_MISMATCH", "Broker sent a non-JSON frame.".to_string()))?;
+            stream.read_exact(&mut body_buf).await.map_err(|_| {
+                (
+                    "BROKER_UNAVAILABLE",
+                    "Broker closed the connection early.".to_string(),
+                )
+            })?;
+            let resp: Value = serde_json::from_slice(&body_buf).map_err(|_| {
+                (
+                    "PROTOCOL_MISMATCH",
+                    "Broker sent a non-JSON frame.".to_string(),
+                )
+            })?;
             if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
                 let code = resp
                     .get("error")
@@ -6355,7 +6453,10 @@ async fn send_mcode_lease_request(
                     "INVALID_REQUEST" => "INVALID_REQUEST",
                     _ => "INTERNAL_ERROR",
                 };
-                return Err((static_code, format!("Desktop authentication error: {}", static_code)));
+                return Err((
+                    static_code,
+                    format!("Desktop authentication error: {}", static_code),
+                ));
             }
             Ok(resp.get("result").cloned().unwrap_or(json!({})))
         };
@@ -6414,7 +6515,14 @@ fn encode_mimo_session_cookie(sess: &MimoLoginSession) -> String {
     let entries: Vec<[&str; 4]> = sess
         .jar
         .values()
-        .map(|c| [c.name.as_str(), c.value.as_str(), c.domain.as_str(), c.path.as_str()])
+        .map(|c| {
+            [
+                c.name.as_str(),
+                c.value.as_str(),
+                c.domain.as_str(),
+                c.path.as_str(),
+            ]
+        })
         .collect();
     let mut payload = json!({
         "s": sess.state,
@@ -6469,10 +6577,7 @@ fn decode_mimo_session_cookie(raw_val: &str) -> Option<MimoLoginSession> {
     }
 
     let state = payload.get("s")?.as_str()?.to_string();
-    let region_raw = payload
-        .get("r")
-        .and_then(|v| v.as_str())
-        .unwrap_or("sgp");
+    let region_raw = payload.get("r").and_then(|v| v.as_str()).unwrap_or("sgp");
     let region = match region_raw {
         "cn" | "sgp" | "ams" | "ru" | "in" => region_raw.to_string(),
         _ => "sgp".to_string(),
@@ -6581,7 +6686,9 @@ fn absorb_mimo_set_cookies(sess: &mut MimoLoginSession, resp: &reqwest::Response
     }
 }
 
-fn read_mimo_session_identity(sess: &MimoLoginSession) -> Option<(String, Option<String>, Option<String>)> {
+fn read_mimo_session_identity(
+    sess: &MimoLoginSession,
+) -> Option<(String, Option<String>, Option<String>)> {
     let pick = |name: &str| -> Option<String> {
         sess.jar.values().find_map(|c| {
             let d = c.domain.trim_start_matches('.').to_ascii_lowercase();
@@ -6683,7 +6790,12 @@ pub async fn codex_bulk_import_handler(
     }
     let parsed: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, &format!("Invalid JSON body: {}", e)),
+        Err(e) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                &format!("Invalid JSON body: {}", e),
+            );
+        }
     };
 
     let accounts: Vec<Value> = match parsed {
@@ -6733,9 +6845,7 @@ pub async fn codex_bulk_import_handler(
             let needs_acct = !psd.contains_key("chatgptAccountId");
             let needs_plan = !psd.contains_key("chatgptPlanType");
             if needs_email || needs_acct || needs_plan {
-                let info = extract_codex_account_info(
-                    id_token.as_deref().unwrap_or(&access_token),
-                );
+                let info = extract_codex_account_info(id_token.as_deref().unwrap_or(&access_token));
                 if needs_email {
                     email = info.email;
                 }
@@ -6976,7 +7086,11 @@ pub async fn commandcode_auto_import_handler(
     }
     let home = resolve_home_dir();
     let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
-    Json(commandcode_auto_import_from_home(&home, app_data.as_deref())).into_response()
+    Json(commandcode_auto_import_from_home(
+        &home,
+        app_data.as_deref(),
+    ))
+    .into_response()
 }
 
 // 4. GET /api/oauth/cursor/auto-import
@@ -7236,7 +7350,12 @@ pub async fn grok_cli_bulk_import_handler(
     }
     let parsed: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, &format!("Invalid JSON body: {}", e)),
+        Err(e) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                &format!("Invalid JSON body: {}", e),
+            );
+        }
     };
 
     let accounts: Vec<Value> = match parsed {
@@ -7312,10 +7431,7 @@ pub async fn grok_cli_bulk_import_handler(
             if let Some(ref em) = email {
                 psd.insert("email".to_string(), json!(em));
             }
-            if let Some(extra_psd) = obj
-                .get("providerSpecificData")
-                .and_then(|v| v.as_object())
-            {
+            if let Some(extra_psd) = obj.get("providerSpecificData").and_then(|v| v.as_object()) {
                 for (k, v) in extra_psd {
                     psd.insert(k.clone(), v.clone());
                 }
@@ -7406,10 +7522,7 @@ pub async fn iflow_cookie_handler(
     if !get_res.status().is_success() {
         let st = get_res.status();
         let err_txt = get_res.text().await.unwrap_or_default();
-        return json_error(
-            st,
-            &format!("Failed to fetch API key info: {}", err_txt),
-        );
+        return json_error(st, &format!("Failed to fetch API key info: {}", err_txt));
     }
     let get_result: Value = match get_res.json().await {
         Ok(v) => v,
@@ -7456,10 +7569,7 @@ pub async fn iflow_cookie_handler(
     if !post_res.status().is_success() {
         let st = post_res.status();
         let err_txt = post_res.text().await.unwrap_or_default();
-        return json_error(
-            st,
-            &format!("Failed to refresh API key: {}", err_txt),
-        );
+        return json_error(st, &format!("Failed to refresh API key: {}", err_txt));
     }
     let post_result: Value = match post_res.json().await {
         Ok(v) => v,
@@ -7560,10 +7670,16 @@ pub async fn kiro_api_key_handler(
         .filter(|s| !s.is_empty())
         .unwrap_or("us-east-1");
     if assert_valid_aws_region(region).is_err() {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "API key validation failed");
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "API key validation failed",
+        );
     }
 
-    let endpoint = format!("https://q.{}.amazonaws.com/ListAvailableModels?origin=AI_EDITOR", region);
+    let endpoint = format!(
+        "https://q.{}.amazonaws.com/ListAvailableModels?origin=AI_EDITOR",
+        region
+    );
     let ok = match state
         .proxy
         .client()
@@ -7581,13 +7697,20 @@ pub async fn kiro_api_key_handler(
             .json::<Value>()
             .await
             .ok()
-            .and_then(|d| d.get("models").and_then(|m| m.as_array()).map(|a| !a.is_empty()))
+            .and_then(|d| {
+                d.get("models")
+                    .and_then(|m| m.as_array())
+                    .map(|a| !a.is_empty())
+            })
             .unwrap_or(false),
         _ => false,
     };
 
     if !ok {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "API key validation failed");
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "API key validation failed",
+        );
     }
 
     let email = extract_email_from_jwt(trimmed);
@@ -7619,7 +7742,10 @@ pub async fn kiro_api_key_handler(
             }
         }))
         .into_response(),
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "API key validation failed"),
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "API key validation failed",
+        ),
     }
 }
 
@@ -7888,18 +8014,12 @@ pub async fn kiro_social_exchange_handler(
     if let Err(resp) = verify_internal_auth(&headers, &state.config.jwt_secret, &state.db) {
         return resp;
     }
-    let code = body
-        .get("code")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let code = body.get("code").and_then(|v| v.as_str()).unwrap_or("");
     let code_verifier = body
         .get("codeVerifier")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let provider = body
-        .get("provider")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let provider = body.get("provider").and_then(|v| v.as_str()).unwrap_or("");
     if code.is_empty() || code_verifier.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "Missing required fields");
     }
@@ -8004,9 +8124,7 @@ pub async fn xiaomi_mimo_api_key_handler(
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let uid = body
-        .get("uid")
-        .and_then(json_value_as_string);
+    let uid = body.get("uid").and_then(json_value_as_string);
     let base_url = body
         .get("baseUrl")
         .and_then(|v| v.as_str())
@@ -8018,12 +8136,8 @@ pub async fn xiaomi_mimo_api_key_handler(
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty());
-    let mimo_user_id = body
-        .get("mimoUserId")
-        .and_then(json_value_as_string);
-    let mimo_c_user_id = body
-        .get("mimoCUserId")
-        .and_then(json_value_as_string);
+    let mimo_user_id = body.get("mimoUserId").and_then(json_value_as_string);
+    let mimo_c_user_id = body.get("mimoCUserId").and_then(json_value_as_string);
     let norm_region = body
         .get("region")
         .and_then(|v| v.as_str())
@@ -8174,11 +8288,18 @@ pub async fn xiaomi_mimo_api_key_handler(
 
     let email = uid.as_ref().map(|u| format!("{}@xiaomi", u));
     let display_name = match &uid {
-        Some(u) => format!("Xiaomi {}{}", u, if session_only { " (Session)" } else { "" }),
+        Some(u) => format!(
+            "Xiaomi {}{}",
+            u,
+            if session_only { " (Session)" } else { "" }
+        ),
         None => "Xiaomi MiMo".to_string(),
     };
     let mut psd = Map::new();
-    psd.insert("uid".to_string(), uid.map(Value::String).unwrap_or(Value::Null));
+    psd.insert(
+        "uid".to_string(),
+        uid.map(Value::String).unwrap_or(Value::Null),
+    );
     psd.insert("baseUrl".to_string(), json!(base_url));
     psd.insert(
         "authMethod".to_string(),
@@ -8186,7 +8307,11 @@ pub async fn xiaomi_mimo_api_key_handler(
     );
     psd.insert(
         "provider".to_string(),
-        json!(if session_only { "Session Login" } else { "API Key" }),
+        json!(if session_only {
+            "Session Login"
+        } else {
+            "API Key"
+        }),
     );
     psd.insert(
         "region".to_string(),
@@ -8256,7 +8381,11 @@ pub async fn xiaomi_mimo_auto_import_handler(
     }
     let home = resolve_home_dir();
     let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
-    Json(xiaomi_mimo_auto_import_from_home(&home, app_data.as_deref())).into_response()
+    Json(xiaomi_mimo_auto_import_from_home(
+        &home,
+        app_data.as_deref(),
+    ))
+    .into_response()
 }
 
 // 17. POST /api/oauth/xiaomi-mimo/login/start
@@ -8363,9 +8492,7 @@ pub async fn xiaomi_mimo_login_start_handler(
     };
 
     let base_acct = url::Url::parse("https://account.xiaomi.com").unwrap();
-    let page_url = base_acct
-        .join(&page_loc)
-        .unwrap_or(base_acct);
+    let page_url = base_acct.join(&page_loc).unwrap_or(base_acct);
     let proto = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
@@ -8571,7 +8698,11 @@ pub async fn zed_import_handler(
         Ok(conn) => {
             let dn = serde_json::from_str::<Value>(&conn.raw_data)
                 .ok()
-                .and_then(|v| v.get("displayName").and_then(|d| d.as_str()).map(|s| s.to_string()));
+                .and_then(|v| {
+                    v.get("displayName")
+                        .and_then(|d| d.as_str())
+                        .map(|s| s.to_string())
+                });
             Json(json!({
                 "success": true,
                 "connection": {
@@ -8607,8 +8738,7 @@ pub async fn oauth_dynamic_get_handler(
                     .cloned()
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(uuid_v4);
-                let proxy_res =
-                    start_dynamic_callback_proxy("xiaomi-mimo", 0, state.clone()).await;
+                let proxy_res = start_dynamic_callback_proxy("xiaomi-mimo", 0, state.clone()).await;
                 if proxy_res.get("success").and_then(|v| v.as_bool()) != Some(true) {
                     let reason = proxy_res
                         .get("reason")
@@ -8650,11 +8780,9 @@ pub async fn oauth_dynamic_get_handler(
                 );
                 let key_name = format!("9router-xmd-{}", &hex_encode(mid_digest.as_ref())[..8]);
 
-                let mut auth_u = url::Url::parse(&format!(
-                    "{}/authorize",
-                    platform_url.trim_end_matches('/')
-                ))
-                .unwrap();
+                let mut auth_u =
+                    url::Url::parse(&format!("{}/authorize", platform_url.trim_end_matches('/')))
+                        .unwrap();
                 auth_u
                     .query_pairs_mut()
                     .append_pair("pk", &pub_key)
@@ -8769,15 +8897,11 @@ pub async fn oauth_dynamic_get_handler(
             };
             match provider.as_str() {
                 "xiaomi-mimo" => {
-                    let sess = runtime()
-                        .xiaomi_sessions
-                        .lock()
-                        .ok()
-                        .and_then(|mut m| {
-                            let ttl = Duration::from_secs(PROXY_IDLE_TIMEOUT_SECS);
-                            m.retain(|_, v| v.created_at.elapsed() < ttl);
-                            m.get(st).cloned()
-                        });
+                    let sess = runtime().xiaomi_sessions.lock().ok().and_then(|mut m| {
+                        let ttl = Duration::from_secs(PROXY_IDLE_TIMEOUT_SECS);
+                        m.retain(|_, v| v.created_at.elapsed() < ttl);
+                        m.get(st).cloned()
+                    });
                     let Some(s) = sess else {
                         return Json(json!({ "status": "unknown" })).into_response();
                     };
@@ -8814,7 +8938,9 @@ pub async fn oauth_dynamic_get_handler(
                     };
                     let sess = lock.lock().ok().and_then(|mut g| {
                         if let Some(s) = g.as_ref() {
-                            if s.created_at.elapsed() >= Duration::from_secs(LONG_PROXY_IDLE_TIMEOUT_SECS) {
+                            if s.created_at.elapsed()
+                                >= Duration::from_secs(LONG_PROXY_IDLE_TIMEOUT_SECS)
+                            {
                                 *g = None;
                                 return None;
                             }
@@ -8894,7 +9020,7 @@ pub async fn oauth_dynamic_get_handler(
                     return json_error(
                         StatusCode::BAD_REQUEST,
                         "Proxy only supported for codex/xai/trae/windsurf/zed/xiaomi-mimo",
-                    )
+                    );
                 }
             }
             Json(json!({ "success": true })).into_response()
@@ -9050,7 +9176,10 @@ pub async fn oauth_dynamic_post_handler(
                 "minValidityMs": MCODE_MAX_MIN_VALIDITY_MS,
             });
             if let Err((code, msg)) = send_mcode_lease_request(&data_dir, req, 10000).await {
-                return (StatusCode::CONFLICT, Json(json!({ "error": msg, "code": code })))
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": msg, "code": code })),
+                )
                     .into_response();
             }
 
@@ -9179,7 +9308,7 @@ pub async fn oauth_dynamic_post_handler(
                     return json_error(
                         StatusCode::BAD_REQUEST,
                         "register-session only supported for trae/windsurf/zed",
-                    )
+                    );
                 }
             };
             Json(json!({ "success": ok })).into_response()
@@ -9201,14 +9330,14 @@ pub async fn oauth_dynamic_post_handler(
                     .lock()
                     .ok()
                     .and_then(|m| m.get(st).cloned());
-                let Some(sess) = sess.as_ref().filter(|s| s.status == "done" && s.access_token.is_some()).cloned()
+                let Some(sess) = sess
+                    .as_ref()
+                    .filter(|s| s.status == "done" && s.access_token.is_some())
+                    .cloned()
                 else {
-                    let msg = sess
-                        .and_then(|s| s.error)
-                        .unwrap_or_else(|| {
-                            "OAuth session not completed. Please restart the login flow."
-                                .to_string()
-                        });
+                    let msg = sess.and_then(|s| s.error).unwrap_or_else(|| {
+                        "OAuth session not completed. Please restart the login flow.".to_string()
+                    });
                     return json_error(StatusCode::BAD_REQUEST, &msg);
                 };
                 let uid = sess.uid;
@@ -9224,7 +9353,10 @@ pub async fn oauth_dynamic_post_handler(
                     .map(|u| format!("Xiaomi {}", u))
                     .unwrap_or_else(|| "Xiaomi MiMo".to_string());
                 let mut psd = Map::new();
-                psd.insert("uid".to_string(), uid.map(Value::String).unwrap_or(Value::Null));
+                psd.insert(
+                    "uid".to_string(),
+                    uid.map(Value::String).unwrap_or(Value::Null),
+                );
                 psd.insert("baseUrl".to_string(), json!(base_url));
                 psd.insert("authMethod".to_string(), json!("oauth"));
                 psd.insert(
@@ -9530,7 +9662,10 @@ pub async fn oauth_dynamic_post_handler(
         }
         "manual-code" => {
             if provider != "xai" {
-                return json_error(StatusCode::BAD_REQUEST, "Manual code only supported for xai");
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Manual code only supported for xai",
+                );
             }
             let code = body
                 .get("code")
@@ -9562,7 +9697,10 @@ pub async fn oauth_dynamic_post_handler(
                     m.remove(st);
                 }
                 stop_proxy_slot(&runtime().xai_proxy);
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Missing xAI authorization code");
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Missing xAI authorization code",
+                );
             }
 
             let res = async {
@@ -9707,11 +9845,11 @@ pub fn oauth_router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use axum::body::Body;
     use axum::http::Request;
-    use ring::agreement;
     use ring::aead::UnboundKey;
+    use ring::agreement;
+    use std::sync::Arc;
     use tower::ServiceExt;
 
     fn make_test_state() -> AppState {
@@ -9803,10 +9941,9 @@ mod tests {
         let eph_pub = eph_priv.compute_public_key().unwrap();
         let peer_pub = agreement::UnparsedPublicKey::new(&agreement::X25519, client_pub_raw);
 
-        let shared_from_ring = agreement::agree_ephemeral(eph_priv, &peer_pub, |key_material| {
-            key_material.to_vec()
-        })
-        .unwrap();
+        let shared_from_ring =
+            agreement::agree_ephemeral(eph_priv, &peer_pub, |key_material| key_material.to_vec())
+                .unwrap();
 
         let mut eph_pub_arr = [0u8; 32];
         eph_pub_arr.copy_from_slice(eph_pub.as_ref());
@@ -9817,7 +9954,9 @@ mod tests {
         let unbound = UnboundKey::new(&AES_256_GCM, derived.as_ref()).unwrap();
         let aead = LessSafeKey::new(unbound);
         let nonce_bytes = [7u8; 12];
-        let mut buf = br#"{"uid":"12345","sk":"sk-mimo-secret","url":"https://api.xiaomimimo.com/v1"}"#.to_vec();
+        let mut buf =
+            br#"{"uid":"12345","sk":"sk-mimo-secret","url":"https://api.xiaomimimo.com/v1"}"#
+                .to_vec();
         let tag = aead
             .seal_in_place_separate_tag(
                 Nonce::assume_unique_for_key(nonce_bytes),
@@ -9852,10 +9991,12 @@ mod tests {
         assert_eq!(tok2, "enc456");
 
         let auth = create_zed_native_auth_data(None, Some(58443), Some("sys-1")).unwrap();
-        assert!(auth["authUrl"]
-            .as_str()
-            .unwrap()
-            .starts_with("https://zed.dev/native_app_signin"));
+        assert!(
+            auth["authUrl"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://zed.dev/native_app_signin")
+        );
         let verifier = auth["privateKeyVerifier"].as_str().unwrap();
         assert!(verifier.starts_with(ZED_PRIVATE_KEY_PREFIX));
     }
@@ -9883,15 +10024,17 @@ mod tests {
             normalized["providerSpecificData"]["scope"],
             "openid offline_access"
         );
-        assert!(normalize_kiro_external_idp_auth(&json!({
-            "access_token": "a",
-            "refresh_token": "r",
-            "client_id": "c",
-            "token_endpoint": "https://evil.example.com/token",
-            "profile_arn": "arn",
-            "scopes": "openid"
-        }))
-        .is_err());
+        assert!(
+            normalize_kiro_external_idp_auth(&json!({
+                "access_token": "a",
+                "refresh_token": "r",
+                "client_id": "c",
+                "token_endpoint": "https://evil.example.com/token",
+                "profile_arn": "arn",
+                "scopes": "openid"
+            }))
+            .is_err()
+        );
     }
 
     #[test]
@@ -9916,8 +10059,11 @@ mod tests {
         let cursor_db = cursor_dir.join("state.vscdb");
         {
             let conn = SqliteConnection::open(&cursor_db).unwrap();
-            conn.execute("CREATE TABLE itemTable (key TEXT PRIMARY KEY, value TEXT)", [])
-                .unwrap();
+            conn.execute(
+                "CREATE TABLE itemTable (key TEXT PRIMARY KEY, value TEXT)",
+                [],
+            )
+            .unwrap();
             conn.execute(
                 "INSERT INTO itemTable VALUES ('cursorAuth/accessToken', '\"tok-cursor-xyz\"')",
                 [],
@@ -10001,8 +10147,11 @@ mod tests {
         std::fs::create_dir_all(&zed_db_dir).unwrap();
         {
             let conn = SqliteConnection::open(zed_db_dir.join("db.sqlite")).unwrap();
-            conn.execute("CREATE TABLE kv_store (key TEXT PRIMARY KEY, value TEXT)", [])
-                .unwrap();
+            conn.execute(
+                "CREATE TABLE kv_store (key TEXT PRIMARY KEY, value TEXT)",
+                [],
+            )
+            .unwrap();
             conn.execute(
                 "INSERT INTO kv_store VALUES ('system_id', 'zed-sys-123')",
                 [],
@@ -10183,7 +10332,11 @@ mod tests {
                 path: "/".to_string(),
             },
         );
-        let cookie_hdr = format!("{}={}", MIMO_SESSION_COOKIE, encode_mimo_session_cookie(&sess));
+        let cookie_hdr = format!(
+            "{}={}",
+            MIMO_SESSION_COOKIE,
+            encode_mimo_session_cookie(&sess)
+        );
         let req = Request::builder()
             .method("GET")
             .uri("/api/oauth/xiaomi-mimo/login/status?state=st-mimo-1")

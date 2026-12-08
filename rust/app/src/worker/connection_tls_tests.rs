@@ -257,8 +257,8 @@ async fn skewed_active_job(master_offset_ms: i64) {
     let mut renewals = 0;
     let mut sequence = 0;
     loop {
-        let receive_by = (Instant::now() + Duration::from_secs(7))
-            .min(started + Duration::from_secs(35));
+        let receive_by =
+            (Instant::now() + Duration::from_secs(7)).min(started + Duration::from_secs(35));
         let message = tokio::time::timeout_at(receive_by, socket.next())
             .await
             .expect("worker completes the renewed job within the bounded test budget")

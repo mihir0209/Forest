@@ -3,7 +3,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use dashmap::DashMap;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 
 use crate::config::NetworkConfig;
@@ -326,7 +326,10 @@ pub fn resolve_azure_deployment(
 
     if let Some(m) = model {
         let trimmed = m.trim();
-        let stripped = if let Some(s) = trimmed.strip_prefix("azure/").or_else(|| trimmed.strip_prefix("AZURE/")) {
+        let stripped = if let Some(s) = trimmed
+            .strip_prefix("azure/")
+            .or_else(|| trimmed.strip_prefix("AZURE/"))
+        {
             s.trim()
         } else {
             trimmed
@@ -374,7 +377,11 @@ pub fn build_azure_chat_completions_url(
     } else if ep.contains("/openai/deployments/") {
         format!("{}/chat/completions", ep)
     } else {
-        format!("{}/openai/deployments/{}/chat/completions", ep, deployment.trim())
+        format!(
+            "{}/openai/deployments/{}/chat/completions",
+            ep,
+            deployment.trim()
+        )
     };
     append_azure_api_version(&base, api_version)
 }
@@ -391,7 +398,8 @@ pub fn is_valid_aws_region(region: &str) -> bool {
     if r.is_empty() || r.len() > 31 {
         return false;
     }
-    r.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    r.chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && !r.starts_with('-')
 }
 
@@ -679,9 +687,7 @@ impl ProxyPoolRotator {
             builder = builder.proxy(p);
         }
 
-        let client = builder
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = builder.build().unwrap_or_else(|_| reqwest::Client::new());
 
         self.client_cache.insert(key, client.clone());
         client
@@ -847,10 +853,7 @@ impl ProxyService {
                         );
                     }
                     if let Ok(v) = HeaderValue::from_str(&target_path) {
-                        headers.insert(
-                            reqwest::header::HeaderName::from_static("x-relay-path"),
-                            v,
-                        );
+                        headers.insert(reqwest::header::HeaderName::from_static("x-relay-path"), v);
                     }
                     return (self.client.clone(), proxy.proxy_url);
                 }
@@ -897,10 +900,7 @@ impl ProxyService {
                 "perplexity" => "https://api.perplexity.ai",
                 _ => "https://api.openai.com",
             };
-            let base = conn
-                .base_url
-                .as_deref()
-                .unwrap_or(default_base);
+            let base = conn.base_url.as_deref().unwrap_or(default_base);
             build_chat_completions_url(base, &req.model)
         };
 
@@ -920,7 +920,10 @@ impl ProxyService {
         } else if provider_lower == "gemini" || provider_lower == "google" {
             if let Some(key) = &conn.api_key {
                 if let Ok(val) = HeaderValue::from_str(key) {
-                    headers.insert(reqwest::header::HeaderName::from_static("x-goog-api-key"), val);
+                    headers.insert(
+                        reqwest::header::HeaderName::from_static("x-goog-api-key"),
+                        val,
+                    );
                 }
             }
         } else if let Some(token) = &conn.access_token {
@@ -1169,7 +1172,9 @@ mod tests {
         };
 
         let builder = create_proxy_client_builder(Some(&cfg));
-        let client = builder.build().expect("Build client with HTTP/HTTPS proxies");
+        let client = builder
+            .build()
+            .expect("Build client with HTTP/HTTPS proxies");
         assert!(client.get("https://example.com").build().is_ok());
 
         let service = ProxyService::from_config(&cfg);
@@ -1228,7 +1233,9 @@ mod tests {
         };
 
         let builder = create_proxy_client_builder(Some(&cfg));
-        let client = builder.build().expect("Build client with dangerous invalid certs");
+        let client = builder
+            .build()
+            .expect("Build client with dangerous invalid certs");
         assert!(client.get("https://self-signed.local").build().is_ok());
     }
 
@@ -1244,8 +1251,14 @@ mod tests {
 
         let service = ProxyService::new();
         let cfg = service.config().expect("Config should be populated");
-        assert_eq!(cfg.http_proxy.as_deref(), Some("http://env-proxy.local:8080"));
-        assert_eq!(cfg.https_proxy.as_deref(), Some("http://env-proxy.local:8443"));
+        assert_eq!(
+            cfg.http_proxy.as_deref(),
+            Some("http://env-proxy.local:8080")
+        );
+        assert_eq!(
+            cfg.https_proxy.as_deref(),
+            Some("http://env-proxy.local:8443")
+        );
         assert!(!cfg.strict_ssl);
 
         unsafe {
@@ -1279,7 +1292,8 @@ mod tests {
         }
 
         // 4. Query param appending to URL without query params
-        let url_no_query = "https://test.openai.azure.com/openai/deployments/gpt-4o/chat/completions";
+        let url_no_query =
+            "https://test.openai.azure.com/openai/deployments/gpt-4o/chat/completions";
         let res1 = append_azure_api_version(url_no_query, "2024-08-01-preview");
         assert_eq!(
             res1,
@@ -1287,7 +1301,8 @@ mod tests {
         );
 
         // 5. Query param appending to URL with existing query params
-        let url_with_query = "https://test.openai.azure.com/openai/deployments/gpt-4o/chat/completions?foo=bar";
+        let url_with_query =
+            "https://test.openai.azure.com/openai/deployments/gpt-4o/chat/completions?foo=bar";
         let res2 = append_azure_api_version(url_with_query, "2024-08-01-preview");
         assert_eq!(
             res2,
@@ -1315,10 +1330,7 @@ mod tests {
             resolve_azure_deployment(Some("azure/gpt-4o"), None),
             "gpt-4o"
         );
-        assert_eq!(
-            resolve_azure_deployment(Some("gpt-4o"), None),
-            "gpt-4o"
-        );
+        assert_eq!(resolve_azure_deployment(Some("gpt-4o"), None), "gpt-4o");
         assert_eq!(
             resolve_azure_deployment(None, Some("custom-dep")),
             "custom-dep"
@@ -1341,17 +1353,11 @@ mod tests {
         unsafe {
             std::env::set_var("AZURE_ENDPOINT", "https://env.openai.azure.com/");
         }
-        assert_eq!(
-            resolve_azure_endpoint(None),
-            "https://env.openai.azure.com"
-        );
+        assert_eq!(resolve_azure_endpoint(None), "https://env.openai.azure.com");
         unsafe {
             std::env::remove_var("AZURE_ENDPOINT");
         }
-        assert_eq!(
-            resolve_azure_endpoint(None),
-            "https://api.openai.com"
-        );
+        assert_eq!(resolve_azure_endpoint(None), "https://api.openai.com");
     }
 
     #[test]
@@ -1390,10 +1396,7 @@ mod tests {
         assert_eq!(resolve_bedrock_region(None), "us-west-2");
 
         // 6. Configured region takes precedence over both
-        assert_eq!(
-            resolve_bedrock_region(Some("ap-south-1")),
-            "ap-south-1"
-        );
+        assert_eq!(resolve_bedrock_region(Some("ap-south-1")), "ap-south-1");
 
         // 7. Invalid region format fallback to env/default
         assert_eq!(
@@ -1407,17 +1410,25 @@ mod tests {
         }
 
         // Invalid region with no env falls back to built-in default us-east-1
-        assert_eq!(resolve_bedrock_region(Some("INVALID_UPPERCASE")), "us-east-1");
+        assert_eq!(
+            resolve_bedrock_region(Some("INVALID_UPPERCASE")),
+            "us-east-1"
+        );
         assert_eq!(resolve_bedrock_region(Some("")), "us-east-1");
 
         // 8. Build Bedrock URL
-        let non_stream_url = build_bedrock_url("us-east-1", "anthropic.claude-3-sonnet-20240229-v1:0", false);
+        let non_stream_url = build_bedrock_url(
+            "us-east-1",
+            "anthropic.claude-3-sonnet-20240229-v1:0",
+            false,
+        );
         assert_eq!(
             non_stream_url,
             "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-3-sonnet-20240229-v1:0/invoke"
         );
 
-        let stream_url = build_bedrock_url("us-west-2", "anthropic.claude-3-sonnet-20240229-v1:0", true);
+        let stream_url =
+            build_bedrock_url("us-west-2", "anthropic.claude-3-sonnet-20240229-v1:0", true);
         assert_eq!(
             stream_url,
             "https://bedrock-runtime.us-west-2.amazonaws.com/model/anthropic.claude-3-sonnet-20240229-v1:0/invoke-with-response-stream"
@@ -1434,16 +1445,10 @@ mod tests {
         }
 
         // 1. Default when unset is "cached"
-        assert_eq!(
-            resolve_models_list_source(None, None, None),
-            "cached"
-        );
+        assert_eq!(resolve_models_list_source(None, None, None), "cached");
 
         // 2. Explicit env "live"
-        assert_eq!(
-            resolve_models_list_source(Some("live"), None, None),
-            "live"
-        );
+        assert_eq!(resolve_models_list_source(Some("live"), None, None), "live");
 
         // 3. Explicit env "cached"
         assert_eq!(
@@ -1483,10 +1488,7 @@ mod tests {
         );
 
         // 7. Config fallback when setting unset
-        assert_eq!(
-            resolve_models_list_source(None, None, Some("live")),
-            "live"
-        );
+        assert_eq!(resolve_models_list_source(None, None, Some("live")), "live");
 
         // 8. Invalid string falls back to default "cached"
         assert_eq!(
@@ -1559,9 +1561,6 @@ mod tests {
             headers.get("x-relay-target").unwrap(),
             "https://api.openai.com"
         );
-        assert_eq!(
-            headers.get("x-relay-path").unwrap(),
-            "/v1/chat/completions"
-        );
+        assert_eq!(headers.get("x-relay-path").unwrap(), "/v1/chat/completions");
     }
 }

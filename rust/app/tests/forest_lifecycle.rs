@@ -62,6 +62,7 @@ fn control(worker: &str, action: Action) -> Operation {
         manifest: None,
         sources: BTreeMap::new(),
         command: None,
+        transfer: None,
     }
 }
 

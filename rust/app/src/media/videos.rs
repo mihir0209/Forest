@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
 use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::db::{ProviderConnection, ProviderNode};
 use crate::routes::AppState;
@@ -258,11 +258,7 @@ pub fn update_task_status(id: &str, status: &str, progress: Option<f32>) -> Opti
     None
 }
 
-pub fn complete_task(
-    id: &str,
-    url: Option<String>,
-    b64_json: Option<String>,
-) -> Option<VideoTask> {
+pub fn complete_task(id: &str, url: Option<String>, b64_json: Option<String>) -> Option<VideoTask> {
     let mut store = get_video_task_store().write().unwrap();
     if let Some(task) = store.get_mut(id) {
         task.status = "completed".to_string();
@@ -427,7 +423,10 @@ pub fn resolve_video_target_for_action(
 
     // 2. Check if model has a provider prefix, e.g. "xai/grok-imagine" or "luma/dream-machine"
     if let Some((prov, m)) = model_str.split_once('/') {
-        if let Some(pc) = connections.iter().find(|c| c.is_active && c.provider == prov) {
+        if let Some(pc) = connections
+            .iter()
+            .find(|c| c.is_active && c.provider == prov)
+        {
             let endpoint = build_video_url_for_action(pc.data.base_url.as_deref(), action);
             return ResolvedVideoProvider {
                 provider_type: match prov {
@@ -452,9 +451,15 @@ pub fn resolve_video_target_for_action(
     // 3. Inferred provider from model name
     let inferred_provider = if model_str.contains("grok") || model_str.contains("imagine") {
         Some("xai")
-    } else if model_str.contains("luma") || model_str.contains("ray") || model_str.contains("dream-machine") {
+    } else if model_str.contains("luma")
+        || model_str.contains("ray")
+        || model_str.contains("dream-machine")
+    {
         Some("luma")
-    } else if model_str.contains("runway") || model_str.contains("gen3") || model_str.contains("gen-3") {
+    } else if model_str.contains("runway")
+        || model_str.contains("gen3")
+        || model_str.contains("gen-3")
+    {
         Some("runway")
     } else if model_str.contains("veo") {
         Some("vertex")
@@ -471,7 +476,10 @@ pub fn resolve_video_target_for_action(
     };
 
     if let Some(inf_prov) = inferred_provider {
-        if let Some(pc) = connections.iter().find(|c| c.is_active && c.provider == inf_prov) {
+        if let Some(pc) = connections
+            .iter()
+            .find(|c| c.is_active && c.provider == inf_prov)
+        {
             let endpoint = build_video_url_for_action(pc.data.base_url.as_deref(), action);
             return ResolvedVideoProvider {
                 provider_type: match inf_prov {
@@ -495,9 +503,20 @@ pub fn resolve_video_target_for_action(
 
     // 4. Any active video provider
     let video_providers = [
-        "xai", "luma", "runway", "kling", "cogvideo", "pika", "openai", "openrouter", "vertex",
+        "xai",
+        "luma",
+        "runway",
+        "kling",
+        "cogvideo",
+        "pika",
+        "openai",
+        "openrouter",
+        "vertex",
     ];
-    if let Some(pc) = connections.iter().find(|c| c.is_active && video_providers.contains(&c.provider.as_str())) {
+    if let Some(pc) = connections
+        .iter()
+        .find(|c| c.is_active && video_providers.contains(&c.provider.as_str()))
+    {
         let endpoint = build_video_url_for_action(pc.data.base_url.as_deref(), action);
         let prov_id = pc.provider.clone();
         return ResolvedVideoProvider {
@@ -696,17 +715,12 @@ async fn execute_video_creation(
                         HeaderValue::from_static("*"),
                     );
                     if let Ok(tid_hdr) = HeaderValue::from_str(&task.id) {
-                        headers_out.insert(
-                            HeaderName::from_static("x-9router-task-id"),
-                            tid_hdr,
-                        );
+                        headers_out.insert(HeaderName::from_static("x-9router-task-id"), tid_hdr);
                     }
                     if let Some(ref cid) = target.connection_id {
                         if let Ok(v) = HeaderValue::from_str(cid) {
-                            headers_out.insert(
-                                HeaderName::from_static("x-9router-connection-id"),
-                                v,
-                            );
+                            headers_out
+                                .insert(HeaderName::from_static("x-9router-connection-id"), v);
                         }
                     }
 
@@ -817,7 +831,11 @@ pub async fn video_edits_handler(
     headers: HeaderMap,
     Json(req): Json<VideoEditRequest>,
 ) -> Response {
-    let has_prompt = req.prompt.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let has_prompt = req
+        .prompt
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
     let has_video = req.video.is_some() || req.video_url.is_some();
     let has_image = req.image.is_some();
 
@@ -882,7 +900,11 @@ pub async fn video_extensions_handler(
     Json(req): Json<VideoExtensionRequest>,
 ) -> Response {
     let has_video = req.video.is_some() || req.video_id.is_some() || req.video_url.is_some();
-    let has_prompt = req.prompt.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let has_prompt = req
+        .prompt
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
 
     if !has_video && !has_prompt {
         return (
@@ -983,7 +1005,8 @@ pub async fn video_get_handler(
             let mut poll_builder = state.proxy.client().get(&poll_url);
 
             if let Some(ref key) = task.api_key {
-                poll_builder = poll_builder.header(header::AUTHORIZATION, format!("Bearer {}", key));
+                poll_builder =
+                    poll_builder.header(header::AUTHORIZATION, format!("Bearer {}", key));
             }
             if let Some(ref cid) = task.connection_id {
                 poll_builder = poll_builder.header("x-connection-id", cid);
@@ -1056,7 +1079,10 @@ pub async fn video_get_handler(
                                     .into_response();
                             }
                         } else {
-                            let progress = body.get("progress").and_then(|p| p.as_f64()).map(|p| p as f32);
+                            let progress = body
+                                .get("progress")
+                                .and_then(|p| p.as_f64())
+                                .map(|p| p as f32);
                             if let Some(updated) = update_task_status(&id, up_status, progress) {
                                 task = updated;
                             }
@@ -1084,7 +1110,9 @@ pub async fn video_get_handler(
     let target_conn = if let Some(cid) = pref_conn_id {
         connections.iter().find(|c| c.is_active && c.id == cid)
     } else if let Some(ref prov) = query.provider {
-        connections.iter().find(|c| c.is_active && c.provider == *prov)
+        connections
+            .iter()
+            .find(|c| c.is_active && c.provider == *prov)
     } else {
         connections.iter().find(|c| {
             c.is_active
@@ -1132,11 +1160,18 @@ pub async fn video_get_handler(
                         object: Some("video.generation".to_string()),
                         created: now,
                         updated_at: Some(now),
-                        model: resp_json.get("model").and_then(|m| m.as_str()).map(|s| s.to_string()),
+                        model: resp_json
+                            .get("model")
+                            .and_then(|m| m.as_str())
+                            .map(|s| s.to_string()),
                         status: task_status.to_string(),
                         action: Some("generations".to_string()),
                         prompt: None,
-                        progress: if task_status == "completed" { Some(1.0) } else { None },
+                        progress: if task_status == "completed" {
+                            Some(1.0)
+                        } else {
+                            None
+                        },
                         url: video_url.clone(),
                         b64_json: b64_json.clone(),
                         video: video_url.as_ref().map(|u| VideoOutput {
@@ -1147,20 +1182,24 @@ pub async fn video_get_handler(
                             height: None,
                             duration: None,
                         }),
-                        videos: video_url.as_ref().map(|u| vec![VideoOutput {
-                            url: Some(u.clone()),
-                            b64_json: b64_json.clone(),
-                            mime_type: Some("video/mp4".to_string()),
-                            width: None,
-                            height: None,
-                            duration: None,
-                        }]),
-                        data: video_url.as_ref().map(|u| vec![VideoData {
-                            id: Some(id.clone()),
-                            url: Some(u.clone()),
-                            b64_json: b64_json.clone(),
-                            status: Some(task_status.to_string()),
-                        }]),
+                        videos: video_url.as_ref().map(|u| {
+                            vec![VideoOutput {
+                                url: Some(u.clone()),
+                                b64_json: b64_json.clone(),
+                                mime_type: Some("video/mp4".to_string()),
+                                width: None,
+                                height: None,
+                                duration: None,
+                            }]
+                        }),
+                        data: video_url.as_ref().map(|u| {
+                            vec![VideoData {
+                                id: Some(id.clone()),
+                                url: Some(u.clone()),
+                                b64_json: b64_json.clone(),
+                                status: Some(task_status.to_string()),
+                            }]
+                        }),
                         error: resp_json.get("error").cloned(),
                         upstream_id: Some(id.clone()),
                         endpoint_url: Some(poll_url),
@@ -1199,10 +1238,7 @@ pub async fn video_get_handler(
         .into_response()
 }
 
-pub async fn video_list_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn video_list_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(e) = crate::routes::authenticate(&headers, &state.db) {
         return e.into_response();
     }
@@ -1236,7 +1272,7 @@ mod tests {
     use crate::config::Config;
     use crate::db::ApiKey;
     use crate::proxy::ProxyService;
-    use crate::routes::{create_router, ConsoleLogBuffer};
+    use crate::routes::{ConsoleLogBuffer, create_router};
 
     fn create_test_app_state() -> (AppState, Arc<crate::db::Database>) {
         let config = Arc::new(Config::default());
@@ -1354,7 +1390,8 @@ mod tests {
         assert_eq!(target2.api_key.as_deref(), Some("luma-key-456"));
 
         // 3. Edits action endpoint
-        let target_edit = resolve_video_target_for_action(Some("xai/grok-imagine"), "edits", &connections, &[]);
+        let target_edit =
+            resolve_video_target_for_action(Some("xai/grok-imagine"), "edits", &connections, &[]);
         assert_eq!(target_edit.endpoint_url, "https://api.x.ai/v1/videos/edits");
     }
 
@@ -1387,21 +1424,39 @@ mod tests {
         assert_eq!(updated.progress, Some(0.5));
 
         // Complete task with URL
-        let completed = complete_task(&tid, Some("https://storage.example.com/video.mp4".to_string()), None)
-            .expect("complete succeeded");
+        let completed = complete_task(
+            &tid,
+            Some("https://storage.example.com/video.mp4".to_string()),
+            None,
+        )
+        .expect("complete succeeded");
         assert_eq!(completed.status, "completed");
         assert_eq!(completed.progress, Some(1.0));
-        assert_eq!(completed.url.as_deref(), Some("https://storage.example.com/video.mp4"));
+        assert_eq!(
+            completed.url.as_deref(),
+            Some("https://storage.example.com/video.mp4")
+        );
         assert!(completed.video.is_some());
-        assert_eq!(completed.video.as_ref().unwrap().url.as_deref(), Some("https://storage.example.com/video.mp4"));
-        assert_eq!(completed.data.as_ref().unwrap()[0].url.as_deref(), Some("https://storage.example.com/video.mp4"));
+        assert_eq!(
+            completed.video.as_ref().unwrap().url.as_deref(),
+            Some("https://storage.example.com/video.mp4")
+        );
+        assert_eq!(
+            completed.data.as_ref().unwrap()[0].url.as_deref(),
+            Some("https://storage.example.com/video.mp4")
+        );
 
         // Fail another task
         let task2 = create_video_task("edits", Some("sora-1.0"), None, None, None, None, None);
         let failed = fail_task(&task2.id, "GPU rendering out of memory").expect("fail succeeded");
         assert_eq!(failed.status, "failed");
         assert!(failed.error.is_some());
-        assert!(failed.error.unwrap()["message"].as_str().unwrap().contains("out of memory"));
+        assert!(
+            failed.error.unwrap()["message"]
+                .as_str()
+                .unwrap()
+                .contains("out of memory")
+        );
     }
 
     #[tokio::test]
@@ -1438,7 +1493,15 @@ mod tests {
         assert_eq!(resp_404.status(), StatusCode::NOT_FOUND);
 
         // 3. Pending task poll
-        let pending_task = create_video_task("generations", Some("sora-1.0"), Some("city skyline"), None, None, None, None);
+        let pending_task = create_video_task(
+            "generations",
+            Some("sora-1.0"),
+            Some("city skyline"),
+            None,
+            None,
+            None,
+            None,
+        );
         let req_pending = Request::builder()
             .method("GET")
             .uri(format!("/v1/videos/{}", pending_task.id))
@@ -1447,7 +1510,9 @@ mod tests {
             .unwrap();
         let resp_pending = app.clone().oneshot(req_pending).await.unwrap();
         assert_eq!(resp_pending.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp_pending.into_body(), 1024 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp_pending.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         let json_pending: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json_pending["status"], "pending");
         assert_eq!(json_pending["id"], pending_task.id);
@@ -1462,13 +1527,19 @@ mod tests {
             .unwrap();
         let resp_proc = app.clone().oneshot(req_proc).await.unwrap();
         assert_eq!(resp_proc.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp_proc.into_body(), 1024 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp_proc.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         let json_proc: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json_proc["status"], "processing");
         assert_eq!(json_proc["progress"], 0.42);
 
         // 5. Completed task poll returns video URL and b64_json
-        complete_task(&pending_task.id, Some("https://cdn.test/video.mp4".to_string()), Some("b64fake".to_string()));
+        complete_task(
+            &pending_task.id,
+            Some("https://cdn.test/video.mp4".to_string()),
+            Some("b64fake".to_string()),
+        );
         let req_comp = Request::builder()
             .method("GET")
             .uri(format!("/v1/videos/{}", pending_task.id))
@@ -1477,7 +1548,9 @@ mod tests {
             .unwrap();
         let resp_comp = app.clone().oneshot(req_comp).await.unwrap();
         assert_eq!(resp_comp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp_comp.into_body(), 1024 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp_comp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         let json_comp: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json_comp["status"], "completed");
         assert_eq!(json_comp["url"], "https://cdn.test/video.mp4");
@@ -1494,7 +1567,9 @@ mod tests {
             .unwrap();
         let resp_list = app.oneshot(req_list).await.unwrap();
         assert_eq!(resp_list.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp_list.into_body(), 1024 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp_list.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         let json_list: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json_list["object"], "list");
         assert!(json_list["data"].as_array().unwrap().len() >= 1);
@@ -1530,11 +1605,15 @@ mod tests {
             .uri("/api/v1/videos/edits")
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::AUTHORIZATION, "Bearer sk-vid-test")
-            .body(Body::from(r#"{"prompt": "add neon glow", "video_url": "https://cdn.test/in.mp4"}"#))
+            .body(Body::from(
+                r#"{"prompt": "add neon glow", "video_url": "https://cdn.test/in.mp4"}"#,
+            ))
             .unwrap();
         let resp_edit_valid = app.clone().oneshot(req_edit_valid).await.unwrap();
         assert_eq!(resp_edit_valid.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(resp_edit_valid.into_body(), 1024 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp_edit_valid.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         let json_err: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json_err["error"]["type"], "provider_not_found");
 
@@ -1559,7 +1638,9 @@ mod tests {
             .unwrap();
         let resp_ext_valid = app.clone().oneshot(req_ext_valid).await.unwrap();
         assert_eq!(resp_ext_valid.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(resp_ext_valid.into_body(), 1024 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp_ext_valid.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         let json_err: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json_err["error"]["type"], "provider_not_found");
 
@@ -1593,14 +1674,23 @@ mod tests {
             .uri("/v1/videos/generations")
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::AUTHORIZATION, "Bearer sk-vid-test")
-            .body(Body::from(r#"{"model": "sora-1.0", "prompt": "a drone shot of mountains"}"#))
+            .body(Body::from(
+                r#"{"model": "sora-1.0", "prompt": "a drone shot of mountains"}"#,
+            ))
             .unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         let json_err: Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(json_err["error"]["message"].as_str().unwrap().contains("not allowed for this API key"));
+        assert!(
+            json_err["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("not allowed for this API key")
+        );
     }
 
     #[tokio::test]
@@ -1633,7 +1723,12 @@ mod tests {
                 .body(Body::empty())
                 .unwrap();
             let resp = app.clone().oneshot(req).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::OK, "OPTIONS failed for endpoint: {}", ep);
+            assert_eq!(
+                resp.status(),
+                StatusCode::OK,
+                "OPTIONS failed for endpoint: {}",
+                ep
+            );
         }
     }
 
@@ -1651,8 +1746,19 @@ mod tests {
         db.save_api_key(&key).unwrap();
         let app = create_router(state);
 
-        let task = create_video_task("generations", Some("sora-1.0"), Some("failed prompt"), None, None, None, None);
-        fail_task(&task.id, "Content policy violation: prompt violates guidelines");
+        let task = create_video_task(
+            "generations",
+            Some("sora-1.0"),
+            Some("failed prompt"),
+            None,
+            None,
+            None,
+            None,
+        );
+        fail_task(
+            &task.id,
+            "Content policy violation: prompt violates guidelines",
+        );
 
         let req = Request::builder()
             .method("GET")
@@ -1662,9 +1768,16 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         let json_resp: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json_resp["status"], "failed");
-        assert!(json_resp["error"]["message"].as_str().unwrap().contains("Content policy violation"));
+        assert!(
+            json_resp["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Content policy violation")
+        );
     }
 }

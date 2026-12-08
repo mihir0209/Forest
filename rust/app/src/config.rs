@@ -118,10 +118,7 @@ fn parse_string_from<F: Fn(&str) -> Option<String>>(
         .unwrap_or_else(|| default.to_string())
 }
 
-fn parse_opt_string_from<F: Fn(&str) -> Option<String>>(
-    lookup: &F,
-    key: &str,
-) -> Option<String> {
+fn parse_opt_string_from<F: Fn(&str) -> Option<String>>(lookup: &F, key: &str) -> Option<String> {
     lookup(key)
         .map(|v| v.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -210,8 +207,9 @@ impl ServerConfig {
         let port = resolve_port_from(&lookup);
         let host = parse_string_from(&lookup, "HOST", "0.0.0.0");
         let default_base_url = format!("http://127.0.0.1:{}", port);
-        let base_url = parse_opt_string_aliases_from(&lookup, &["BASE_URL", "NEXT_PUBLIC_BASE_URL"])
-            .unwrap_or(default_base_url);
+        let base_url =
+            parse_opt_string_aliases_from(&lookup, &["BASE_URL", "NEXT_PUBLIC_BASE_URL"])
+                .unwrap_or(default_base_url);
         let base_path = parse_string_from(&lookup, "NEXT_PUBLIC_BASE_PATH", "");
         let standalone = parse_bool_aliases_from(&lookup, &["STANDALONE", "NO_NODE"], false);
         let no_node = standalone;
@@ -275,7 +273,8 @@ impl StorageConfig {
     pub fn load_from<F: Fn(&str) -> Option<String>>(lookup: F) -> Self {
         let data_dir = resolve_data_dir_from(&lookup);
         let db_path = data_dir.join("db").join("data.sqlite");
-        let database_url = parse_opt_string_aliases_from(&lookup, &["DATABASE_URL", "POSTGRES_URL"]);
+        let database_url =
+            parse_opt_string_aliases_from(&lookup, &["DATABASE_URL", "POSTGRES_URL"]);
         let db_pool_max = parse_u32_from(&lookup, "DB_POOL_MAX", 5);
         let db_ssl = parse_bool_from(&lookup, "DB_SSL", false);
 
@@ -358,14 +357,17 @@ impl AuthConfig {
         let jwt_secret = resolve_jwt_secret_from(data_dir, &lookup);
         let initial_password = parse_opt_string_from(&lookup, "INITIAL_PASSWORD")
             .or_else(|| Some("change-me".to_string()));
-        let admin_api_token = parse_opt_string_aliases_from(&lookup, &["ADMIN_API_TOKEN", "ADMIN_KEY"]);
+        let admin_api_token =
+            parse_opt_string_aliases_from(&lookup, &["ADMIN_API_TOKEN", "ADMIN_KEY"]);
         let internal_api_token = parse_opt_string_from(&lookup, "INTERNAL_API_TOKEN");
         let router_api_key = parse_opt_string_from(&lookup, "ROUTER_API_KEY");
-        let ninerouter_api_key = parse_opt_string_aliases_from(&lookup, &["NINEROUTER_API_KEY", "NINE_ROUTER_API_KEY"]);
+        let ninerouter_api_key =
+            parse_opt_string_aliases_from(&lookup, &["NINEROUTER_API_KEY", "NINE_ROUTER_API_KEY"]);
         let auth_cookie_secure = parse_bool_from(&lookup, "AUTH_COOKIE_SECURE", false);
         let trust_proxy = parse_bool_from(&lookup, "TRUST_PROXY", false);
         let require_api_key = parse_bool_from(&lookup, "REQUIRE_API_KEY", false);
-        let api_key_secret = parse_string_from(&lookup, "API_KEY_SECRET", "endpoint-proxy-api-key-secret");
+        let api_key_secret =
+            parse_string_from(&lookup, "API_KEY_SECRET", "endpoint-proxy-api-key-secret");
         let machine_id_salt = parse_string_from(&lookup, "MACHINE_ID_SALT", "endpoint-proxy-salt");
         let byok_enc_key = parse_opt_string_from(&lookup, "BYOK_ENC_KEY");
         let peer_token = parse_opt_string_from(&lookup, "NINEROUTER_PEER_TOKEN");
@@ -465,7 +467,8 @@ impl NetworkConfig {
             .or_else(|| Some("localhost,127.0.0.1".to_string()));
         let nine_router_proxy_url = parse_opt_string_from(&lookup, "NINE_ROUTER_PROXY_URL");
         let nine_router_no_proxy = parse_opt_string_from(&lookup, "NINE_ROUTER_NO_PROXY");
-        let nine_router_proxy_managed = parse_bool_from(&lookup, "NINE_ROUTER_PROXY_MANAGED", false);
+        let nine_router_proxy_managed =
+            parse_bool_from(&lookup, "NINE_ROUTER_PROXY_MANAGED", false);
         let strict_ssl = parse_bool_from(&lookup, "STRICT_SSL", true);
 
         Self {
@@ -555,10 +558,14 @@ impl RoutingConfig {
     }
 
     pub fn load_from<F: Fn(&str) -> Option<String>>(lookup: F) -> Self {
-        let circuit_breaker_failure_threshold = parse_u32_from(&lookup, "CIRCUIT_BREAKER_FAILURE_THRESHOLD", 5);
-        let circuit_breaker_cooldown_secs = parse_u64_from(&lookup, "CIRCUIT_BREAKER_COOLDOWN_SECS", 30);
-        let circuit_breaker_rolling_window_secs = parse_u64_from(&lookup, "CIRCUIT_BREAKER_ROLLING_WINDOW_SECS", 60);
-        let hedged_delay_ms = parse_u64_aliases_from(&lookup, &["HEDGED_DELAY_MS", "HEDGED_DELAY"], 0);
+        let circuit_breaker_failure_threshold =
+            parse_u32_from(&lookup, "CIRCUIT_BREAKER_FAILURE_THRESHOLD", 5);
+        let circuit_breaker_cooldown_secs =
+            parse_u64_from(&lookup, "CIRCUIT_BREAKER_COOLDOWN_SECS", 30);
+        let circuit_breaker_rolling_window_secs =
+            parse_u64_from(&lookup, "CIRCUIT_BREAKER_ROLLING_WINDOW_SECS", 60);
+        let hedged_delay_ms =
+            parse_u64_aliases_from(&lookup, &["HEDGED_DELAY_MS", "HEDGED_DELAY"], 0);
         let enable_translator = parse_bool_from(&lookup, "ENABLE_TRANSLATOR", true);
         let models_list_source = parse_string_from(&lookup, "MODELS_LIST_SOURCE", "live");
         let structured_output_mode = parse_string_from(&lookup, "STRUCTURED_OUTPUT_MODE", "auto");
@@ -636,16 +643,20 @@ impl StreamingConfig {
 
     pub fn load_from<F: Fn(&str) -> Option<String>>(lookup: F) -> Self {
         let stream_stall_timeout_ms = parse_u64_from(&lookup, "STREAM_STALL_TIMEOUT_MS", 360_000);
-        let stream_first_chunk_timeout_ms = parse_u64_from(&lookup, "STREAM_FIRST_CHUNK_TIMEOUT_MS", 200_000);
+        let stream_first_chunk_timeout_ms =
+            parse_u64_from(&lookup, "STREAM_FIRST_CHUNK_TIMEOUT_MS", 200_000);
         let empty_peek_deadline_ms = parse_u64_from(&lookup, "EMPTY_PEEK_DEADLINE_MS", 45_000);
         let fetch_connect_timeout_ms = parse_u64_from(&lookup, "FETCH_CONNECT_TIMEOUT_MS", 60_000);
-        let fetch_keepalive_timeout_ms = parse_u64_from(&lookup, "FETCH_KEEPALIVE_TIMEOUT_MS", 4_000);
+        let fetch_keepalive_timeout_ms =
+            parse_u64_from(&lookup, "FETCH_KEEPALIVE_TIMEOUT_MS", 4_000);
         let fetch_fresh_retry = parse_bool_from(&lookup, "FETCH_FRESH_RETRY", true);
         let max_body_mb = parse_usize_from(&lookup, "NINEROUTER_MAX_BODY_MB", 20);
         let max_upload_mb = parse_usize_from(&lookup, "NINEROUTER_MAX_UPLOAD_MB", 32);
         let max_response_mb = parse_usize_from(&lookup, "NINEROUTER_MAX_RESPONSE_MB", 32);
-        let stream_capture_max_bytes = parse_usize_from(&lookup, "NINEROUTER_STREAM_CAPTURE_MAX_BYTES", 65_536);
-        let empty_peek_max_bytes = parse_usize_from(&lookup, "NINEROUTER_EMPTY_PEEK_MAX_BYTES", 262_144);
+        let stream_capture_max_bytes =
+            parse_usize_from(&lookup, "NINEROUTER_STREAM_CAPTURE_MAX_BYTES", 65_536);
+        let empty_peek_max_bytes =
+            parse_usize_from(&lookup, "NINEROUTER_EMPTY_PEEK_MAX_BYTES", 262_144);
 
         Self {
             stream_stall_timeout_ms,
@@ -816,9 +827,15 @@ impl RateLimitConfig {
     }
 
     pub fn load_from<F: Fn(&str) -> Option<String>>(lookup: F) -> Self {
-        let ip_rpm = parse_opt_u32_aliases_from(&lookup, &["RATE_LIMIT_IP_RPM", "IP_RATE_LIMIT_RPM"]);
-        let ip_rps = parse_opt_u32_aliases_from(&lookup, &["RATE_LIMIT_IP_RPS", "IP_RATE_LIMIT_RPS"]);
-        let ip_window_secs = parse_u64_aliases_from(&lookup, &["RATE_LIMIT_IP_WINDOW_SECS", "IP_RATE_LIMIT_WINDOW_SECS"], 60);
+        let ip_rpm =
+            parse_opt_u32_aliases_from(&lookup, &["RATE_LIMIT_IP_RPM", "IP_RATE_LIMIT_RPM"]);
+        let ip_rps =
+            parse_opt_u32_aliases_from(&lookup, &["RATE_LIMIT_IP_RPS", "IP_RATE_LIMIT_RPS"]);
+        let ip_window_secs = parse_u64_aliases_from(
+            &lookup,
+            &["RATE_LIMIT_IP_WINDOW_SECS", "IP_RATE_LIMIT_WINDOW_SECS"],
+            60,
+        );
 
         let default_ip_enabled = ip_rpm.is_some() || ip_rps.is_some();
         let ip_rate_limit_enabled = parse_bool_aliases_from(
@@ -829,7 +846,11 @@ impl RateLimitConfig {
 
         let ip_allowlist_raw = parse_opt_string_aliases_from(
             &lookup,
-            &["RATE_LIMIT_IP_ALLOWLIST", "IP_RATE_LIMIT_ALLOWLIST", "RATE_LIMIT_IP_WHITELIST"],
+            &[
+                "RATE_LIMIT_IP_ALLOWLIST",
+                "IP_RATE_LIMIT_ALLOWLIST",
+                "RATE_LIMIT_IP_WHITELIST",
+            ],
         );
         let ip_allowlist = ip_allowlist_raw
             .map(|s| {
@@ -842,22 +863,36 @@ impl RateLimitConfig {
 
         let model_default_rpm = parse_opt_u32_aliases_from(
             &lookup,
-            &["RATE_LIMIT_MODEL_DEFAULT_RPM", "MODEL_RATE_LIMIT_DEFAULT_RPM", "MODEL_DEFAULT_RPM"],
+            &[
+                "RATE_LIMIT_MODEL_DEFAULT_RPM",
+                "MODEL_RATE_LIMIT_DEFAULT_RPM",
+                "MODEL_DEFAULT_RPM",
+            ],
         );
         let model_default_tpm = parse_opt_u64_aliases_from(
             &lookup,
-            &["RATE_LIMIT_MODEL_DEFAULT_TPM", "MODEL_RATE_LIMIT_DEFAULT_TPM", "MODEL_DEFAULT_TPM"],
+            &[
+                "RATE_LIMIT_MODEL_DEFAULT_TPM",
+                "MODEL_RATE_LIMIT_DEFAULT_TPM",
+                "MODEL_DEFAULT_TPM",
+            ],
         );
 
         let mut model_limits = HashMap::new();
         if let Some(models_raw) = parse_opt_string_aliases_from(
             &lookup,
-            &["RATE_LIMIT_MODELS", "MODEL_RATE_LIMITS", "RATE_LIMIT_PER_MODEL"],
+            &[
+                "RATE_LIMIT_MODELS",
+                "MODEL_RATE_LIMITS",
+                "RATE_LIMIT_PER_MODEL",
+            ],
         ) {
             let trimmed = models_raw.trim();
             // Try parsing as JSON object: {"gpt-4o": {"rpm": 60, "tpm": 100000}}
             if trimmed.starts_with('{') {
-                if let Ok(parsed) = serde_json::from_str::<HashMap<String, ModelLimitConfig>>(trimmed) {
+                if let Ok(parsed) =
+                    serde_json::from_str::<HashMap<String, ModelLimitConfig>>(trimmed)
+                {
                     model_limits = parsed;
                 }
             } else {
@@ -874,9 +909,8 @@ impl RateLimitConfig {
             }
         }
 
-        let default_model_enabled = model_default_rpm.is_some()
-            || model_default_tpm.is_some()
-            || !model_limits.is_empty();
+        let default_model_enabled =
+            model_default_rpm.is_some() || model_default_tpm.is_some() || !model_limits.is_empty();
         let model_rate_limit_enabled = parse_bool_aliases_from(
             &lookup,
             &["RATE_LIMIT_MODEL_ENABLED", "MODEL_RATE_LIMIT_ENABLED"],
@@ -885,7 +919,10 @@ impl RateLimitConfig {
 
         let cleanup_interval_secs = parse_u64_aliases_from(
             &lookup,
-            &["RATE_LIMIT_CLEANUP_INTERVAL_SECS", "RATE_LIMIT_CLEANUP_SECS"],
+            &[
+                "RATE_LIMIT_CLEANUP_INTERVAL_SECS",
+                "RATE_LIMIT_CLEANUP_SECS",
+            ],
             30,
         );
         let max_idle_secs = parse_u64_aliases_from(
@@ -929,10 +966,18 @@ impl RateLimitConfig {
             if let Some(rps) = ip.get("rps").and_then(|v| v.as_u64()) {
                 self.ip_rps = Some(rps as u32);
             }
-            if let Some(window) = ip.get("windowSecs").or_else(|| ip.get("window_secs")).and_then(|v| v.as_u64()) {
+            if let Some(window) = ip
+                .get("windowSecs")
+                .or_else(|| ip.get("window_secs"))
+                .and_then(|v| v.as_u64())
+            {
                 self.ip_window_secs = window;
             }
-            if let Some(allowlist) = ip.get("allowlist").or_else(|| ip.get("allowList")).and_then(|v| v.as_array()) {
+            if let Some(allowlist) = ip
+                .get("allowlist")
+                .or_else(|| ip.get("allowList"))
+                .and_then(|v| v.as_array())
+            {
                 self.ip_allowlist = allowlist
                     .iter()
                     .filter_map(|v| v.as_str().map(|s| s.to_string()))
@@ -944,25 +989,45 @@ impl RateLimitConfig {
             if let Some(enabled) = models.get("enabled").and_then(|v| v.as_bool()) {
                 self.model_rate_limit_enabled = enabled;
             }
-            if let Some(default_rpm) = models.get("defaultRpm").or_else(|| models.get("default_rpm")).and_then(|v| v.as_u64()) {
+            if let Some(default_rpm) = models
+                .get("defaultRpm")
+                .or_else(|| models.get("default_rpm"))
+                .and_then(|v| v.as_u64())
+            {
                 self.model_default_rpm = Some(default_rpm as u32);
             }
-            if let Some(default_tpm) = models.get("defaultTpm").or_else(|| models.get("default_tpm")).and_then(|v| v.as_u64()) {
+            if let Some(default_tpm) = models
+                .get("defaultTpm")
+                .or_else(|| models.get("default_tpm"))
+                .and_then(|v| v.as_u64())
+            {
                 self.model_default_tpm = Some(default_tpm);
             }
             if let Some(limits) = models.get("limits").and_then(|v| v.as_object()) {
                 for (model_name, limit_val) in limits {
-                    let rpm = limit_val.get("rpm").and_then(|v| v.as_u64()).map(|v| v as u32);
+                    let rpm = limit_val
+                        .get("rpm")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as u32);
                     let tpm = limit_val.get("tpm").and_then(|v| v.as_u64());
-                    self.model_limits.insert(model_name.clone(), ModelLimitConfig { rpm, tpm });
+                    self.model_limits
+                        .insert(model_name.clone(), ModelLimitConfig { rpm, tpm });
                 }
             }
         }
 
-        if let Some(cleanup) = rl.get("cleanupIntervalSecs").or_else(|| rl.get("cleanup_interval_secs")).and_then(|v| v.as_u64()) {
+        if let Some(cleanup) = rl
+            .get("cleanupIntervalSecs")
+            .or_else(|| rl.get("cleanup_interval_secs"))
+            .and_then(|v| v.as_u64())
+        {
             self.cleanup_interval_secs = cleanup;
         }
-        if let Some(idle) = rl.get("maxIdleSecs").or_else(|| rl.get("max_idle_secs")).and_then(|v| v.as_u64()) {
+        if let Some(idle) = rl
+            .get("maxIdleSecs")
+            .or_else(|| rl.get("max_idle_secs"))
+            .and_then(|v| v.as_u64())
+        {
             self.max_idle_secs = idle;
         }
     }
@@ -1189,7 +1254,10 @@ pub fn resolve_jwt_secret(data_dir: &Path) -> String {
     resolve_jwt_secret_from(data_dir, |k| env::var(k).ok())
 }
 
-pub fn resolve_jwt_secret_from<F: Fn(&str) -> Option<String>>(data_dir: &Path, lookup: F) -> String {
+pub fn resolve_jwt_secret_from<F: Fn(&str) -> Option<String>>(
+    data_dir: &Path,
+    lookup: F,
+) -> String {
     if let Some(secret) = lookup("JWT_SECRET") {
         let trimmed = secret.trim();
         if !trimmed.is_empty() {
@@ -1231,7 +1299,9 @@ fn generate_random_hex(bytes_count: usize) -> String {
     let mut state = seed ^ (std::process::id() as u128) << 32;
     let mut out = String::with_capacity(bytes_count * 2);
     for _ in 0..bytes_count {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let byte = (state >> 56) as u8;
         out.push_str(&format!("{:02x}", byte));
     }
@@ -1286,7 +1356,10 @@ mod tests {
     fn test_resolve_data_dir_env() {
         let mut map = HashMap::new();
         map.insert("DATA_DIR", "/custom/data/dir");
-        assert_eq!(resolve_data_dir_from(mock_env(map)), PathBuf::from("/custom/data/dir"));
+        assert_eq!(
+            resolve_data_dir_from(mock_env(map)),
+            PathBuf::from("/custom/data/dir")
+        );
     }
 
     #[test]
@@ -1394,7 +1467,10 @@ mod tests {
         map.insert("HOME", "/home/testuser");
         let cfg = StorageConfig::load_from(mock_env(map));
         assert_eq!(cfg.data_dir, PathBuf::from("/home/testuser/.9router"));
-        assert_eq!(cfg.db_path, PathBuf::from("/home/testuser/.9router/db/data.sqlite"));
+        assert_eq!(
+            cfg.db_path,
+            PathBuf::from("/home/testuser/.9router/db/data.sqlite")
+        );
         assert_eq!(cfg.database_url, None);
         assert_eq!(cfg.db_pool_max, 5);
         assert!(!cfg.db_ssl);
@@ -1403,7 +1479,10 @@ mod tests {
     #[test]
     fn test_storage_config_postgres_fallback() {
         let mut map = HashMap::new();
-        map.insert("POSTGRES_URL", "postgres://user:pass@localhost:5432/9router");
+        map.insert(
+            "POSTGRES_URL",
+            "postgres://user:pass@localhost:5432/9router",
+        );
         map.insert("DB_POOL_MAX", "10");
         map.insert("DB_SSL", "true");
 
@@ -1454,10 +1533,19 @@ mod tests {
         map.insert("REQUIRE_API_KEY", "true");
 
         let cfg = AuthConfig::load_from(&temp_dir, mock_env(map));
-        assert_eq!(cfg.admin_api_token, Some("admin-key-alias-value".to_string()));
-        assert_eq!(cfg.ninerouter_api_key, Some("cli-ninerouter-key-value".to_string()));
+        assert_eq!(
+            cfg.admin_api_token,
+            Some("admin-key-alias-value".to_string())
+        );
+        assert_eq!(
+            cfg.ninerouter_api_key,
+            Some("cli-ninerouter-key-value".to_string())
+        );
         assert_eq!(cfg.router_api_key, Some("cli-router-key-value".to_string()));
-        assert_eq!(cfg.internal_api_token, Some("inter-service-token-value".to_string()));
+        assert_eq!(
+            cfg.internal_api_token,
+            Some("inter-service-token-value".to_string())
+        );
         assert!(cfg.auth_cookie_secure);
         assert!(cfg.trust_proxy);
         assert!(cfg.require_api_key);
@@ -1480,7 +1568,10 @@ mod tests {
         map.insert("NINE_ROUTER_API_KEY", "nine-router-with-underscore");
 
         let cfg = AuthConfig::load_from(&temp_dir, mock_env(map));
-        assert_eq!(cfg.ninerouter_api_key, Some("nine-router-with-underscore".to_string()));
+        assert_eq!(
+            cfg.ninerouter_api_key,
+            Some("nine-router-with-underscore".to_string())
+        );
         assert!(cfg.is_valid_admin_token("nine-router-with-underscore"));
 
         let _ = fs::remove_dir_all(&temp_dir);
@@ -1514,10 +1605,22 @@ mod tests {
         map.insert("STRICT_SSL", "false");
 
         let cfg = NetworkConfig::load_from(mock_env(map));
-        assert_eq!(cfg.http_proxy, Some("http://corporate.proxy:8080".to_string()));
-        assert_eq!(cfg.https_proxy, Some("https://corporate.proxy:8443".to_string()));
-        assert_eq!(cfg.all_proxy, Some("socks5://corporate.proxy:1080".to_string()));
-        assert_eq!(cfg.no_proxy, Some("localhost,127.0.0.1,.internal.net".to_string()));
+        assert_eq!(
+            cfg.http_proxy,
+            Some("http://corporate.proxy:8080".to_string())
+        );
+        assert_eq!(
+            cfg.https_proxy,
+            Some("https://corporate.proxy:8443".to_string())
+        );
+        assert_eq!(
+            cfg.all_proxy,
+            Some("socks5://corporate.proxy:1080".to_string())
+        );
+        assert_eq!(
+            cfg.no_proxy,
+            Some("localhost,127.0.0.1,.internal.net".to_string())
+        );
         assert!(!cfg.strict_ssl);
     }
 
@@ -1530,8 +1633,14 @@ mod tests {
         map.insert("NINE_ROUTER_NO_PROXY", "local.override");
 
         let cfg = NetworkConfig::load_from(mock_env(map));
-        assert_eq!(cfg.effective_http_proxy(), Some("http://dedicated.proxy:9999"));
-        assert_eq!(cfg.effective_https_proxy(), Some("http://dedicated.proxy:9999"));
+        assert_eq!(
+            cfg.effective_http_proxy(),
+            Some("http://dedicated.proxy:9999")
+        );
+        assert_eq!(
+            cfg.effective_https_proxy(),
+            Some("http://dedicated.proxy:9999")
+        );
         assert_eq!(cfg.effective_no_proxy(), Some("local.override"));
     }
 
@@ -1688,13 +1797,22 @@ mod tests {
         // Direct field access (backward compatibility)
         assert_eq!(cfg.port, 20128);
         assert_eq!(cfg.data_dir, PathBuf::from("/var/lib/9router"));
-        assert_eq!(cfg.db_path, PathBuf::from("/var/lib/9router/db/data.sqlite"));
+        assert_eq!(
+            cfg.db_path,
+            PathBuf::from("/var/lib/9router/db/data.sqlite")
+        );
 
         // Modular sub-configs
         assert_eq!(cfg.server.port, 20128);
         assert_eq!(cfg.storage.data_dir, PathBuf::from("/var/lib/9router"));
-        assert_eq!(cfg.auth.admin_api_token, Some("test-root-token-12345".to_string()));
-        assert_eq!(cfg.network.http_proxy, Some("http://proxy.local:8080".to_string()));
+        assert_eq!(
+            cfg.auth.admin_api_token,
+            Some("test-root-token-12345".to_string())
+        );
+        assert_eq!(
+            cfg.network.http_proxy,
+            Some("http://proxy.local:8080".to_string())
+        );
 
         // Method forwarders
         assert!(cfg.is_valid_admin_token("test-root-token-12345"));
@@ -1705,15 +1823,28 @@ mod tests {
     fn test_config_serialization_roundtrip() {
         let cfg = Config::default();
         let serialized = serde_json::to_string(&cfg).expect("Serialization failed");
-        let deserialized: Config = serde_json::from_str(&serialized).expect("Deserialization failed");
+        let deserialized: Config =
+            serde_json::from_str(&serialized).expect("Deserialization failed");
 
         assert_eq!(cfg.port, deserialized.port);
         assert_eq!(cfg.server.port, deserialized.server.port);
         assert_eq!(cfg.storage.data_dir, deserialized.storage.data_dir);
-        assert_eq!(cfg.routing.circuit_breaker_failure_threshold, deserialized.routing.circuit_breaker_failure_threshold);
-        assert_eq!(cfg.streaming.stream_stall_timeout_ms, deserialized.streaming.stream_stall_timeout_ms);
-        assert_eq!(cfg.observability.log_level, deserialized.observability.log_level);
-        assert_eq!(cfg.rate_limit.ip_window_secs, deserialized.rate_limit.ip_window_secs);
+        assert_eq!(
+            cfg.routing.circuit_breaker_failure_threshold,
+            deserialized.routing.circuit_breaker_failure_threshold
+        );
+        assert_eq!(
+            cfg.streaming.stream_stall_timeout_ms,
+            deserialized.streaming.stream_stall_timeout_ms
+        );
+        assert_eq!(
+            cfg.observability.log_level,
+            deserialized.observability.log_level
+        );
+        assert_eq!(
+            cfg.rate_limit.ip_window_secs,
+            deserialized.rate_limit.ip_window_secs
+        );
     }
 
     #[test]

@@ -301,6 +301,7 @@ impl Cluster {
         ensure!(text.len() <= 1024, "command too large");
         let parts: Vec<_> = text.split_whitespace().collect();
         let result = match parts.as_slice() {
+            ["/start"] | ["/help"] => Some(json!({"help":"Forest cluster: /status, /nodes, /node WORKER, /models, /jobs. Changes require your own fresh dashboard MFA authorization and single-use confirmation. Access is managed by your administrator in Cluster > Security > Telegram."})),
             ["/status"] => Some(json!({"ready":self.is_ready()})),
             ["/nodes"] => Some(json!({"workers":self.workers(None).await?})),
             ["/node", worker] => {

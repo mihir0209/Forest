@@ -6,9 +6,9 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::{
-    http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
     Json,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,10 @@ use crate::config::RateLimitConfig;
 /// 5. Fallback: `"127.0.0.1"`
 pub fn extract_client_ip(headers: &HeaderMap, peer_addr: Option<SocketAddr>) -> String {
     // 1. cf-connecting-ip
-    if let Some(val) = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()) {
+    if let Some(val) = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+    {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
             return normalize_ip(trimmed).into_owned();
@@ -138,7 +141,11 @@ impl RateLimitError {
                 retry_after,
                 quota_type,
             } => {
-                let unit = if *quota_type == "TPM" { "tokens" } else { "requests" };
+                let unit = if *quota_type == "TPM" {
+                    "tokens"
+                } else {
+                    "requests"
+                };
                 let msg = format!(
                     "Rate limit exceeded for model '{}': limit of {} {} per {}s ({}) exceeded. Please retry after {}s.",
                     model, limit, unit, window_secs, quota_type, retry_after
@@ -161,10 +168,8 @@ impl RateLimitError {
         if let Ok(hdr) = retry_val.parse() {
             res.headers_mut().insert(header::RETRY_AFTER, hdr);
         }
-        res.headers_mut().insert(
-            header::CONTENT_TYPE,
-            "application/json".parse().unwrap(),
-        );
+        res.headers_mut()
+            .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
         res
     }
 }
@@ -172,14 +177,26 @@ impl RateLimitError {
 impl std::fmt::Display for RateLimitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::IpRateLimited { ip, limit, window_secs, quota_type, retry_after } => {
+            Self::IpRateLimited {
+                ip,
+                limit,
+                window_secs,
+                quota_type,
+                retry_after,
+            } => {
                 write!(
                     f,
                     "Client IP {} exceeded {} limit ({} requests/{}s, retry after {}s)",
                     ip, quota_type, limit, window_secs, retry_after
                 )
             }
-            Self::ModelRateLimited { model, limit, window_secs, quota_type, retry_after } => {
+            Self::ModelRateLimited {
+                model,
+                limit,
+                window_secs,
+                quota_type,
+                retry_after,
+            } => {
                 write!(
                     f,
                     "Model '{}' exceeded {} limit ({}/{}s, retry after {}s)",
@@ -313,7 +330,10 @@ impl RateLimiter {
     /// Supports both partial updates and explicit `null` field clears (e.g. clearing `rpm` or `rps`),
     /// as well as full replacement of `models.limits` when an object map is provided.
     pub fn update_from_settings(&self, settings: &serde_json::Value) {
-        let rl = match settings.get("rateLimit").or_else(|| settings.get("rate_limit")) {
+        let rl = match settings
+            .get("rateLimit")
+            .or_else(|| settings.get("rate_limit"))
+        {
             Some(v) => v,
             None => return,
         };
@@ -406,7 +426,8 @@ impl RateLimiter {
                 if cfg.ip_allowlist.iter().any(|allowed| {
                     let allowed_norm = normalize_ip(allowed);
                     allowed_norm.as_ref() == norm_ref
-                        || (allowed == "localhost" && (norm_ref == "127.0.0.1" || norm_ref == "::1"))
+                        || (allowed == "localhost"
+                            && (norm_ref == "127.0.0.1" || norm_ref == "::1"))
                 }) {
                     return Ok(());
                 }
@@ -551,7 +572,11 @@ impl RateLimiter {
     ///
     /// `estimated_tokens` represents the pre-flight prompt token estimate.
     /// If within limits, increments RPM counter and returns `Ok(())`.
-    pub fn check_model(&self, raw_model: &str, estimated_tokens: u64) -> Result<(), RateLimitError> {
+    pub fn check_model(
+        &self,
+        raw_model: &str,
+        estimated_tokens: u64,
+    ) -> Result<(), RateLimitError> {
         // Normalize model identifier (e.g., "openai/gpt-4o" -> "gpt-4o")
         let clean_model = if let Some((_, stripped)) = raw_model.split_once('/') {
             stripped
@@ -571,12 +596,8 @@ impl RateLimiter {
                 .get(raw_model)
                 .or_else(|| cfg.model_limits.get(clean_model));
 
-            let effective_rpm = model_limits
-                .and_then(|l| l.rpm)
-                .or(cfg.model_default_rpm);
-            let effective_tpm = model_limits
-                .and_then(|l| l.tpm)
-                .or(cfg.model_default_tpm);
+            let effective_rpm = model_limits.and_then(|l| l.rpm).or(cfg.model_default_rpm);
+            let effective_tpm = model_limits.and_then(|l| l.tpm).or(cfg.model_default_tpm);
 
             if effective_rpm.is_none() && effective_tpm.is_none() {
                 return Ok(());
@@ -628,7 +649,9 @@ impl RateLimiter {
 
             // 2. Check TPM
             if let Some(tpm) = effective_tpm {
-                if state.total_tokens + estimated_tokens > tpm || (state.total_tokens >= tpm && estimated_tokens == 0) {
+                if state.total_tokens + estimated_tokens > tpm
+                    || (state.total_tokens >= tpm && estimated_tokens == 0)
+                {
                     let mut accumulated = state.total_tokens;
                     let mut retry_after = window_secs;
                     for (t, tok) in &state.token_entries {
@@ -661,7 +684,10 @@ impl RateLimiter {
         }
 
         // Slow path: new entry
-        let mut entry = self.model_windows.entry(clean_model.to_string()).or_default();
+        let mut entry = self
+            .model_windows
+            .entry(clean_model.to_string())
+            .or_default();
         let state = entry.value_mut();
         state.last_access = now;
         state.request_timestamps.push_back(now);
@@ -674,8 +700,13 @@ impl RateLimiter {
     }
 
     /// Evaluates model rate limit and returns an HTTP 429 Response on rejection.
-    pub fn check_model_rate_limit(&self, model: &str, estimated_tokens: u64) -> Result<(), Response> {
-        self.check_model(model, estimated_tokens).map_err(|e| e.to_response())
+    pub fn check_model_rate_limit(
+        &self,
+        model: &str,
+        estimated_tokens: u64,
+    ) -> Result<(), Response> {
+        self.check_model(model, estimated_tokens)
+            .map_err(|e| e.to_response())
     }
 
     /// Records completed token consumption (prompt + completion) for TPM accounting.
@@ -697,7 +728,10 @@ impl RateLimiter {
             state.total_tokens = state.total_tokens.saturating_add(tokens);
             state.token_entries.push_back((now, tokens));
         } else {
-            let mut entry = self.model_windows.entry(clean_model.to_string()).or_default();
+            let mut entry = self
+                .model_windows
+                .entry(clean_model.to_string())
+                .or_default();
             let state = entry.value_mut();
             state.last_access = now;
             state.total_tokens = state.total_tokens.saturating_add(tokens);
@@ -713,7 +747,11 @@ impl RateLimiter {
 
     /// Explicitly resets the sliding window for a specific model.
     pub fn reset_model(&self, model: &str) {
-        let clean = if let Some((_, s)) = model.split_once('/') { s } else { model };
+        let clean = if let Some((_, s)) = model.split_once('/') {
+            s
+        } else {
+            model
+        };
         self.model_windows.remove(clean);
         self.model_windows.remove(model);
     }
@@ -859,7 +897,10 @@ mod tests {
         assert!(cfg.ip_allowlist.is_empty());
         assert_eq!(cfg.model_default_tpm, None);
         assert!(!cfg.model_limits.contains_key("gpt-4o"));
-        assert_eq!(cfg.model_limits.get("claude-3-7-sonnet").unwrap().rpm, Some(3));
+        assert_eq!(
+            cfg.model_limits.get("claude-3-7-sonnet").unwrap().rpm,
+            Some(3)
+        );
 
         // Previously throttled IP (2 requests recorded) now succeeds up to 5
         assert!(limiter.check_ip("203.0.113.10").is_ok());

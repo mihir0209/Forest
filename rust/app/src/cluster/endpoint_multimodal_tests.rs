@@ -344,7 +344,13 @@ async fn endpoint_multimodal_real_master_pg_native_worker_and_scoped_http_artifa
     let weak = Arc::downgrade(&cluster);
     drop(cluster);
     drop(db);
-    tokio::time::timeout(Duration::from_secs(5),async { while weak.strong_count()>0 { tokio::time::sleep(Duration::from_millis(20)).await; } }).await.expect("Master and connection tasks must stop before fixture schema removal");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while weak.strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Master and connection tasks must stop before fixture schema removal");
     let cleanup = pool.acquire().await.unwrap();
     cleanup
         .client()

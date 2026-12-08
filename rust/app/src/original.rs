@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -48,25 +48,36 @@ impl Original {
     }
 
     pub async fn start() -> Self {
-        let disabled = std::env::var("STANDALONE").map(|v| v == "1" || v == "true").unwrap_or(false)
-            || std::env::var("NO_NODE").map(|v| v == "1" || v == "true").unwrap_or(false);
+        let disabled = std::env::var("STANDALONE")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false)
+            || std::env::var("NO_NODE")
+                .map(|v| v == "1" || v == "true")
+                .unwrap_or(false);
 
         if disabled {
-            tracing::info!("Running in standalone single-binary mode (embedded UI active, Node.js disabled)");
+            tracing::info!(
+                "Running in standalone single-binary mode (embedded UI active, Node.js disabled)"
+            );
             return Self::empty();
         }
 
         let root_path = Path::new(ROOT);
         let server_script = root_path.join("custom-server.js");
         if !server_script.exists() {
-            tracing::info!("custom-server.js not found at {}; running in standalone embedded UI mode", server_script.display());
+            tracing::info!(
+                "custom-server.js not found at {}; running in standalone embedded UI mode",
+                server_script.display()
+            );
             return Self::empty();
         }
 
         let port = match TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()) {
             Ok(a) => a.port(),
             Err(e) => {
-                tracing::warn!("Failed to bind free port for original server ({e}); using embedded UI fallback");
+                tracing::warn!(
+                    "Failed to bind free port for original server ({e}); using embedded UI fallback"
+                );
                 return Self::empty();
             }
         };
@@ -83,7 +94,9 @@ impl Original {
         let mut child = match spawn_res {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!("Failed to spawn child process ({e}); running in standalone embedded UI mode");
+                tracing::warn!(
+                    "Failed to spawn child process ({e}); running in standalone embedded UI mode"
+                );
                 return Self::empty();
             }
         };
@@ -94,11 +107,15 @@ impl Original {
             .is_err()
         {
             if let Ok(Some(status)) = child.try_wait() {
-                tracing::warn!("Child process exited ({status}) before listening; using embedded UI mode");
+                tracing::warn!(
+                    "Child process exited ({status}) before listening; using embedded UI mode"
+                );
                 return Self::empty();
             }
             if Instant::now() >= deadline {
-                tracing::warn!("Child process did not listen within timeout; using embedded UI mode");
+                tracing::warn!(
+                    "Child process did not listen within timeout; using embedded UI mode"
+                );
                 let _ = child.kill();
                 return Self::empty();
             }
@@ -153,11 +170,7 @@ fn sanitize_location(loc: &str, base: &str) -> String {
                 rel.push('?');
                 rel.push_str(query);
             }
-            if rel.is_empty() {
-                "/".to_string()
-            } else {
-                rel
-            }
+            if rel.is_empty() { "/".to_string() } else { rel }
         } else {
             loc.to_string()
         }
@@ -173,7 +186,9 @@ pub async fn proxy(State(state): State<crate::routes::AppState>, req: Request) -
     let (parts, body) = req.into_parts();
 
     let prefer_embedded = original.base.is_empty()
-        || std::env::var("EMBED_UI").map(|v| v == "1" || v == "true").unwrap_or(false);
+        || std::env::var("EMBED_UI")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false);
 
     let raw_path = parts.uri.path();
     if (prefer_embedded && !raw_path.starts_with("/api/"))

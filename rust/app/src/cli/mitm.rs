@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::mitm::ca::{
-    check_ca_installed, get_cert_fingerprint_from_pem_file, install_ca_to_system,
-    uninstall_ca_from_system, CertificateAuthority,
+    CertificateAuthority, check_ca_installed, get_cert_fingerprint_from_pem_file,
+    install_ca_to_system, uninstall_ca_from_system,
 };
 use crate::mitm::dns::{
-    check_tool_dns_status, clean_all_mitm_dns, disable_dns_for_hosts, enable_dns_for_hosts,
-    get_hosts_file_path, TOOL_HOSTS,
+    TOOL_HOSTS, check_tool_dns_status, clean_all_mitm_dns, disable_dns_for_hosts,
+    enable_dns_for_hosts, get_hosts_file_path,
 };
 use crate::mitm::server::{MitmConfig, MitmServer};
 
@@ -167,9 +167,15 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
                     all_hosts.extend_from_slice(hosts);
                 }
                 if let Err(e) = enable_dns_for_hosts(&all_hosts) {
-                    println!("\x1b[33m!\x1b[0m Warning: Failed to set loopback DNS: {}", e);
+                    println!(
+                        "\x1b[33m!\x1b[0m Warning: Failed to set loopback DNS: {}",
+                        e
+                    );
                 } else {
-                    println!("\x1b[32m✔\x1b[0m Configured loopback DNS entries for {} target hosts", all_hosts.len());
+                    println!(
+                        "\x1b[32m✔\x1b[0m Configured loopback DNS entries for {} target hosts",
+                        all_hosts.len()
+                    );
                 }
             }
 
@@ -184,7 +190,10 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
                     mitm_dir,
                 };
                 let server = Arc::new(MitmServer::new(config, ca));
-                println!("\x1b[36m>\x1b[0m Starting 9Router MITM TLS interceptor in foreground on port {}...", port);
+                println!(
+                    "\x1b[36m>\x1b[0m Starting 9Router MITM TLS interceptor in foreground on port {}...",
+                    port
+                );
                 server.run(crate::cli::common::shutdown_signal()).await?;
                 return Ok(true);
             }
@@ -199,7 +208,10 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
                 .open(&mgr.log_file)?;
             let log_err = log_out.try_clone()?;
 
-            println!("\x1b[36m>\x1b[0m Spawning 9Router MITM background daemon on port {}...", port);
+            println!(
+                "\x1b[36m>\x1b[0m Spawning 9Router MITM background daemon on port {}...",
+                port
+            );
 
             let mut cmd = Command::new(&current_exe);
             cmd.args(["mitm", "run", "--port", &port.to_string()]);
@@ -253,7 +265,10 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
                 println!("  Port: {}", port);
                 println!("  Logs: {}", mgr.log_file.display());
             } else {
-                println!("\x1b[31m✘\x1b[0m Interceptor process started (PID: {}) but port {} did not respond in time.", child_pid, port);
+                println!(
+                    "\x1b[31m✘\x1b[0m Interceptor process started (PID: {}) but port {} did not respond in time.",
+                    child_pid, port
+                );
                 println!("  Check logs: tail -n 20 {}", mgr.log_file.display());
             }
 
@@ -299,7 +314,10 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
             let mgr = MitmDaemonManager::new();
             if let Some(rec) = mgr.read_pid_record() {
                 if MitmDaemonManager::is_pid_alive(rec.pid) {
-                    println!("\x1b[36m>\x1b[0m Stopping 9Router MITM interceptor (PID: {})...", rec.pid);
+                    println!(
+                        "\x1b[36m>\x1b[0m Stopping 9Router MITM interceptor (PID: {})...",
+                        rec.pid
+                    );
                     #[cfg(unix)]
                     {
                         let _ = Command::new("kill").arg(rec.pid.to_string()).status();
@@ -317,7 +335,10 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
             }
 
             if let Err(e) = clean_all_mitm_dns() {
-                println!("\x1b[33m!\x1b[0m Notice: Could not automatically clean /etc/hosts: {}", e);
+                println!(
+                    "\x1b[33m!\x1b[0m Notice: Could not automatically clean /etc/hosts: {}",
+                    e
+                );
             } else {
                 println!("\x1b[32m✔\x1b[0m Cleaned 9Router loopback DNS entries from hosts file.");
             }
@@ -348,7 +369,10 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
             let cert_path = data_dir.join("mitm").join("rootCA.crt");
             println!("\nRoot CA Certificate:");
             if cert_path.exists() {
-                println!("  Certificate: \x1b[32mGenerated\x1b[0m ({})", cert_path.display());
+                println!(
+                    "  Certificate: \x1b[32mGenerated\x1b[0m ({})",
+                    cert_path.display()
+                );
                 if let Ok(fp) = get_cert_fingerprint_from_pem_file(&cert_path) {
                     println!("  Fingerprint: {}", fp);
                 }
@@ -356,10 +380,14 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
                 if installed {
                     println!("  Trust Store: \x1b[32mInstalled & Trusted\x1b[0m");
                 } else {
-                    println!("  Trust Store: \x1b[33mNot Installed in OS Store\x1b[0m (Run '9r mitm install-ca')");
+                    println!(
+                        "  Trust Store: \x1b[33mNot Installed in OS Store\x1b[0m (Run '9r mitm install-ca')"
+                    );
                 }
             } else {
-                println!("  Certificate: \x1b[31mNot generated yet\x1b[0m (Run '9r mitm start' or '9r mitm install-ca')");
+                println!(
+                    "  Certificate: \x1b[31mNot generated yet\x1b[0m (Run '9r mitm start' or '9r mitm install-ca')"
+                );
             }
 
             // 3. DNS Status
@@ -369,7 +397,11 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
                 let dns_map = check_tool_dns_status(&content);
                 for &(tool, hosts) in TOOL_HOSTS {
                     let active = dns_map.get(tool).copied().unwrap_or(false);
-                    let symbol = if active { "\x1b[32m[Active]\x1b[0m" } else { "\x1b[90m[Inactive]\x1b[0m" };
+                    let symbol = if active {
+                        "\x1b[32m[Active]\x1b[0m"
+                    } else {
+                        "\x1b[90m[Inactive]\x1b[0m"
+                    };
                     println!("  {:<12} {:<10} ({})", tool, symbol, hosts.join(", "));
                 }
             } else {
@@ -384,7 +416,9 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
             let _ = CertificateAuthority::load_or_generate(&mitm_dir)?;
             let cert_path = mitm_dir.join("rootCA.crt");
 
-            println!("\x1b[36m>\x1b[0m Installing 9Router Root CA certificate into OS trust store...");
+            println!(
+                "\x1b[36m>\x1b[0m Installing 9Router Root CA certificate into OS trust store..."
+            );
             install_ca_to_system(&cert_path)?;
 
             if let Ok(fp) = get_cert_fingerprint_from_pem_file(&cert_path) {
@@ -397,7 +431,9 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
             let data_dir = crate::config::resolve_data_dir();
             let cert_path = data_dir.join("mitm").join("rootCA.crt");
 
-            println!("\x1b[36m>\x1b[0m Removing 9Router Root CA certificate from OS trust store...");
+            println!(
+                "\x1b[36m>\x1b[0m Removing 9Router Root CA certificate from OS trust store..."
+            );
             uninstall_ca_from_system(&cert_path)?;
             println!("\x1b[32m✔\x1b[0m Root CA certificate uninstalled.");
             Ok(true)
@@ -411,7 +447,10 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
                 match found {
                     Some((_, hosts)) => hosts.to_vec(),
                     None => {
-                        eprintln!("Unknown tool: {}. Available: antigravity, copilot, kiro, cursor, openai, anthropic, cloudflare", tool);
+                        eprintln!(
+                            "Unknown tool: {}. Available: antigravity, copilot, kiro, cursor, openai, anthropic, cloudflare",
+                            tool
+                        );
                         return Ok(true);
                     }
                 }
@@ -425,12 +464,18 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
 
             match action {
                 "enable" => {
-                    println!("\x1b[36m>\x1b[0m Adding loopback DNS entries for {} hosts...", target_hosts.len());
+                    println!(
+                        "\x1b[36m>\x1b[0m Adding loopback DNS entries for {} hosts...",
+                        target_hosts.len()
+                    );
                     enable_dns_for_hosts(&target_hosts)?;
                     println!("\x1b[32m✔\x1b[0m Hosts added to 127.0.0.1 successfully.");
                 }
                 "disable" => {
-                    println!("\x1b[36m>\x1b[0m Removing loopback DNS entries for {} hosts...", target_hosts.len());
+                    println!(
+                        "\x1b[36m>\x1b[0m Removing loopback DNS entries for {} hosts...",
+                        target_hosts.len()
+                    );
                     disable_dns_for_hosts(&target_hosts)?;
                     println!("\x1b[32m✔\x1b[0m Hosts removed successfully.");
                 }
@@ -441,18 +486,28 @@ pub async fn run_mitm_command(args: &[String]) -> Result<bool> {
                     println!("\x1b[1m=== 9Router Tool DNS Configuration ===\x1b[0m");
                     for &(tool, hosts) in TOOL_HOSTS {
                         let active = dns_map.get(tool).copied().unwrap_or(false);
-                        let badge = if active { "\x1b[32mENABLED\x1b[0m" } else { "\x1b[90mDISABLED\x1b[0m" };
+                        let badge = if active {
+                            "\x1b[32mENABLED\x1b[0m"
+                        } else {
+                            "\x1b[90mDISABLED\x1b[0m"
+                        };
                         println!("  {:<12} {:<10} -> {}", tool, badge, hosts.join(", "));
                     }
                 }
                 other => {
-                    eprintln!("Unknown dns subcommand: {}. Usage: 9r mitm dns [enable|disable|status] [tool]", other);
+                    eprintln!(
+                        "Unknown dns subcommand: {}. Usage: 9r mitm dns [enable|disable|status] [tool]",
+                        other
+                    );
                 }
             }
             Ok(true)
         }
         other => {
-            eprintln!("Unknown mitm subcommand: {}. Run '9r mitm --help' for usage.", other);
+            eprintln!(
+                "Unknown mitm subcommand: {}. Run '9r mitm --help' for usage.",
+                other
+            );
             Ok(true)
         }
     }
@@ -475,7 +530,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_mitm_cli_dns_status() {
-        assert!(run_mitm_command(&["dns".to_string(), "status".to_string()]).await.unwrap());
+        assert!(
+            run_mitm_command(&["dns".to_string(), "status".to_string()])
+                .await
+                .unwrap()
+        );
     }
 
     #[test]

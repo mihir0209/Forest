@@ -195,7 +195,7 @@ function MediaProvidersToggle({ collapsed, mediaOpen, onToggle, active }) {
   );
 }
 
-export default function Sidebar({ onClose, collapsed = false, onToggleCollapse }) {
+export default function Sidebar({ onClose, collapsed = false, onToggleCollapse, showCluster = false }) {
   const pathname = usePathname();
   const [mediaOpen, setMediaOpen] = useState(false);
   const [isDisconnected, setIsDisconnected] = useState(false);
@@ -249,6 +249,7 @@ export default function Sidebar({ onClose, collapsed = false, onToggleCollapse }
 
         {/* Navigation */}
         <nav className={cn("flex-1 py-2 space-y-0.5 overflow-y-auto custom-scrollbar", collapsed ? "px-3" : "px-4")}>
+          {showCluster && <SidebarLink href="/cluster" label="Cluster" icon="hub" collapsed={collapsed} active={pathname.startsWith("/cluster")} onClick={onClose} />}
           {navItems.map((item) => (
             <SidebarLink
               key={item.href}
@@ -362,6 +363,7 @@ export default function Sidebar({ onClose, collapsed = false, onToggleCollapse }
 }
 
 Sidebar.propTypes = {
+  showCluster: PropTypes.bool,
   onClose: PropTypes.func,
   collapsed: PropTypes.bool,
   onToggleCollapse: PropTypes.func,

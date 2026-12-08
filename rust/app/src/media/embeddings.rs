@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use axum::{
-    extract::State,
-    http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
     Json,
+    extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -201,10 +201,14 @@ pub fn resolve_embedding_target(
                 || node.id == "cloudflare-ai";
 
             if is_cf_node {
-                let cf_conn = active_conns.iter().find(|c| c.provider == "cloudflare-ai" || c.provider == "cf" || c.provider == node.id);
+                let cf_conn = active_conns.iter().find(|c| {
+                    c.provider == "cloudflare-ai" || c.provider == "cf" || c.provider == node.id
+                });
                 let account_id = cf_conn
                     .and_then(|c| {
-                        c.data.extra.get("providerSpecificData")
+                        c.data
+                            .extra
+                            .get("providerSpecificData")
                             .and_then(|psd| psd.get("accountId"))
                             .or_else(|| c.data.extra.get("accountId"))
                             .and_then(|aid| aid.as_str())
@@ -215,7 +219,10 @@ pub fn resolve_embedding_target(
 
                 let cf_model = normalize_cloudflare_model(&upstream_model);
                 let base_url = if !node.base_url.is_empty() {
-                    let b = node.base_url.replace("{accountId}", &account_id).replace("{model}", &cf_model);
+                    let b = node
+                        .base_url
+                        .replace("{accountId}", &account_id)
+                        .replace("{model}", &cf_model);
                     if b.ends_with("/ai/run") {
                         format!("{}/{}", b, cf_model)
                     } else if b.contains("/ai/run/") {
@@ -224,11 +231,18 @@ pub fn resolve_embedding_target(
                         format!("{}/{}", b.trim_end_matches('/'), cf_model)
                     }
                 } else {
-                    format!("https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{}", account_id, cf_model)
+                    format!(
+                        "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{}",
+                        account_id, cf_model
+                    )
                 };
 
-                let api_key = cf_conn.and_then(|c| c.data.api_key.clone())
-                    .or_else(|| node.data.get("apiKey").and_then(|v| v.as_str()).map(|s| s.to_string()));
+                let api_key = cf_conn.and_then(|c| c.data.api_key.clone()).or_else(|| {
+                    node.data
+                        .get("apiKey")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                });
 
                 return EmbeddingTarget::Cloudflare {
                     account_id,
@@ -238,10 +252,18 @@ pub fn resolve_embedding_target(
                 };
             }
 
-            let mut api_key = node.data.get("apiKey").and_then(|v| v.as_str()).map(ToString::to_string);
+            let mut api_key = node
+                .data
+                .get("apiKey")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
             let mut custom_headers = None;
 
-            if let Some(pc) = active_conns.iter().find(|c| c.provider == node.id || c.provider == node.prefix || node.name.as_ref() == Some(&c.provider)) {
+            if let Some(pc) = active_conns.iter().find(|c| {
+                c.provider == node.id
+                    || c.provider == node.prefix
+                    || node.name.as_ref() == Some(&c.provider)
+            }) {
                 if api_key.is_none() {
                     api_key = pc.data.api_key.clone();
                 }
@@ -276,11 +298,15 @@ pub fn resolve_embedding_target(
         || model.starts_with("cloudflare-ai/");
 
     if is_cloudflare {
-        let cf_conn = active_conns.iter().find(|c| c.provider == "cloudflare-ai" || c.provider == "cf");
+        let cf_conn = active_conns
+            .iter()
+            .find(|c| c.provider == "cloudflare-ai" || c.provider == "cf");
         let env_aid = std::env::var("CLOUDFLARE_ACCOUNT_ID").ok();
         let account_id = cf_conn
             .and_then(|c| {
-                c.data.extra.get("providerSpecificData")
+                c.data
+                    .extra
+                    .get("providerSpecificData")
                     .and_then(|psd| psd.get("accountId"))
                     .or_else(|| c.data.extra.get("accountId"))
                     .and_then(|aid| aid.as_str())
@@ -292,7 +318,9 @@ pub fn resolve_embedding_target(
         let cf_model = normalize_cloudflare_model(model);
         let endpoint_url = if let Some(cf_c) = cf_conn {
             if let Some(b) = &cf_c.data.base_url {
-                let replaced = b.replace("{accountId}", &account_id).replace("{model}", &cf_model);
+                let replaced = b
+                    .replace("{accountId}", &account_id)
+                    .replace("{model}", &cf_model);
                 if replaced.ends_with("/ai/run") {
                     format!("{}/{}", replaced, cf_model)
                 } else if replaced.contains("/ai/run/") {
@@ -301,14 +329,23 @@ pub fn resolve_embedding_target(
                     format!("{}/{}", replaced.trim_end_matches('/'), cf_model)
                 }
             } else {
-                format!("https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{}", account_id, cf_model)
+                format!(
+                    "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{}",
+                    account_id, cf_model
+                )
             }
         } else {
-            format!("https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{}", account_id, cf_model)
+            format!(
+                "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{}",
+                account_id, cf_model
+            )
         };
 
-        let api_key = cf_conn.and_then(|c| c.data.api_key.clone())
-            .or_else(|| std::env::var("CLOUDFLARE_API_TOKEN").or_else(|_| std::env::var("CLOUDFLARE_API_KEY")).ok());
+        let api_key = cf_conn.and_then(|c| c.data.api_key.clone()).or_else(|| {
+            std::env::var("CLOUDFLARE_API_TOKEN")
+                .or_else(|_| std::env::var("CLOUDFLARE_API_KEY"))
+                .ok()
+        });
 
         return EmbeddingTarget::Cloudflare {
             account_id,
@@ -320,7 +357,9 @@ pub fn resolve_embedding_target(
 
     // 3. Provider prefix routing (e.g. "azure/text-embedding-ada-002", "ollama/all-minilm")
     if let Some((p_prefix, m_part)) = model.split_once('/') {
-        let conn_opt = active_conns.iter().find(|c| c.provider.eq_ignore_ascii_case(p_prefix));
+        let conn_opt = active_conns
+            .iter()
+            .find(|c| c.provider.eq_ignore_ascii_case(p_prefix));
         let provider = p_prefix.to_string();
 
         let (base_url, api_key, custom_headers) = if let Some(pc) = conn_opt {
@@ -329,7 +368,10 @@ pub fn resolve_embedding_target(
 
             if provider.eq_ignore_ascii_case("azure") {
                 if b_url.is_none() {
-                    b_url = pc.data.extra.get("providerSpecificData")
+                    b_url = pc
+                        .data
+                        .extra
+                        .get("providerSpecificData")
                         .and_then(|psd| psd.get("azureEndpoint"))
                         .or_else(|| pc.data.extra.get("azureEndpoint"))
                         .and_then(|v| v.as_str())
@@ -344,7 +386,10 @@ pub fn resolve_embedding_target(
                 }
             }
 
-            if (provider.eq_ignore_ascii_case("ollama") || provider.eq_ignore_ascii_case("ollama-local")) && b_url.is_none() {
+            if (provider.eq_ignore_ascii_case("ollama")
+                || provider.eq_ignore_ascii_case("ollama-local"))
+                && b_url.is_none()
+            {
                 b_url = Some("http://localhost:11434".to_string());
             }
 
@@ -360,8 +405,14 @@ pub fn resolve_embedding_target(
                 }
                 hmap = Some(m);
             }
-            (b_url.unwrap_or_else(|| "https://api.openai.com".to_string()), pc.data.api_key.clone(), hmap)
-        } else if provider.eq_ignore_ascii_case("ollama") || provider.eq_ignore_ascii_case("ollama-local") {
+            (
+                b_url.unwrap_or_else(|| "https://api.openai.com".to_string()),
+                pc.data.api_key.clone(),
+                hmap,
+            )
+        } else if provider.eq_ignore_ascii_case("ollama")
+            || provider.eq_ignore_ascii_case("ollama-local")
+        {
             ("http://localhost:11434".to_string(), None, None)
         } else {
             ("https://api.openai.com".to_string(), None, None)
@@ -377,8 +428,15 @@ pub fn resolve_embedding_target(
     }
 
     // 4. Match by defaultModel
-    if let Some(pc) = active_conns.iter().find(|c| c.data.default_model.as_deref() == Some(model)) {
-        let base_url = pc.data.base_url.clone().unwrap_or_else(|| "https://api.openai.com".to_string());
+    if let Some(pc) = active_conns
+        .iter()
+        .find(|c| c.data.default_model.as_deref() == Some(model))
+    {
+        let base_url = pc
+            .data
+            .base_url
+            .clone()
+            .unwrap_or_else(|| "https://api.openai.com".to_string());
         return EmbeddingTarget::OpenAiCompatible {
             provider: pc.provider.clone(),
             model: model.to_string(),
@@ -389,10 +447,15 @@ pub fn resolve_embedding_target(
     }
 
     // 5. Default OpenAI
-    let openai_conn = active_conns.iter().find(|c| c.provider.eq_ignore_ascii_case("openai"));
+    let openai_conn = active_conns
+        .iter()
+        .find(|c| c.provider.eq_ignore_ascii_case("openai"));
     let (base_url, api_key) = if let Some(pc) = openai_conn {
         (
-            pc.data.base_url.clone().unwrap_or_else(|| "https://api.openai.com".to_string()),
+            pc.data
+                .base_url
+                .clone()
+                .unwrap_or_else(|| "https://api.openai.com".to_string()),
             pc.data.api_key.clone(),
         )
     } else {
@@ -432,9 +495,7 @@ pub fn format_embedding_items(
                 }
                 serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(&bytes))
             } else {
-                serde_json::Value::Array(
-                    emb.iter().map(|&n| serde_json::json!(n)).collect(),
-                )
+                serde_json::Value::Array(emb.iter().map(|&n| serde_json::json!(n)).collect())
             };
 
             EmbeddingItem {
@@ -521,7 +582,10 @@ pub fn normalize_openai_embeddings_response(
     // 1. Standard OpenAI response: { object: "list", data: [{ object: "embedding", index: 0, embedding: [...] }] }
     if val.get("object").and_then(|v| v.as_str()) == Some("list") {
         if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
-            if arr.iter().all(|item| item.is_object() && item.get("embedding").is_some()) {
+            if arr
+                .iter()
+                .all(|item| item.is_object() && item.get("embedding").is_some())
+            {
                 let prompt_tokens = val
                     .get("usage")
                     .and_then(|u| u.get("prompt_tokens").or_else(|| u.get("input_tokens")))
@@ -548,12 +612,16 @@ pub fn normalize_openai_embeddings_response(
                             .and_then(|v| v.as_u64())
                             .map(|v| v as usize)
                             .unwrap_or(i);
-                        let mut emb = item.get("embedding").cloned().unwrap_or(serde_json::Value::Array(vec![]));
+                        let mut emb = item
+                            .get("embedding")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Array(vec![]));
 
                         if is_base64 && emb.is_array() {
                             if let Some(arr) = emb.as_array() {
                                 use base64::Engine;
-                                let floats: Vec<f64> = arr.iter().filter_map(|n| n.as_f64()).collect();
+                                let floats: Vec<f64> =
+                                    arr.iter().filter_map(|n| n.as_f64()).collect();
                                 let mut bytes = Vec::with_capacity(floats.len() * 4);
                                 for &f in &floats {
                                     bytes.extend_from_slice(&(f as f32).to_le_bytes());
@@ -667,7 +735,10 @@ pub fn normalize_openai_embeddings_response(
         }
     }
 
-    Err(format!("Unrecognized embeddings response structure from upstream: {}", val))
+    Err(format!(
+        "Unrecognized embeddings response structure from upstream: {}",
+        val
+    ))
 }
 
 /// Core execution logic for embeddings request.
@@ -755,13 +826,13 @@ pub async fn handle_embeddings_inner(
     }
 
     if !api_key.allowed_endpoints.is_empty() {
-        let allowed = api_key
-            .allowed_endpoints
-            .split(',')
-            .any(|ep| {
-                let ep_t = ep.trim();
-                ep_t == "*" || ep_t == "embeddings" || ep_t == "/v1/embeddings" || ep_t == "/api/v1/embeddings"
-            });
+        let allowed = api_key.allowed_endpoints.split(',').any(|ep| {
+            let ep_t = ep.trim();
+            ep_t == "*"
+                || ep_t == "embeddings"
+                || ep_t == "/v1/embeddings"
+                || ep_t == "/api/v1/embeddings"
+        });
         if !allowed {
             return (
                 StatusCode::FORBIDDEN,
@@ -885,7 +956,8 @@ pub async fn handle_embeddings_inner(
             .and_then(|e| e.get("message").or(Some(e)))
             .and_then(|m| m.as_str())
             .or_else(|| {
-                err_json.get("errors")
+                err_json
+                    .get("errors")
                     .and_then(|e| e.as_array())
                     .and_then(|arr| arr.first())
                     .and_then(|e| e.get("message"))
@@ -1005,7 +1077,9 @@ pub async fn embeddings_handler(
     let api_key = match crate::routes::authenticate(&headers, &state.db) {
         Ok(k) => k,
         Err(auth_err) => {
-            if crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db).is_ok() {
+            if crate::auth::verify_internal_auth(&headers, &state.config.jwt_secret, &state.db)
+                .is_ok()
+            {
                 ApiKey {
                     id: "dashboard-session".to_string(),
                     key: "dashboard-session".to_string(),
@@ -1461,7 +1535,8 @@ mod tests {
             "dimensions": 1536
         }"#;
 
-        let req: EmbeddingRequest = serde_json::from_str(raw).expect("should deserialize EmbeddingRequest");
+        let req: EmbeddingRequest =
+            serde_json::from_str(raw).expect("should deserialize EmbeddingRequest");
         assert_eq!(req.model, "text-embedding-3-small");
         assert_eq!(req.user.as_deref(), Some("test-user-42"));
         assert_eq!(req.encoding_format.as_deref(), Some("float"));

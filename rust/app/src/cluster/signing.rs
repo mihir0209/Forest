@@ -317,6 +317,8 @@ pub enum Action {
     UpdateAgent,
     GetStatus,
     ExecuteCommand,
+    FetchPackage,
+    SyncPackage,
 }
 
 impl Action {
@@ -333,6 +335,8 @@ impl Action {
             Self::UpdateAgent => "UPDATE_AGENT",
             Self::GetStatus => "GET_STATUS",
             Self::ExecuteCommand => "EXECUTE_COMMAND",
+            Self::FetchPackage => "FETCH_PACKAGE",
+            Self::SyncPackage => "SYNC_PACKAGE",
         }
     }
     pub fn needs_model(self) -> bool {
@@ -453,6 +457,8 @@ pub struct Operation {
     pub sources: BTreeMap<String, SourceGrant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<crate::worker::command_config::SignedCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<super::packages::Transfer>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -524,6 +530,13 @@ impl SignedOperation {
         } else {
             ensure!(operation.command.is_none(), "Unexpected command parameters");
         }
+        if matches!(operation.action, Action::FetchPackage | Action::SyncPackage) {
+            let transfer = operation.transfer.as_ref().context("Missing signed package transfer")?;
+            transfer.validate()?;
+            ensure!((operation.action == Action::SyncPackage) == transfer.source.is_some()
+                && operation.expires_at-operation.issued_at <= 3600, "Transfer type or expiry mismatch");
+            if let Some(source) = &transfer.source { ensure!(source.worker_id != worker, "Self sync rejected"); }
+        } else { ensure!(operation.transfer.is_none(), "Unexpected package transfer"); }
         if operation.action == Action::InstallModel {
             let manifest = &operation
                 .manifest
@@ -543,6 +556,15 @@ impl SignedOperation {
                         .all(|source| operation.sources.contains_key(*source)),
                 "Artifact authorizations must match the manifest sources exactly"
             );
+        } else if operation.action == Action::FetchPackage {
+            let transfer = operation.transfer.as_ref().context("Missing transfer")?;
+            let expected: HashSet<String> = transfer.recipe.files.iter().map(|file| super::packages::file_source_id(&file.path)).collect();
+            ensure!(operation.sources.len() == expected.len() && expected.iter().all(|source| operation.sources.contains_key(source)), "Package sources must match recipe files");
+            for file in &transfer.recipe.files {
+                ensure!(operation.sources[&super::packages::file_source_id(&file.path)].url == file.url, "Package source differs from recipe");
+            }
+        } else if operation.action == Action::SyncPackage {
+            ensure!(operation.sources.is_empty(), "LAN sync cannot carry provider artifact grants");
         } else if operation.action == Action::UpdateAgent {
             validate_worker_release_sources(&operation.sources)?;
         } else {
@@ -745,6 +767,21 @@ impl SigningService {
         self.key.is_some() && self.worker_release_base.is_some()
     }
 
+    pub(super) fn can_sign(&self) -> bool {
+        self.key.is_some()
+    }
+
+    pub fn sign_manifest(&self, manifest: Manifest) -> Result<SignedManifest> {
+        manifest.validate()?;
+        let key = self.key.as_ref().context("Master signing key is not configured")?;
+        let signed = SignedManifest {
+            signature_b64: STANDARD.encode(key.sign(&canonical(&manifest)?).as_ref()),
+            manifest,
+        };
+        signed.verify(&self.public_key)?;
+        Ok(signed)
+    }
+
     pub fn sign(&self, operation: Operation) -> Result<SignedOperation> {
         let key = self
             .key
@@ -776,6 +813,8 @@ impl SigningService {
                     "Worker update sources differ from master configuration"
                 );
                 https_url(&grant.url)?;
+            } else if matches!(operation.operation.action, Action::FetchPackage | Action::SyncPackage) {
+                super::packages::source_allowed(&grant.url, &self.repository_bases)?;
             } else {
                 approved_url(&grant.url, &self.repository_bases)?;
             }
@@ -868,6 +907,7 @@ mod worker_release_tests {
             manifest: None,
             sources: service.worker_release_sources(now + 300).unwrap(),
             command: None,
+            transfer: None,
         };
         service.sign(operation.clone()).unwrap();
         assert!(invalid_config.worker_release_base_display().is_none());

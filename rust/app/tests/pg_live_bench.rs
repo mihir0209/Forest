@@ -1,6 +1,6 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -53,7 +53,8 @@ fn make_api_key(id: &str, key: &str, owner: Option<&str>) -> ApiKey {
 }
 
 fn make_provider_conn(id: &str, provider: &str, priority: i64, active: bool) -> ProviderConnection {
-    let raw = r#"{"apiKey":"sk-provider-secret","baseUrl":"https://api.openai.com/v1"}"#.to_string();
+    let raw =
+        r#"{"apiKey":"sk-provider-secret","baseUrl":"https://api.openai.com/v1"}"#.to_string();
     let data: ConnectionData = serde_json::from_str(&raw).unwrap_or_default();
     ProviderConnection {
         id: id.to_string(),
@@ -73,7 +74,9 @@ fn make_provider_conn(id: &str, provider: &str, priority: i64, active: bool) -> 
 #[tokio::test]
 async fn test_pg_bootstrap_idempotency_and_ddl_isolation() {
     let Some(url) = live_pg_url() else {
-        eprintln!("[SKIP] TEST_DATABASE_URL / DATABASE_URL unset; skipping live Postgres isolation test");
+        eprintln!(
+            "[SKIP] TEST_DATABASE_URL / DATABASE_URL unset; skipping live Postgres isolation test"
+        );
         return;
     };
 
@@ -94,14 +97,21 @@ async fn test_pg_bootstrap_idempotency_and_ddl_isolation() {
     let schema_b = db_b.pg_schema().expect("schema B");
     assert!(schema_a.starts_with("nr_"));
     assert!(schema_b.starts_with("nr_"));
-    assert_ne!(schema_a, schema_b, "Different DATA_DIRs must isolate schemas");
+    assert_ne!(
+        schema_a, schema_b,
+        "Different DATA_DIRs must isolate schemas"
+    );
 
     // Re-opening on same DATA_DIR must run DDL + migrations idempotently
     let db_a2 = Database::open(&cfg_a).expect("re-open Postgres instance A idempotently");
     assert_eq!(db_a2.pg_schema().as_deref(), Some(schema_a.as_str()));
 
     // Write in A -> must NOT leak into B
-    let key_a = make_api_key("iso-key-a", &format!("sk-iso-a-{}", nonce), Some("tenant-a"));
+    let key_a = make_api_key(
+        "iso-key-a",
+        &format!("sk-iso-a-{}", nonce),
+        Some("tenant-a"),
+    );
     db_a.save_api_key(&key_a).expect("save key in schema A");
     db_a.save_settings(&json!({ "requireApiKey": false, "tenantTag": "alpha" }))
         .expect("save settings in schema A");
@@ -126,7 +136,9 @@ async fn test_pg_bootstrap_idempotency_and_ddl_isolation() {
 #[tokio::test]
 async fn test_pg_multi_instance_shared_state_and_full_crud() {
     let Some(url) = live_pg_url() else {
-        eprintln!("[SKIP] TEST_DATABASE_URL / DATABASE_URL unset; skipping live Postgres CRUD test");
+        eprintln!(
+            "[SKIP] TEST_DATABASE_URL / DATABASE_URL unset; skipping live Postgres CRUD test"
+        );
         return;
     };
 
@@ -152,7 +164,9 @@ async fn test_pg_multi_instance_shared_state_and_full_crud() {
     assert_eq!(found_on_db2.budget_reset_hours, Some(24.5));
     assert!(db2.validate_key(&found_on_db2).is_ok());
 
-    let by_owner = db2.list_api_keys_by_owner("owner-42").expect("list by owner");
+    let by_owner = db2
+        .list_api_keys_by_owner("owner-42")
+        .expect("list by owner");
     assert_eq!(by_owner.len(), 1);
 
     let regen = db1
@@ -262,17 +276,39 @@ async fn test_pg_multi_instance_shared_state_and_full_crud() {
     db1.save_settings(&json!({ "requireApiKey": false, "sharedFlag": "yes" }))
         .expect("save settings");
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let s2 = db2.load_settings().expect("load settings on db2 via NOTIFY");
+    let s2 = db2
+        .load_settings()
+        .expect("load settings on db2 via NOTIFY");
     assert_eq!(s2["sharedFlag"], "yes");
 
     db1.set_model_alias("fast", "openai/gpt-4o-mini").unwrap();
-    db1.set_model_display_name("openai/gpt-4o", "GPT-4o Live").unwrap();
-    db1.disable_models("openai", &["gpt-3.5-turbo".to_string()]).unwrap();
+    db1.set_model_display_name("openai/gpt-4o", "GPT-4o Live")
+        .unwrap();
+    db1.disable_models("openai", &["gpt-3.5-turbo".to_string()])
+        .unwrap();
     db1.save_custom_model(&json!({ "provider": "vllm", "id": "llama-3.3-70b", "type": "llm" }))
         .unwrap();
-    assert_eq!(db1.load_model_aliases().unwrap().get("fast").map(String::as_str), Some("openai/gpt-4o-mini"));
-    assert_eq!(db1.load_model_display_names().unwrap().get("openai/gpt-4o").map(String::as_str), Some("GPT-4o Live"));
-    assert_eq!(db1.load_disabled_models().unwrap().get("openai").map(Vec::len), Some(1));
+    assert_eq!(
+        db1.load_model_aliases()
+            .unwrap()
+            .get("fast")
+            .map(String::as_str),
+        Some("openai/gpt-4o-mini")
+    );
+    assert_eq!(
+        db1.load_model_display_names()
+            .unwrap()
+            .get("openai/gpt-4o")
+            .map(String::as_str),
+        Some("GPT-4o Live")
+    );
+    assert_eq!(
+        db1.load_disabled_models()
+            .unwrap()
+            .get("openai")
+            .map(Vec::len),
+        Some(1)
+    );
     assert_eq!(db1.load_custom_models().unwrap().len(), 1);
 
     // 7. Usage History + Request Details write-behind flush + Analytics
@@ -314,7 +350,9 @@ async fn test_pg_multi_instance_shared_state_and_full_crud() {
     assert_eq!(chart.as_array().unwrap().len(), 24);
     let keys_usage = db2.get_api_keys_usage("24h").unwrap();
     assert_eq!(keys_usage.as_array().unwrap().len(), 1);
-    let rd = db2.get_request_details(1, 10, Some("openai"), None, None).unwrap();
+    let rd = db2
+        .get_request_details(1, 10, Some("openai"), None, None)
+        .unwrap();
     assert_eq!(rd["total"], 25);
     assert_eq!(db2.get_recent_logs(5).len(), 5);
 
@@ -345,7 +383,10 @@ async fn test_pg_multi_instance_shared_state_and_full_crud() {
     db1.record_metric_outcome(Some("t1"), "openai", "pc-1", "gpt-4o", true, 200, 35);
     let snap = db1.get_metrics_snapshot(Some("t1"));
     assert_eq!(snap["providers"].as_array().unwrap().len(), 1);
-    assert!(db1.get_prometheus_metrics(&snap).contains("provider_successes_total"));
+    assert!(
+        db1.get_prometheus_metrics(&snap)
+            .contains("provider_successes_total")
+    );
 
     // 10. Export & Import roundtrip into fresh schema
     let exported = db2.export_database().expect("export pg");
@@ -364,21 +405,26 @@ async fn test_pg_multi_instance_shared_state_and_full_crud() {
     assert!(db1.delete_combo("tier-1").unwrap());
     assert!(db1.delete_provider_node("pn-1").unwrap());
     assert!(db1.delete_api_key("pg-key-1").unwrap());
-    db1.delete_custom_model("vllm", "llama-3.3-70b", "llm").unwrap();
+    db1.delete_custom_model("vllm", "llama-3.3-70b", "llm")
+        .unwrap();
     db1.delete_model_alias("fast").unwrap();
     db1.delete_model_display_name("openai/gpt-4o").unwrap();
-    db1.enable_models("openai", &["gpt-3.5-turbo".to_string()]).unwrap();
+    db1.enable_models("openai", &["gpt-3.5-turbo".to_string()])
+        .unwrap();
 }
 
 #[tokio::test]
 async fn bench_live_postgres_vs_sqlite_wal() {
     let Some(url) = live_pg_url() else {
-        eprintln!("[SKIP] TEST_DATABASE_URL / DATABASE_URL unset; skipping live Postgres vs SQLite benchmark");
+        eprintln!(
+            "[SKIP] TEST_DATABASE_URL / DATABASE_URL unset; skipping live Postgres vs SQLite benchmark"
+        );
         return;
     };
 
     let nonce = Utc::now().timestamp_micros();
-    let sqlite_path = std::env::temp_dir().join(format!("nr_bench_wal_{}_{}.db", std::process::id(), nonce));
+    let sqlite_path =
+        std::env::temp_dir().join(format!("nr_bench_wal_{}_{}.db", std::process::id(), nonce));
     let _ = std::fs::remove_file(&sqlite_path);
 
     let sqlite_db = Database::open_path(&sqlite_path).expect("open sqlite WAL");
@@ -389,7 +435,11 @@ async fn bench_live_postgres_vs_sqlite_wal() {
     const NUM_KEYS: usize = 100;
     const NUM_CONNS: usize = 20;
     for i in 0..NUM_KEYS {
-        let k = make_api_key(&format!("bk-{}", i), &format!("sk-bench-{:04}", i), Some("bench"));
+        let k = make_api_key(
+            &format!("bk-{}", i),
+            &format!("sk-bench-{:04}", i),
+            Some("bench"),
+        );
         sqlite_db.save_api_key(&k).unwrap();
         pg_db.save_api_key(&k).unwrap();
     }
@@ -403,7 +453,10 @@ async fn bench_live_postgres_vs_sqlite_wal() {
         id: "bench-combo".to_string(),
         name: "bench-router".to_string(),
         kind: Some("fallback".to_string()),
-        models: vec!["openai/gpt-4o".to_string(), "anthropic/claude-3-5-sonnet".to_string()],
+        models: vec![
+            "openai/gpt-4o".to_string(),
+            "anthropic/claude-3-5-sonnet".to_string(),
+        ],
         strategy: Some("fallback".to_string()),
         match_rules: Some("[]".to_string()),
         custom_prompt: Some("".to_string()),
@@ -416,8 +469,12 @@ async fn bench_live_postgres_vs_sqlite_wal() {
     // Warmup caches
     let _ = sqlite_db.get_api_key_by_key("sk-bench-0042").unwrap();
     let _ = pg_db.get_api_key_by_key("sk-bench-0042").unwrap();
-    let _ = sqlite_db.get_active_provider_connections(Some("openai")).unwrap();
-    let _ = pg_db.get_active_provider_connections(Some("openai")).unwrap();
+    let _ = sqlite_db
+        .get_active_provider_connections(Some("openai"))
+        .unwrap();
+    let _ = pg_db
+        .get_active_provider_connections(Some("openai"))
+        .unwrap();
 
     // 1. Key Lookups (Single-thread, 5,000 ops for SQLite WAL & PG Memory-Tiered; 500 ops for PG Direct Wire)
     const LOOKUP_ITERS: usize = 5_000;
@@ -453,7 +510,9 @@ async fn bench_live_postgres_vs_sqlite_wal() {
 
     let t3 = Instant::now();
     for _ in 0..ROUTE_ITERS {
-        let conns = sqlite_db.get_active_provider_connections(Some("openai")).unwrap();
+        let conns = sqlite_db
+            .get_active_provider_connections(Some("openai"))
+            .unwrap();
         let chain = sqlite_db.resolve_combo_chain("bench-router");
         assert!(!conns.is_empty() && chain.len() == 2);
     }
@@ -461,7 +520,9 @@ async fn bench_live_postgres_vs_sqlite_wal() {
 
     let t4 = Instant::now();
     for _ in 0..ROUTE_ITERS {
-        let conns = pg_db.get_active_provider_connections(Some("openai")).unwrap();
+        let conns = pg_db
+            .get_active_provider_connections(Some("openai"))
+            .unwrap();
         let chain = pg_db.resolve_combo_chain("bench-router");
         assert!(!conns.is_empty() && chain.len() == 2);
     }

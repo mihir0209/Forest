@@ -20,7 +20,13 @@ impl Format {
         match self {
             Self::Chat | Self::Embedding => Ok(value),
             Self::Gemini => {
-                if !value["choices"].as_array().is_some_and(|choices| choices.len() == 1 && choices[0]["message"].is_object() && choices[0]["finish_reason"].is_string()) { return Err("invalid worker Gemini completion".into()); }
+                if !value["choices"].as_array().is_some_and(|choices| {
+                    choices.len() == 1
+                        && choices[0]["message"].is_object()
+                        && choices[0]["finish_reason"].is_string()
+                }) {
+                    return Err("invalid worker Gemini completion".into());
+                }
                 if let Some(tools) = value["choices"][0]["message"].get("tool_calls") {
                     let tools = tools.as_array().ok_or("invalid worker Gemini tool calls")?;
                     for tool in tools {
@@ -34,7 +40,11 @@ impl Format {
                         }
                     }
                 }
-                serde_json::to_value(crate::v1beta::openai_json_to_gemini(&value, value["model"].as_str().unwrap_or_default())).map_err(|error| error.to_string())
+                serde_json::to_value(crate::v1beta::openai_json_to_gemini(
+                    &value,
+                    value["model"].as_str().unwrap_or_default(),
+                ))
+                .map_err(|error| error.to_string())
             }
             Self::Image => {
                 let image: crate::media::images::ImageGenerationResponse =
@@ -124,34 +134,76 @@ impl Adapter {
     fn gemini_chunk(&mut self, chunk: &Value) -> Vec<Event> {
         let choice = &chunk["choices"][0];
         let mut message = choice["delta"].clone();
-        if !message.is_object() { message = json!({}); }
+        if !message.is_object() {
+            message = json!({});
+        }
         if let Some(tools) = message.get("tool_calls").and_then(Value::as_array) {
             for tool in tools {
-                let Some(index) = tool["index"].as_u64().filter(|index| *index < 64) else { return self.failure("invalid_tool_index"); };
-                let target = self.gemini_tools.entry(index).or_insert_with(|| json!({"function":{"name":"","arguments":""}}));
+                let Some(index) = tool["index"].as_u64().filter(|index| *index < 64) else {
+                    return self.failure("invalid_tool_index");
+                };
+                let target = self
+                    .gemini_tools
+                    .entry(index)
+                    .or_insert_with(|| json!({"function":{"name":"","arguments":""}}));
                 for field in ["name", "arguments"] {
                     if let Some(fragment) = tool["function"][field].as_str() {
-                        target["function"][field] = json!(target["function"][field].as_str().unwrap_or_default().to_owned() + fragment);
+                        target["function"][field] = json!(
+                            target["function"][field]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned()
+                                + fragment
+                        );
                     }
                 }
             }
         }
         message.as_object_mut().unwrap().remove("tool_calls");
-        if self.gemini_tools.values().map(|value| value.to_string().len()).sum::<usize>() > 196_608 { return self.failure("tool_result_too_large"); }
+        if self
+            .gemini_tools
+            .values()
+            .map(|value| value.to_string().len())
+            .sum::<usize>()
+            > 196_608
+        {
+            return self.failure("tool_result_too_large");
+        }
         let finished = choice["finish_reason"].is_string();
         if finished && !self.gemini_tools.is_empty() {
-            if self.gemini_tools.values().any(|tool| serde_json::from_str::<Value>(tool["function"]["arguments"].as_str().unwrap_or_default()).is_err()) {
+            if self.gemini_tools.values().any(|tool| {
+                serde_json::from_str::<Value>(
+                    tool["function"]["arguments"].as_str().unwrap_or_default(),
+                )
+                .is_err()
+            }) {
                 return self.failure("invalid_tool_arguments");
             }
             message["tool_calls"] = json!(self.gemini_tools.values().collect::<Vec<_>>());
         }
-        if !finished && message["content"].as_str().is_none_or(str::is_empty) && message["reasoning_content"].as_str().is_none_or(str::is_empty) {
+        if !finished
+            && message["content"].as_str().is_none_or(str::is_empty)
+            && message["reasoning_content"]
+                .as_str()
+                .is_none_or(str::is_empty)
+        {
             return Vec::new();
         }
         let completion = json!({"model":self.model,"choices":[{"message":message,"finish_reason":choice["finish_reason"]}],"usage":chunk["usage"]});
-        let mut value = serde_json::to_value(crate::v1beta::openai_json_to_gemini(&completion, &self.model)).unwrap();
-        if !finished { value["candidates"][0].as_object_mut().unwrap().remove("finishReason"); }
-        if !chunk["usage"].is_object() { value.as_object_mut().unwrap().remove("usageMetadata"); }
+        let mut value = serde_json::to_value(crate::v1beta::openai_json_to_gemini(
+            &completion,
+            &self.model,
+        ))
+        .unwrap();
+        if !finished {
+            value["candidates"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("finishReason");
+        }
+        if !chunk["usage"].is_object() {
+            value.as_object_mut().unwrap().remove("usageMetadata");
+        }
         vec![Event::default().data(value.to_string())]
     }
 
@@ -206,7 +258,8 @@ impl Adapter {
             }
         } else if kind == "complete" {
             let result = &payload["result"];
-            if matches!(self.format, Format::Gemini) && self.format.result(result.clone()).is_err() {
+            if matches!(self.format, Format::Gemini) && self.format.result(result.clone()).is_err()
+            {
                 return self.failure("invalid_worker_completion");
             }
             let usage = result
@@ -244,7 +297,10 @@ impl Adapter {
         self.done = true;
         let error = json!({"code":code,"message":code,"type":"cluster_error"});
         match self.format {
-            Format::Gemini => vec![event("error", json!({"error":{"code":502,"status":"UNAVAILABLE","message":code}}))],
+            Format::Gemini => vec![event(
+                "error",
+                json!({"error":{"code":502,"status":"UNAVAILABLE","message":code}}),
+            )],
             Format::Responses(_) => vec![event(
                 "response.failed",
                 json!({"type":"response.failed","response":{"id":self.responses.response_id,"object":"response","status":"failed","error":error}}),
@@ -338,25 +394,52 @@ mod tests {
 
     #[test]
     fn gemini_nonstream_tool_arguments_reject_malformed_or_nonobject_values() {
-        for arguments in [json!("{"), json!("[]"), json!("null"), json!("42"), json!("\"text\""), json!({}), Value::Null] {
+        for arguments in [
+            json!("{"),
+            json!("[]"),
+            json!("null"),
+            json!("42"),
+            json!("\"text\""),
+            json!({}),
+            Value::Null,
+        ] {
             let completion = json!({"choices":[{"message":{"tool_calls":[{"function":{"name":"grow","arguments":arguments}}]},"finish_reason":"tool_calls"}]});
             assert!(Format::Gemini.result(completion).is_err(), "{arguments}");
         }
         let completion = json!({"choices":[{"message":{"tool_calls":[{"function":{"name":"grow","arguments":"{}"}}]},"finish_reason":"tool_calls"}]});
-        assert_eq!(Format::Gemini.result(completion).unwrap()["candidates"][0]["content"]["parts"][0]["functionCall"], json!({"name":"grow","args":{}}));
+        assert_eq!(
+            Format::Gemini.result(completion).unwrap()["candidates"][0]["content"]["parts"][0]["functionCall"],
+            json!({"name":"grow","args":{}})
+        );
     }
 
     #[tokio::test]
     async fn gemini_failure_and_reset_never_emit_successful_finish_or_partial_tools() {
-        let mut adapter=Adapter::new(Format::Gemini,"cluster/exact@1");
+        let mut adapter = Adapter::new(Format::Gemini, "cluster/exact@1");
         assert!(adapter.durable("token",&json!({"tokens":[{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"grow","arguments":"{"}}]},"finish_reason":null}]}]})).is_empty());
-        let events=adapter.durable("error",&json!({"status":"FAILED"}));
-        let response=Sse::new(futures_util::stream::iter(events.into_iter().map(Ok::<_,Infallible>))).into_response();
-        let text=String::from_utf8(axum::body::to_bytes(response.into_body(),65536).await.unwrap().to_vec()).unwrap();
-        assert!(text.contains("job_failed") && text.contains("UNAVAILABLE"),"{text}");
+        let events = adapter.durable("error", &json!({"status":"FAILED"}));
+        let response = Sse::new(futures_util::stream::iter(
+            events.into_iter().map(Ok::<_, Infallible>),
+        ))
+        .into_response();
+        let text = String::from_utf8(
+            axum::body::to_bytes(response.into_body(), 65536)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(
+            text.contains("job_failed") && text.contains("UNAVAILABLE"),
+            "{text}"
+        );
         assert!(!text.contains("finishReason") && !text.contains("grow"));
-        assert!(adapter.durable("complete",&json!({"result":{}})).is_empty());
-        assert!(!adapter.durable("reset",&json!({})).is_empty());
+        assert!(
+            adapter
+                .durable("complete", &json!({"result":{}}))
+                .is_empty()
+        );
+        assert!(!adapter.durable("reset", &json!({})).is_empty());
         assert!(adapter.gemini_tools.is_empty());
     }
 

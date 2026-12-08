@@ -3,12 +3,12 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Button, Card } from "@/shared/components";
+import { Button, Card, DashboardLayout } from "@/shared/components";
 import { installClusterCsrfFetch } from "@/shared/utils/clusterCsrf.mjs";
 
 const Session = createContext(null);
 export const useSession = () => useContext(Session);
-export const landing = (session) => session.role === "user" ? "/cluster/chat" : "/cluster";
+export const landing = (session) => session.role === "admin" ? "/dashboard" : session.role === "user" ? "/cluster/chat" : "/cluster";
 
 export async function request(path, session, body, method = "POST", signal, extraHeaders = {}) {
   const response = await fetch(path, {
@@ -90,6 +90,7 @@ export default function ClusterShell({ children }) {
   if (!session) return <main className="p-10" role="status">Checking session…</main>;
   const fleet = session.role !== "user";
   const denied = (!fleet && ["/cluster", "/cluster/models", "/cluster/deployments", "/cluster/worker"].includes(pathname)) || (!fleet && pathname.startsWith("/cluster/workers/")) || (session.role !== "admin" && ["/cluster/users", "/cluster/audit"].includes(pathname));
-  const links = [["Chat", "/cluster/chat"], ["Jobs", "/cluster/jobs"], ["Security", "/cluster/security"], ...(fleet ? [["Fleet", "/cluster"], ["Models", "/cluster/models"], ["Deployments", "/cluster/deployments"]] : []), ...(session.role === "admin" ? [["Users", "/cluster/users"], ["Audit", "/cluster/audit"], ["Gateway profile", "/dashboard/profile"]] : [])];
-  return <Session.Provider value={{ ...session, refreshSession }}><div className="min-h-screen bg-bg text-text-main"><header className="border-b border-border p-5 flex flex-wrap gap-5 items-center"><strong>Forest</strong><nav className="flex flex-wrap gap-4">{links.map(([label, path]) => <Link key={path} href={path} aria-current={pathname === path ? "page" : undefined}>{label}</Link>)}</nav><span className="text-sm">{session.role}</span><Action label="Sign out" run={() => request("/api/cluster/auth/session", session, {}, "DELETE")} onDone={() => window.location.assign("/login")} /></header><main className="max-w-7xl mx-auto p-6 space-y-6">{denied ? <Card><p role="alert">Permission denied for this page.</p><Link href={landing(session)}>Return to your dashboard</Link></Card> : children}</main></div></Session.Provider>;
+  const links = [...(fleet ? [["Fleet", "/cluster"], ["Models", "/cluster/models"], ["Deployments", "/cluster/deployments"]] : []), ["Chat", "/cluster/chat"], ["Jobs", "/cluster/jobs"], ["Security", "/cluster/security"], ...(session.role === "admin" ? [["Users", "/cluster/users"], ["Audit", "/cluster/audit"]] : [])];
+  const content = <div className="space-y-6 text-text-main"><header className="border-b border-border pb-4 space-y-3"><div className="flex flex-wrap gap-4 items-center"><strong className="text-lg">9Router Cluster</strong><span className="text-sm text-text-muted">{session.role}</span>{session.role === "admin" && <Link className="text-sm underline" href="/dashboard">Gateway dashboard</Link>}{session.role !== "admin" && <Action label="Sign out" run={() => request("/api/cluster/auth/session", session, {}, "DELETE")} onDone={() => window.location.assign("/login")} />}</div><nav aria-label="Cluster" className="flex flex-wrap gap-2">{links.map(([label, path]) => <Link key={path} href={path} prefetch={false} className={`rounded-lg px-3 py-2 text-sm ${pathname === path ? "bg-primary/10 text-primary font-semibold" : "text-text-muted hover:bg-surface-2"}`} aria-current={pathname === path ? "page" : undefined}>{label}</Link>)}</nav></header>{denied ? <Card><p role="alert">Permission denied for this page.</p><Link href={landing(session)}>Return to your dashboard</Link></Card> : children}</div>;
+  return <Session.Provider value={{ ...session, refreshSession }}>{session.role === "admin" ? <DashboardLayout>{content}</DashboardLayout> : <main className="min-h-screen bg-bg p-6"><div className="max-w-7xl mx-auto">{content}</div></main>}</Session.Provider>;
 }

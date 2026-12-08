@@ -3,14 +3,12 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
-use crate::translator::{
-    ChatCompletionRequest, ClaudeMessageRequest,
-};
+use crate::translator::{ChatCompletionRequest, ClaudeMessageRequest};
 
 /// Normalizes arbitrary whitespace (leading, trailing, consecutive spaces/tabs/newlines)
 /// into a single space-separated token sequence.
@@ -148,7 +146,10 @@ impl CanonicalRequest {
         let (_, clean_model) = crate::proxy::strip_provider_prefix(&req.model);
         let model = clean_model.trim().to_lowercase();
 
-        let system = req.system.as_ref().map(|s| normalize_whitespace(&s.as_text()));
+        let system = req
+            .system
+            .as_ref()
+            .map(|s| normalize_whitespace(&s.as_text()));
 
         let messages: Vec<CanonicalMessage> = req
             .messages
@@ -337,8 +338,14 @@ pub fn reconstruct_json_from_chunks(chunks: &[Bytes]) -> Vec<u8> {
 
 pub fn synthesize_chunks_from_json(json_bytes: &[u8]) -> Vec<Bytes> {
     let val: serde_json::Value = serde_json::from_slice(json_bytes).unwrap_or_default();
-    let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("chatcmpl-cached");
-    let model = val.get("model").and_then(|v| v.as_str()).unwrap_or("default");
+    let id = val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("chatcmpl-cached");
+    let model = val
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("default");
     let created = val
         .get("created")
         .and_then(|v| v.as_i64())
@@ -392,8 +399,14 @@ pub fn synthesize_chunks_from_json(json_bytes: &[u8]) -> Vec<Bytes> {
     });
 
     vec![
-        Bytes::from(format!("data: {}\n\n", serde_json::to_string(&chunk1).unwrap())),
-        Bytes::from(format!("data: {}\n\n", serde_json::to_string(&chunk2).unwrap())),
+        Bytes::from(format!(
+            "data: {}\n\n",
+            serde_json::to_string(&chunk1).unwrap()
+        )),
+        Bytes::from(format!(
+            "data: {}\n\n",
+            serde_json::to_string(&chunk2).unwrap()
+        )),
         Bytes::from("data: [DONE]\n\n"),
     ]
 }
@@ -609,9 +622,7 @@ impl TokenCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::translator::{
-        ChatMessage, ChatTool, ChatFunction, ClaudeMessage, ClaudeContent,
-    };
+    use crate::translator::{ChatFunction, ChatMessage, ChatTool, ClaudeContent, ClaudeMessage};
     use std::collections::HashSet;
 
     #[test]
@@ -634,7 +645,10 @@ mod tests {
         let cache = TokenCache::default();
         let hash1 = cache.compute_chat_hash(&req1);
         let hash2 = cache.compute_chat_hash(&req2);
-        assert_eq!(hash1, hash2, "Whitespace normalized user message should have identical hash");
+        assert_eq!(
+            hash1, hash2,
+            "Whitespace normalized user message should have identical hash"
+        );
 
         // Test 2: System prompt whitespace normalization
         let req_sys1 = ChatCompletionRequest {
@@ -733,7 +747,9 @@ mod tests {
 
         // 4. Added system message
         let mut req_system = base_req.clone();
-        req_system.messages.insert(0, ChatMessage::system("You are a math tutor"));
+        req_system
+            .messages
+            .insert(0, ChatMessage::system("You are a math tutor"));
         let h_system = cache.compute_chat_hash(&req_system);
 
         // 5. Different temperature
@@ -794,10 +810,7 @@ mod tests {
         // Validate response generation (<1ms)
         let resp = cached.to_response(false);
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(
-            resp.headers().get("x-9router-cache").unwrap(),
-            "HIT"
-        );
+        assert_eq!(resp.headers().get("x-9router-cache").unwrap(), "HIT");
         assert_eq!(
             resp.headers().get(header::CONTENT_TYPE).unwrap(),
             "application/json"
@@ -841,10 +854,7 @@ mod tests {
         // 1. Replay as stream
         let stream_resp = cached.to_response(true);
         assert_eq!(stream_resp.status(), StatusCode::OK);
-        assert_eq!(
-            stream_resp.headers().get("x-9router-cache").unwrap(),
-            "HIT"
-        );
+        assert_eq!(stream_resp.headers().get("x-9router-cache").unwrap(), "HIT");
         assert_eq!(
             stream_resp.headers().get(header::CONTENT_TYPE).unwrap(),
             "text/event-stream"
@@ -861,10 +871,7 @@ mod tests {
         // 2. Replay as non-stream (automatic synthesis)
         let json_resp = cached.to_response(false);
         assert_eq!(json_resp.status(), StatusCode::OK);
-        assert_eq!(
-            json_resp.headers().get("x-9router-cache").unwrap(),
-            "HIT"
-        );
+        assert_eq!(json_resp.headers().get("x-9router-cache").unwrap(), "HIT");
         assert_eq!(
             json_resp.headers().get(header::CONTENT_TYPE).unwrap(),
             "application/json"
@@ -895,8 +902,14 @@ mod tests {
         // Insert k3 -> k2 should be evicted
         cache.set_json("k3", Bytes::from_static(b"v3"));
 
-        assert!(cache.get("k1").is_some(), "k1 was recently accessed, must remain");
+        assert!(
+            cache.get("k1").is_some(),
+            "k1 was recently accessed, must remain"
+        );
         assert!(cache.get("k2").is_none(), "k2 was LRU, must be evicted");
-        assert!(cache.get("k3").is_some(), "k3 was just inserted, must exist");
+        assert!(
+            cache.get("k3").is_some(),
+            "k3 was just inserted, must exist"
+        );
     }
 }

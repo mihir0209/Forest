@@ -2,19 +2,21 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use axum::{
+    Json,
     body::Body,
     extract::{Path, State},
-    http::{header, HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
-    Json,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::auth;
 use crate::db::{ApiKey, Database, ProviderConnection};
-use crate::routes::{authenticate, chat_completions_handler, record_completion_usage_and_details, AppState};
+use crate::routes::{
+    AppState, authenticate, chat_completions_handler, record_completion_usage_and_details,
+};
 
 const GEMINI_NATIVE_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 const IMAGE_BLOCK_TOKEN_ESTIMATE: u64 = 1600;
@@ -200,7 +202,8 @@ fn count_anthropic_block(block: &Value) -> (usize, u64) {
                             return (title_chars + context_chars + data_chars, 0);
                         }
                         if src_type == "content" {
-                            let inner_chars = source.get("content").map(count_value_chars).unwrap_or(0);
+                            let inner_chars =
+                                source.get("content").map(count_value_chars).unwrap_or(0);
                             return (title_chars + context_chars + inner_chars, 0);
                         }
                     }
@@ -289,10 +292,7 @@ fn connection_access_token(conn: &ProviderConnection) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-async fn try_upstream_anthropic_count_tokens(
-    state: &AppState,
-    body: &Value,
-) -> Option<u64> {
+async fn try_upstream_anthropic_count_tokens(state: &AppState, body: &Value) -> Option<u64> {
     let conns = state.db.load_provider_connections().ok()?;
     let conn = conns.into_iter().find(|c| {
         c.is_active
@@ -424,7 +424,11 @@ pub fn extract_gemini_api_key(headers: &HeaderMap, uri: &Uri) -> Option<String> 
     None
 }
 
-fn gemini_error_response(status: StatusCode, grpc_status: &str, message: impl Into<String>) -> Response {
+fn gemini_error_response(
+    status: StatusCode,
+    grpc_status: &str,
+    message: impl Into<String>,
+) -> Response {
     (
         status,
         [
@@ -454,7 +458,10 @@ fn authenticate_gemini(headers: &HeaderMap, uri: &Uri, db: &Database) -> Result<
                     let mut res = gemini_error_response(
                         StatusCode::TOO_MANY_REQUESTS,
                         "RESOURCE_EXHAUSTED",
-                        format!("Rate limit exceeded: max {} requests per {}s.", limit, window_seconds),
+                        format!(
+                            "Rate limit exceeded: max {} requests per {}s.",
+                            limit, window_seconds
+                        ),
                     );
                     res.headers_mut()
                         .insert(header::RETRY_AFTER, "1".parse().unwrap());
@@ -499,7 +506,9 @@ pub fn parse_gemini_model_action(raw_path: &str) -> Result<(String, GeminiAction
     let trimmed = raw_path.trim().trim_start_matches('/');
     let without_prefix = trimmed.strip_prefix("models/").unwrap_or(trimmed);
 
-    let (model_part, action) = if let Some(m) = without_prefix.strip_suffix(":streamGenerateContent") {
+    let (model_part, action) = if let Some(m) =
+        without_prefix.strip_suffix(":streamGenerateContent")
+    {
         (m, GeminiAction::StreamGenerateContent)
     } else if let Some(m) = without_prefix.strip_suffix(":generateContent") {
         (m, GeminiAction::GenerateContent)
@@ -546,12 +555,21 @@ pub async fn v1beta_models_list_handler(
     let active_conns: Vec<_> = all_conns.into_iter().filter(|c| c.is_active).collect();
     let empty_active = active_conns.is_empty();
 
-    let has_google = active_conns
+    let has_google = active_conns.iter().any(|c| {
+        matches!(
+            c.provider.to_ascii_lowercase().as_str(),
+            "gemini" | "google" | "vertex"
+        )
+    });
+    let has_openai = active_conns
         .iter()
-        .any(|c| matches!(c.provider.to_ascii_lowercase().as_str(), "gemini" | "google" | "vertex"));
-    let has_openai = active_conns.iter().any(|c| c.provider.eq_ignore_ascii_case("openai"));
-    let has_anthropic = active_conns.iter().any(|c| c.provider.eq_ignore_ascii_case("anthropic"));
-    let has_deepseek = active_conns.iter().any(|c| c.provider.eq_ignore_ascii_case("deepseek"));
+        .any(|c| c.provider.eq_ignore_ascii_case("openai"));
+    let has_anthropic = active_conns
+        .iter()
+        .any(|c| c.provider.eq_ignore_ascii_case("anthropic"));
+    let has_deepseek = active_conns
+        .iter()
+        .any(|c| c.provider.eq_ignore_ascii_case("deepseek"));
 
     let display_names = state.db.load_model_display_names().unwrap_or_default();
     let disabled_models = state.db.load_disabled_models().unwrap_or_default();
@@ -592,7 +610,10 @@ pub async fn v1beta_models_list_handler(
             ("gemini-4-carbon", "Gemini 4 Carbon"),
         ];
         for (id, default_disp) in gemini_catalog {
-            let disp = display_names.get(id).map(|s| s.as_str()).unwrap_or(default_disp);
+            let disp = display_names
+                .get(id)
+                .map(|s| s.as_str())
+                .unwrap_or(default_disp);
             push_model(id, id, disp, &format!("Gemini model: {}", disp));
         }
     }
@@ -601,13 +622,26 @@ pub async fn v1beta_models_list_handler(
     let other_catalog = [
         ("openai", "gpt-4o", "GPT-4o", has_openai),
         ("openai", "gpt-4o-mini", "GPT-4o Mini", has_openai),
-        ("anthropic", "claude-3-5-sonnet-20241022", "Claude 3.5 Sonnet", has_anthropic),
-        ("anthropic", "claude-3-5-haiku-20241022", "Claude 3.5 Haiku", has_anthropic),
+        (
+            "anthropic",
+            "claude-3-5-sonnet-20241022",
+            "Claude 3.5 Sonnet",
+            has_anthropic,
+        ),
+        (
+            "anthropic",
+            "claude-3-5-haiku-20241022",
+            "Claude 3.5 Haiku",
+            has_anthropic,
+        ),
         ("deepseek", "deepseek-chat", "DeepSeek Chat", has_deepseek),
     ];
     for (prov, id, default_disp, enabled) in other_catalog {
         if enabled {
-            let disp = display_names.get(id).map(|s| s.as_str()).unwrap_or(default_disp);
+            let disp = display_names
+                .get(id)
+                .map(|s| s.as_str())
+                .unwrap_or(default_disp);
             let namespaced = format!("{}/{}", prov, id);
             push_model(&namespaced, id, disp, &format!("{} model: {}", prov, disp));
         }
@@ -628,7 +662,9 @@ pub async fn v1beta_models_list_handler(
     // 4. Custom models on active provider nodes
     for node in &provider_nodes {
         let has_active_conn = active_conns.iter().any(|c| {
-            c.provider == node.id || c.provider == node.prefix || node.name.as_ref() == Some(&c.provider)
+            c.provider == node.id
+                || c.provider == node.prefix
+                || node.name.as_ref() == Some(&c.provider)
         });
         if !has_active_conn && !empty_active {
             continue;
@@ -652,16 +688,18 @@ pub async fn v1beta_models_list_handler(
             if raw_id.is_empty() || disabled_set.contains(raw_id) {
                 continue;
             }
-            let disp = cm
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or(raw_id);
+            let disp = cm.get("name").and_then(|v| v.as_str()).unwrap_or(raw_id);
             let namespaced = if node.prefix.is_empty() {
                 raw_id.to_string()
             } else {
                 format!("{}/{}", node.prefix, raw_id)
             };
-            push_model(&namespaced, raw_id, disp, &format!("Custom model: {}", disp));
+            push_model(
+                &namespaced,
+                raw_id,
+                disp,
+                &format!("Custom model: {}", disp),
+            );
         }
     }
 
@@ -692,7 +730,10 @@ pub async fn v1beta_model_get_handler(
         Err(auth_res) => return auth_res,
     };
 
-    let clean_model = model_path.trim_start_matches('/').strip_prefix("models/").unwrap_or(model_path.trim_start_matches('/'));
+    let clean_model = model_path
+        .trim_start_matches('/')
+        .strip_prefix("models/")
+        .unwrap_or(model_path.trim_start_matches('/'));
     if let Err(e) = state.db.check_model_allowed(&api_key, clean_model) {
         return gemini_error_response(StatusCode::FORBIDDEN, "PERMISSION_DENIED", e.to_string());
     }
@@ -947,7 +988,8 @@ fn find_native_gemini_connection<'a>(
 
     connections.iter().find(|c| {
         c.is_active
-            && (c.provider.eq_ignore_ascii_case("gemini") || c.provider.eq_ignore_ascii_case("google"))
+            && (c.provider.eq_ignore_ascii_case("gemini")
+                || c.provider.eq_ignore_ascii_case("google"))
             && (c.data.api_key.is_some() || connection_access_token(c).is_some())
     })
 }
@@ -1013,8 +1055,8 @@ async fn forward_native_gemini_upstream(
         }
     };
 
-    let status = StatusCode::from_u16(upstream_resp.status().as_u16())
-        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let content_type = upstream_resp
         .headers()
         .get(header::CONTENT_TYPE)
@@ -1023,9 +1065,9 @@ async fn forward_native_gemini_upstream(
         .to_string();
 
     if action.is_stream() && status.is_success() {
-        let stream = upstream_resp.bytes_stream().map(|res| {
-            res.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
-        });
+        let stream = upstream_resp
+            .bytes_stream()
+            .map(|res| res.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e)));
         record_completion_usage_and_details(
             state,
             api_key,
@@ -1109,7 +1151,11 @@ async fn transform_openai_json_to_gemini(resp: Response, model_name: &str) -> Re
     let bytes = match axum::body::to_bytes(body, 10 * 1024 * 1024).await {
         Ok(b) => b,
         Err(e) => {
-            return gemini_error_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e.to_string());
+            return gemini_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                e.to_string(),
+            );
         }
     };
 
@@ -1137,10 +1183,14 @@ async fn transform_openai_json_to_gemini(resp: Response, model_name: &str) -> Re
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
         Json(openai_json_to_gemini(&openai_res, model_name)),
-    ).into_response()
+    )
+        .into_response()
 }
 
-pub(crate) fn openai_json_to_gemini(openai_res: &Value, model_name: &str) -> GeminiGenerateContentResponse {
+pub(crate) fn openai_json_to_gemini(
+    openai_res: &Value,
+    model_name: &str,
+) -> GeminiGenerateContentResponse {
     let choice = openai_res
         .get("choices")
         .and_then(|c| c.as_array())
@@ -1174,7 +1224,10 @@ pub(crate) fn openai_json_to_gemini(openai_res: &Value, model_name: &str) -> Gem
                 });
             }
         }
-        if let Some(tool_calls) = msg.and_then(|m| m.get("tool_calls")).and_then(|t| t.as_array()) {
+        if let Some(tool_calls) = msg
+            .and_then(|m| m.get("tool_calls"))
+            .and_then(|t| t.as_array())
+        {
             for tc in tool_calls {
                 if let Some(func) = tc.get("function") {
                     let name = func.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
@@ -1182,8 +1235,7 @@ pub(crate) fn openai_json_to_gemini(openai_res: &Value, model_name: &str) -> Gem
                         .get("arguments")
                         .and_then(|v| v.as_str())
                         .unwrap_or("{}");
-                    let args: Value =
-                        serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
+                    let args: Value = serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
                     gemini_parts.push(GeminiPart {
                         text: None,
                         thought: None,
@@ -1204,7 +1256,10 @@ pub(crate) fn openai_json_to_gemini(openai_res: &Value, model_name: &str) -> Gem
 
     let usage_metadata = openai_res.get("usage").map(|u| {
         let pt = u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        let ct = u.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        let ct = u
+            .get("completion_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
         let tt = u.get("total_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
         let thought = u
             .get("completion_tokens_details")
@@ -1447,7 +1502,8 @@ pub async fn v1beta_models_action_handler(
     }
 
     // 2. Fallback / multi-provider translation through chat_completions_handler
-    let openai_payload = gemini_request_to_openai_json(&gemini_req, &target_model, action.is_stream());
+    let openai_payload =
+        gemini_request_to_openai_json(&gemini_req, &target_model, action.is_stream());
     let mut chat_headers = headers.clone();
     chat_headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
     if !chat_headers.contains_key(header::AUTHORIZATION) {
@@ -1456,7 +1512,8 @@ pub async fn v1beta_models_action_handler(
         }
     }
 
-    let payload_bytes = axum::body::Bytes::from(serde_json::to_vec(&openai_payload).unwrap_or_default());
+    let payload_bytes =
+        axum::body::Bytes::from(serde_json::to_vec(&openai_payload).unwrap_or_default());
     let internal_resp = chat_completions_handler(State(state), chat_headers, payload_bytes).await;
 
     if action.is_stream() {
@@ -1552,22 +1609,36 @@ mod tests {
 
         let tokens = estimate_anthropic_input_tokens(&payload);
         // Should include IMAGE_BLOCK_TOKEN_ESTIMATE (1600) + text/tool/system tokens
-        assert!(tokens > 1650 && tokens < 1800, "unexpected token estimate: {}", tokens);
+        assert!(
+            tokens > 1650 && tokens < 1800,
+            "unexpected token estimate: {}",
+            tokens
+        );
     }
 
     #[test]
     fn test_parse_gemini_model_action() {
         assert_eq!(
             parse_gemini_model_action("gemini-2.5-flash:generateContent").unwrap(),
-            ("gemini-2.5-flash".to_string(), GeminiAction::GenerateContent)
+            (
+                "gemini-2.5-flash".to_string(),
+                GeminiAction::GenerateContent
+            )
         );
         assert_eq!(
-            parse_gemini_model_action("models/gemini/gemini-2.5-pro:streamGenerateContent").unwrap(),
-            ("gemini/gemini-2.5-pro".to_string(), GeminiAction::StreamGenerateContent)
+            parse_gemini_model_action("models/gemini/gemini-2.5-pro:streamGenerateContent")
+                .unwrap(),
+            (
+                "gemini/gemini-2.5-pro".to_string(),
+                GeminiAction::StreamGenerateContent
+            )
         );
         assert_eq!(
             parse_gemini_model_action("anthropic/claude-3-5-sonnet-20241022:countTokens").unwrap(),
-            ("anthropic/claude-3-5-sonnet-20241022".to_string(), GeminiAction::CountTokens)
+            (
+                "anthropic/claude-3-5-sonnet-20241022".to_string(),
+                GeminiAction::CountTokens
+            )
         );
         assert!(parse_gemini_model_action("../secret:generateContent").is_err());
         assert!(parse_gemini_model_action("gemini-2.5-flash").is_err());
@@ -1594,7 +1665,10 @@ mod tests {
         assert_eq!(openai["messages"][0]["role"], "system");
         assert_eq!(openai["messages"][1]["role"], "user");
         assert_eq!(openai["messages"][2]["role"], "assistant");
-        assert_eq!(openai["messages"][2]["tool_calls"][0]["function"]["name"], "ping");
+        assert_eq!(
+            openai["messages"][2]["tool_calls"][0]["function"]["name"],
+            "ping"
+        );
         assert_eq!(openai["messages"][3]["role"], "tool");
         assert_eq!(openai["tools"][0]["function"]["name"], "ping");
     }
@@ -1607,7 +1681,9 @@ mod tests {
         let unauth = count_tokens_handler(
             State(state.clone()),
             HeaderMap::new(),
-            axum::body::Bytes::from_static(br#"{"model":"claude-3-5-sonnet-20241022","messages":[]}"#),
+            axum::body::Bytes::from_static(
+                br#"{"model":"claude-3-5-sonnet-20241022","messages":[]}"#,
+            ),
         )
         .await;
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
@@ -1624,7 +1700,9 @@ mod tests {
         )
         .await;
         assert_eq!(ok_resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(ok_resp.into_body(), 65536).await.unwrap();
+        let bytes = axum::body::to_bytes(ok_resp.into_body(), 65536)
+            .await
+            .unwrap();
         let val: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(val["input_tokens"].as_u64().unwrap() > 0);
     }
@@ -1634,14 +1712,12 @@ mod tests {
         let (state, key) = test_app_state();
         let uri: Uri = format!("/v1beta/models?key={}", key).parse().unwrap();
 
-        let list_resp = v1beta_models_list_handler(
-            State(state.clone()),
-            HeaderMap::new(),
-            uri,
-        )
-        .await;
+        let list_resp =
+            v1beta_models_list_handler(State(state.clone()), HeaderMap::new(), uri).await;
         assert_eq!(list_resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(list_resp.into_body(), 65536).await.unwrap();
+        let bytes = axum::body::to_bytes(list_resp.into_body(), 65536)
+            .await
+            .unwrap();
         let val: Value = serde_json::from_slice(&bytes).unwrap();
         let arr = val["models"].as_array().expect("models array");
         assert!(!arr.is_empty());
@@ -1650,7 +1726,9 @@ mod tests {
         // Test :countTokens via x-goog-api-key
         let mut headers = HeaderMap::new();
         headers.insert("x-goog-api-key", key.parse().unwrap());
-        let action_uri: Uri = "/v1beta/models/gemini-2.5-flash:countTokens".parse().unwrap();
+        let action_uri: Uri = "/v1beta/models/gemini-2.5-flash:countTokens"
+            .parse()
+            .unwrap();
         let count_resp = v1beta_models_action_handler(
             State(state),
             headers,
@@ -1660,7 +1738,9 @@ mod tests {
         )
         .await;
         assert_eq!(count_resp.status(), StatusCode::OK);
-        let cbytes = axum::body::to_bytes(count_resp.into_body(), 65536).await.unwrap();
+        let cbytes = axum::body::to_bytes(count_resp.into_body(), 65536)
+            .await
+            .unwrap();
         let cval: Value = serde_json::from_slice(&cbytes).unwrap();
         assert!(cval["totalTokens"].as_u64().unwrap() > 0);
     }
@@ -1688,7 +1768,11 @@ mod tests {
             "[BENCH] estimate_anthropic_input_tokens: {} iters in {:?} ({} ns/op)",
             iters, elapsed, ns_per_op
         );
-        assert!(ns_per_op < 100_000, "token estimation too slow: {} ns/op", ns_per_op);
+        assert!(
+            ns_per_op < 100_000,
+            "token estimation too slow: {} ns/op",
+            ns_per_op
+        );
 
         let gemini_req: GeminiGenerateContentRequest = serde_json::from_value(json!({
             "systemInstruction": { "parts": [{ "text": "Be concise." }] },
@@ -1709,6 +1793,10 @@ mod tests {
             "[BENCH] gemini_request_to_openai_json: {} iters in {:?} ({} ns/op)",
             iters, g_elapsed, g_ns_per_op
         );
-        assert!(g_ns_per_op < 100_000, "gemini translation too slow: {} ns/op", g_ns_per_op);
+        assert!(
+            g_ns_per_op < 100_000,
+            "gemini translation too slow: {} ns/op",
+            g_ns_per_op
+        );
     }
 }

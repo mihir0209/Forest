@@ -733,20 +733,21 @@ pub fn translate_openai_chunk_to_claude(
     if trimmed == "[DONE]" {
         if state.block_started {
             out.push(
-                Event::default()
-                    .event("content_block_stop")
-                    .data(serde_json::json!({"type": "content_block_stop", "index": 0}).to_string()),
+                Event::default().event("content_block_stop").data(
+                    serde_json::json!({"type": "content_block_stop", "index": 0}).to_string(),
+                ),
             );
             state.block_started = false;
         }
         out.push(
-            Event::default()
-                .event("message_delta")
-                .data(serde_json::json!({
+            Event::default().event("message_delta").data(
+                serde_json::json!({
                     "type": "message_delta",
                     "delta": {"stop_reason": "end_turn", "stop_sequence": null},
                     "usage": {"output_tokens": 0}
-                }).to_string()),
+                })
+                .to_string(),
+            ),
         );
         out.push(
             Event::default()
@@ -763,7 +764,11 @@ pub fn translate_openai_chunk_to_claude(
 
     if !state.started {
         state.started = true;
-        state.message_id = chunk.id.strip_prefix("chatcmpl-").unwrap_or(&chunk.id).to_string();
+        state.message_id = chunk
+            .id
+            .strip_prefix("chatcmpl-")
+            .unwrap_or(&chunk.id)
+            .to_string();
         state.model = chunk.model.clone();
 
         out.push(
@@ -816,11 +821,9 @@ pub fn translate_openai_chunk_to_claude(
 
         if let Some(finish_reason) = &first_choice.finish_reason {
             if state.block_started {
-                out.push(
-                    Event::default()
-                        .event("content_block_stop")
-                        .data(serde_json::json!({"type": "content_block_stop", "index": 0}).to_string()),
-                );
+                out.push(Event::default().event("content_block_stop").data(
+                    serde_json::json!({"type": "content_block_stop", "index": 0}).to_string(),
+                ));
                 state.block_started = false;
             }
 
@@ -831,7 +834,11 @@ pub fn translate_openai_chunk_to_claude(
                 other => other,
             };
 
-            let out_tokens = chunk.usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0);
+            let out_tokens = chunk
+                .usage
+                .as_ref()
+                .map(|u| u.completion_tokens)
+                .unwrap_or(0);
 
             out.push(
                 Event::default().event("message_delta").data(
@@ -1008,7 +1015,10 @@ mod tests {
     fn test_stream_timeout_config_load_from_env_mapping() {
         let mut env_map = HashMap::new();
         env_map.insert("STREAM_STALL_TIMEOUT_MS".to_string(), "180000".to_string());
-        env_map.insert("STREAM_FIRST_CHUNK_TIMEOUT_MS".to_string(), "90000".to_string());
+        env_map.insert(
+            "STREAM_FIRST_CHUNK_TIMEOUT_MS".to_string(),
+            "90000".to_string(),
+        );
 
         let cfg = StreamTimeoutConfig::load_from(|k| env_map.get(k).cloned());
         assert_eq!(cfg.stall_timeout, Duration::from_millis(180_000));
@@ -1037,10 +1047,25 @@ mod tests {
             .expect("Body read should succeed");
         let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
 
-        assert!(body_str.contains("event: error"), "Should contain error event: {}", body_str);
-        assert!(body_str.contains("stream_first_chunk_timeout"), "Should contain first chunk timeout code: {}", body_str);
-        assert!(body_str.contains("data: [DONE]"), "Should terminate with [DONE] close frame: {}", body_str);
-        assert!(!body_str.contains("chunk-1"), "Delayed chunk should not have been emitted");
+        assert!(
+            body_str.contains("event: error"),
+            "Should contain error event: {}",
+            body_str
+        );
+        assert!(
+            body_str.contains("stream_first_chunk_timeout"),
+            "Should contain first chunk timeout code: {}",
+            body_str
+        );
+        assert!(
+            body_str.contains("data: [DONE]"),
+            "Should terminate with [DONE] close frame: {}",
+            body_str
+        );
+        assert!(
+            !body_str.contains("chunk-1"),
+            "Delayed chunk should not have been emitted"
+        );
     }
 
     #[tokio::test]
@@ -1066,11 +1091,30 @@ mod tests {
             .expect("Body read should succeed");
         let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
 
-        assert!(body_str.contains("{\"id\":\"chunk-1\"}"), "First chunk should be delivered: {}", body_str);
-        assert!(body_str.contains("event: error"), "Should contain error event: {}", body_str);
-        assert!(body_str.contains("stream_stall_timeout"), "Should contain stall timeout code: {}", body_str);
-        assert!(body_str.contains("data: [DONE]"), "Should terminate with [DONE] close frame: {}", body_str);
-        assert!(!body_str.contains("chunk-2"), "Second stalled chunk should not have been emitted");
+        assert!(
+            body_str.contains("{\"id\":\"chunk-1\"}"),
+            "First chunk should be delivered: {}",
+            body_str
+        );
+        assert!(
+            body_str.contains("event: error"),
+            "Should contain error event: {}",
+            body_str
+        );
+        assert!(
+            body_str.contains("stream_stall_timeout"),
+            "Should contain stall timeout code: {}",
+            body_str
+        );
+        assert!(
+            body_str.contains("data: [DONE]"),
+            "Should terminate with [DONE] close frame: {}",
+            body_str
+        );
+        assert!(
+            !body_str.contains("chunk-2"),
+            "Second stalled chunk should not have been emitted"
+        );
     }
 
     #[tokio::test]
@@ -1084,10 +1128,8 @@ mod tests {
             yield Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"data: [DONE]\n\n"));
         };
 
-        let timeout_cfg = StreamTimeoutConfig::new(
-            Duration::from_millis(200),
-            Duration::from_millis(200),
-        );
+        let timeout_cfg =
+            StreamTimeoutConfig::new(Duration::from_millis(200), Duration::from_millis(200));
 
         let sse_res = passthrough_sse_stream_with_timeout(byte_stream, timeout_cfg);
         let resp = sse_res.into_response();
@@ -1099,7 +1141,10 @@ mod tests {
         assert!(body_str.contains("chunk-1"));
         assert!(body_str.contains("chunk-2"));
         assert!(body_str.contains("[DONE]"));
-        assert!(!body_str.contains("event: error"), "No error event should occur on normal stream");
+        assert!(
+            !body_str.contains("event: error"),
+            "No error event should occur on normal stream"
+        );
     }
 
     #[tokio::test]
@@ -1111,10 +1156,8 @@ mod tests {
             yield Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"event: message_start\ndata: {}\n\n"));
         };
 
-        let timeout_cfg = StreamTimeoutConfig::new(
-            Duration::from_millis(15),
-            Duration::from_millis(200),
-        );
+        let timeout_cfg =
+            StreamTimeoutConfig::new(Duration::from_millis(15), Duration::from_millis(200));
 
         let sse_res = claude_to_openai_sse_stream_with_timeout(byte_stream, timeout_cfg);
         let resp = sse_res.into_response();
@@ -1139,10 +1182,8 @@ mod tests {
             yield Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"event: message_stop\ndata: {}\n\n"));
         };
 
-        let timeout_cfg = StreamTimeoutConfig::new(
-            Duration::from_millis(200),
-            Duration::from_millis(15),
-        );
+        let timeout_cfg =
+            StreamTimeoutConfig::new(Duration::from_millis(200), Duration::from_millis(15));
 
         let sse_res = claude_to_openai_sse_stream_with_timeout(byte_stream, timeout_cfg);
         let resp = sse_res.into_response();
@@ -1151,10 +1192,26 @@ mod tests {
             .expect("Body read should succeed");
         let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
 
-        assert!(body_str.contains("chatcmpl-msg_timeout"), "Initial translated chunk should be received: {}", body_str);
-        assert!(body_str.contains("event: error"), "Should contain error event: {}", body_str);
-        assert!(body_str.contains("stream_stall_timeout"), "Should contain stall timeout: {}", body_str);
-        assert!(body_str.contains("data: [DONE]"), "Should contain [DONE]: {}", body_str);
+        assert!(
+            body_str.contains("chatcmpl-msg_timeout"),
+            "Initial translated chunk should be received: {}",
+            body_str
+        );
+        assert!(
+            body_str.contains("event: error"),
+            "Should contain error event: {}",
+            body_str
+        );
+        assert!(
+            body_str.contains("stream_stall_timeout"),
+            "Should contain stall timeout: {}",
+            body_str
+        );
+        assert!(
+            body_str.contains("data: [DONE]"),
+            "Should contain [DONE]: {}",
+            body_str
+        );
     }
 
     #[tokio::test]
@@ -1168,10 +1225,8 @@ mod tests {
             yield Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"data: [DONE]\n\n"));
         };
 
-        let timeout_cfg = StreamTimeoutConfig::new(
-            Duration::from_millis(200),
-            Duration::from_millis(15),
-        );
+        let timeout_cfg =
+            StreamTimeoutConfig::new(Duration::from_millis(200), Duration::from_millis(15));
 
         let sse_res = openai_to_claude_sse_stream_with_timeout(byte_stream, timeout_cfg);
         let resp = sse_res.into_response();
@@ -1180,9 +1235,21 @@ mod tests {
             .expect("Body read should succeed");
         let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
 
-        assert!(body_str.contains("content_block_delta"), "Should contain translated delta: {}", body_str);
-        assert!(body_str.contains("event: error"), "Should contain error event: {}", body_str);
-        assert!(body_str.contains("Stream stalled"), "Should report stall message: {}", body_str);
+        assert!(
+            body_str.contains("content_block_delta"),
+            "Should contain translated delta: {}",
+            body_str
+        );
+        assert!(
+            body_str.contains("event: error"),
+            "Should contain error event: {}",
+            body_str
+        );
+        assert!(
+            body_str.contains("Stream stalled"),
+            "Should report stall message: {}",
+            body_str
+        );
     }
 
     #[tokio::test]
@@ -1195,10 +1262,7 @@ mod tests {
             yield Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"data: [DONE]\n\n"));
         };
 
-        let timeout_cfg = StreamTimeoutConfig::new(
-            Duration::ZERO,
-            Duration::ZERO,
-        );
+        let timeout_cfg = StreamTimeoutConfig::new(Duration::ZERO, Duration::ZERO);
 
         let sse_res = passthrough_sse_stream_with_timeout(byte_stream, timeout_cfg);
         let resp = sse_res.into_response();

@@ -108,10 +108,7 @@ pub fn compute_added_hosts_content(
 }
 
 /// Compute updated hosts file content with entries removed for the specified hosts.
-pub fn compute_removed_hosts_content(
-    original_content: &str,
-    hosts_to_remove: &[&str],
-) -> String {
+pub fn compute_removed_hosts_content(original_content: &str, hosts_to_remove: &[&str]) -> String {
     let lower_targets: Vec<String> = hosts_to_remove
         .iter()
         .map(|h| h.trim().to_lowercase())
@@ -188,7 +185,11 @@ pub fn write_hosts_file(content: &str) -> Result<()> {
             .with_context(|| format!("Failed to write tmp hosts to {}", tmp_file.display()))?;
 
         let status = Command::new("sudo")
-            .args(["cp", tmp_file.to_str().unwrap(), hosts_path.to_str().unwrap()])
+            .args([
+                "cp",
+                tmp_file.to_str().unwrap(),
+                hosts_path.to_str().unwrap(),
+            ])
             .status()
             .context("Failed to copy hosts file with sudo")?;
 
@@ -213,7 +214,13 @@ pub fn write_hosts_file(content: &str) -> Result<()> {
         );
 
         let status = Command::new("powershell")
-            .args(["-Command", &format!("Start-Process powershell -Verb RunAs -ArgumentList \"-Command {}\" -Wait", script)])
+            .args([
+                "-Command",
+                &format!(
+                    "Start-Process powershell -Verb RunAs -ArgumentList \"-Command {}\" -Wait",
+                    script
+                ),
+            ])
             .status()
             .context("Failed to run elevated PowerShell to copy hosts file")?;
 
@@ -231,7 +238,9 @@ pub fn flush_dns_cache() -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let _ = Command::new("dscacheutil").arg("-flushcache").status();
-        let _ = Command::new("killall").args(["-HUP", "mDNSResponder"]).status();
+        let _ = Command::new("killall")
+            .args(["-HUP", "mDNSResponder"])
+            .status();
         Ok(())
     }
     #[cfg(target_os = "windows")]
@@ -242,7 +251,9 @@ pub fn flush_dns_cache() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         let _ = Command::new("resolvectl").arg("flush-caches").status();
-        let _ = Command::new("systemd-resolve").arg("--flush-caches").status();
+        let _ = Command::new("systemd-resolve")
+            .arg("--flush-caches")
+            .status();
         Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

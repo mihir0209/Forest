@@ -33,7 +33,12 @@ impl Downloader {
         grant: &SourceGrant,
         destination: &Path,
     ) -> Result<()> {
-        let url = signing::approved_url(&grant.url, &config.lifecycle.repository_bases)?;
+        let initial = signing::https_url(&grant.url)?;
+        let url = if initial.host_str() == Some("huggingface.co") {
+            crate::cluster::packages::public_url(&grant.url)?
+        } else {
+            signing::approved_url(&grant.url, &config.lifecycle.repository_bases)?
+        };
         super::config::reject_links(destination)?;
         let parent = destination.parent().context("Missing artifact parent")?;
         std::fs::create_dir_all(parent)?;
@@ -55,6 +60,26 @@ impl Downloader {
             }
         }
         anyhow::bail!("Artifact download failed verification, transport or storage checks")
+    }
+
+    async fn request(&self, config: &WorkerConfig, initial: &url::Url, range: Option<String>) -> Result<reqwest::Response> {
+        let huggingface = initial.host_str() == Some("huggingface.co");
+        let mut url = initial.clone();
+        for _ in 0..6 {
+            let mut request = self.client.get(url.clone());
+            if let Some(range) = &range { request = request.header(reqwest::header::RANGE, range); }
+            let response = request.send().await.map_err(|_| anyhow::anyhow!("Artifact request failed"))?;
+            if !response.status().is_redirection() { return Ok(response); }
+            let location = response.headers().get(reqwest::header::LOCATION).and_then(|value| value.to_str().ok()).context("Artifact redirect missing location")?;
+            url = url.join(location)?;
+            signing::https_url(url.as_str())?;
+            if huggingface {
+                ensure!(crate::cluster::packages::hf_host(url.host_str().unwrap_or_default()) && url.port().is_none_or(|port| port == 443), "Artifact redirect host rejected");
+            } else {
+                signing::approved_url(url.as_str(), &config.lifecycle.repository_bases)?;
+            }
+        }
+        anyhow::bail!("Artifact redirect limit exceeded")
     }
 
     async fn attempt(
@@ -92,13 +117,7 @@ impl Downloader {
             offset = 0;
         }
         if offset > 0 {
-            let response = self
-                .client
-                .get(url.clone())
-                .header(reqwest::header::RANGE, format!("bytes=0-{}", offset - 1))
-                .send()
-                .await
-                .map_err(|_| anyhow::anyhow!("Artifact prefix request failed"))?;
+            let response = self.request(config, url, Some(format!("bytes=0-{}", offset - 1))).await?;
             let valid = self
                 .compare_prefix(config, response, destination, offset, file.bytes)
                 .await
@@ -108,14 +127,7 @@ impl Downloader {
                 offset = 0;
             }
         }
-        let mut request = self.client.get(url.clone());
-        if offset > 0 {
-            request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
-        }
-        let response = request
-            .send()
-            .await
-            .map_err(|_| anyhow::anyhow!("Artifact request failed"))?;
+        let response = self.request(config, url, (offset > 0).then(|| format!("bytes={offset}-"))).await?;
         ensure!(
             if offset > 0 {
                 response.status() == reqwest::StatusCode::PARTIAL_CONTENT
@@ -157,7 +169,7 @@ impl Downloader {
                 "Artifact exceeds signed length"
             );
             ensure!(
-                super::telemetry::disk_free_bytes(&config.root)? > chunk.len() as u64 + 1024 * 1024,
+                super::telemetry::disk_free_bytes(destination.parent().context("Missing artifact parent")?)? > chunk.len() as u64 + 1024 * 1024,
                 "Insufficient artifact storage"
             );
             output

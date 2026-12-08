@@ -14,7 +14,7 @@ use tokio_postgres::Transaction;
 /// this type from API input: token/dashboard authentication carries no MFA.
 #[derive(Clone)]
 pub struct LifecycleActor {
-    principal: String,
+    pub(super) principal: String,
     mfa_verified_at: Option<chrono::DateTime<chrono::Utc>>,
     session_hash: Option<String>,
     #[cfg(test)]
@@ -110,6 +110,8 @@ pub struct DeploymentRequest {
     pub action: Action,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<crate::worker::command_config::CommandInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<crate::cluster::packages::Transfer>,
     #[serde(default)]
     pub workers: Vec<String>,
     #[serde(default)]
@@ -358,6 +360,20 @@ impl Cluster {
                 }
             }
         }
+        if matches!(target.get::<_, &str>(4), "FETCH_PACKAGE" | "SYNC_PACKAGE") && frame.kind == "OP_RESULT" {
+            if let Some(value) = frame.data.get("result").filter(|value| !value.is_null()) {
+                if success == Some(true) {
+                    let receipt = value.get("receipt").context("Package operation missing receipt")?;
+                    let envelope_text: String = transaction.query_one("SELECT envelope_json::text FROM deployment_targets WHERE operation_id=$1", &[&operation]).await?.get(0);
+                    let envelope: SignedOperation = serde_json::from_str(&envelope_text)?;
+                    let transfer = envelope.operation.transfer.context("Package operation missing transfer")?;
+                    let location: crate::cluster::packages::Location = serde_json::from_value(receipt.clone())?;
+                    location.matches(&transfer, worker)?;
+                    transaction.execute("INSERT INTO model_locations(id,package_sha256,worker_id,storage_root,relative_path,resolved_path,source_worker_id,transferred_bytes,receipt_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::text::jsonb) ON CONFLICT(worker_id,package_sha256,storage_root,relative_path) DO UPDATE SET resolved_path=excluded.resolved_path,source_worker_id=excluded.source_worker_id,transferred_bytes=excluded.transferred_bytes,receipt_json=excluded.receipt_json,verified_at=now()", &[&protocol::identifier(),&location.package_sha256,&worker,&location.storage_root,&location.path,&location.resolved_path,&location.source_worker_id,&(location.transferred_bytes as i64),&receipt.to_string()]).await?;
+                    payload["result"] = value.clone();
+                }
+            }
+        }
         transaction.execute("INSERT INTO operation_events(operation_id,worker_id,seq,stage,payload_json) VALUES($1,$2,$3,$4,$5::text::jsonb)", &[&operation,&worker,&sequence,&stage,&payload.to_string()]).await?;
         transaction.execute("UPDATE deployment_targets SET seq_high_water=$2,status=CASE WHEN $3::boolean IS NULL THEN status WHEN $3 THEN 'SUCCEEDED' ELSE 'FAILED' END,bytes_downloaded=COALESCE($4,bytes_downloaded),total_bytes=COALESCE($5,total_bytes),error_message=CASE WHEN $3=false THEN 'operation_failed' ELSE error_message END,updated_at=now() WHERE operation_id=$1", &[&operation,&sequence,&success,&bytes,&total]).await?;
         let deployment: &str = target.get(2);
@@ -388,6 +404,7 @@ impl Cluster {
 }
 
 impl DeploymentRequest {
+    pub(crate) fn validate_for_api(&self) -> Result<()> { self.validate() }
     fn validate(&self) -> Result<()> {
         ensure!(
             (1..=256).contains(&self.batch_size)
@@ -452,6 +469,9 @@ impl DeploymentRequest {
         } else {
             ensure!(self.command.is_none(), "Unexpected command parameters");
         }
+        if matches!(self.action, Action::FetchPackage | Action::SyncPackage) {
+            self.transfer.as_ref().context("Package transfer required")?.validate()?;
+        } else { ensure!(self.transfer.is_none(), "Unexpected package transfer"); }
         ensure!(
             signing::canonical(self)?.len() <= 2_000_000,
             "Deployment request too large"
@@ -526,6 +546,16 @@ impl Cluster {
     }
 
     pub async fn register_manifest(&self, actor: &str, manifest: SignedManifest) -> Result<Value> {
+        self.register_manifest_checked(actor, manifest, None).await
+    }
+
+    pub(crate) async fn register_guided_manifest(&self, actor: &LifecycleActor, model: signing::Manifest) -> Result<Value> {
+        actor.require_fresh_mfa()?;
+        let signed = self.signer()?.sign_manifest(model)?;
+        self.register_manifest_checked(&actor.principal, signed, Some(actor)).await
+    }
+
+    async fn register_manifest_checked(&self, actor: &str, manifest: SignedManifest, assured: Option<&LifecycleActor>) -> Result<Value> {
         manifest.verify(&self.signer()?.public_key)?;
         let model = &manifest.manifest;
         let digest = model.digest()?;
@@ -533,6 +563,9 @@ impl Cluster {
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
         super::security::require_admin(&transaction, actor).await?;
+        if let Some(assured) = assured {
+            assured.authorize(&transaction, true).await?;
+        }
         transaction
             .execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -657,6 +690,26 @@ impl Cluster {
             }
         }
         let workers = request.target_workers(&transaction).await?;
+        if request.action == Action::SyncPackage {
+            let transfer = request.transfer.as_ref().context("Missing LAN transfer")?;
+            let source = transfer.source.as_ref().context("Missing source peer")?;
+            ensure!(workers.len() == 1, "LAN sync requires one destination worker");
+            let row = transaction.query_opt("SELECT receipt_json::text FROM model_locations WHERE worker_id=$1 AND package_sha256=$2 AND storage_root=$3 AND relative_path=$4", &[&source.worker_id, &transfer.recipe.digest()?, &transfer.source_storage_root, &transfer.source_path]).await?.context("Source has no verified package receipt")?;
+            let location: super::packages::Location = serde_json::from_str(row.get(0))?;
+            location.validate()?;
+            ensure!(location.recipe == transfer.recipe, "Source recipe mismatch");
+            for worker in [&source.worker_id, &workers[0]] {
+                let row = transaction.query_opt("SELECT capabilities_json::text FROM workers WHERE id=$1 AND status='online' AND last_heartbeat_at>now()-interval '20 seconds' FOR SHARE", &[worker]).await?.context("LAN worker is not online")?;
+                let capabilities: Value = serde_json::from_str(row.get(0))?;
+                let lan = &capabilities["lan_sync"];
+                let address: std::net::SocketAddr = serde_json::from_value(lan["address"].clone())?;
+                if worker == &source.worker_id {
+                    ensure!(source.address == address && lan["certificate_b64"].as_str() == Some(source.certificate_b64.as_str()), "Source LAN identity changed");
+                } else {
+                    ensure!(transfer.destination_ip == Some(address.ip()), "Destination LAN identity changed");
+                }
+            }
+        }
         let canary = request.canary_worker_id.clone().unwrap_or_else(|| {
             workers
                 .iter()
@@ -682,6 +735,11 @@ impl Cluster {
         } else {
             request.sources.clone()
         };
+        if request.action == Action::FetchPackage {
+            if let Some(source_expiry) = sources.values().map(|grant| grant.expires_at).min() {
+                expiry = expiry.min(source_expiry);
+            }
+        }
         let digest = manifest
             .as_ref()
             .map(|manifest| manifest.manifest.digest())
@@ -730,6 +788,7 @@ impl Cluster {
                     manifest: manifest.clone(),
                     sources: sources.clone(),
                     command: command.clone(),
+                    transfer: request.transfer.clone(),
                 })?
             } else {
                 let signed = request
@@ -746,6 +805,7 @@ impl Cluster {
                         && operation.version == request.version
                         && operation.manifest_sha256 == digest
                         && operation.command == command
+                        && operation.transfer == request.transfer
                         && operation.expires_at <= now + request.expires_in,
                     "Offline operation differs from requested deployment"
                 );
@@ -781,6 +841,10 @@ impl Cluster {
                 == "active",
             "Admin disabled"
         );
+        if let Some(transfer) = &request.transfer {
+            let recipe = &transfer.recipe;
+            transaction.execute("INSERT INTO model_packages(id,name,revision,source,recipe_json,recipe_sha256,created_by) VALUES($1,$2,$3,$4,$5::text::jsonb,$6,$7) ON CONFLICT(recipe_sha256) DO NOTHING", &[&protocol::identifier(), &recipe.name, &recipe.revision, &recipe.source, &serde_json::to_string(recipe)?, &recipe.digest()?, &actor]).await?;
+        }
         transaction.execute("INSERT INTO deployments(id,parent_op_id,action,model_id,version,target_selector_json,canary_worker_id,batch_size,failure_threshold,status,created_by,expires_at) VALUES($1,$2,$3,$4,$5,$6::text::jsonb,$7,$8,$9,'CANARY',$10,to_timestamp($11::double precision))", &[&id,&id,&request.action.name(),&request.model_id,&request.version,&json!({"workers":workers}).to_string(),&canary,&request.batch_size,&request.failure_threshold,&actor,&(expiry as f64)]).await?;
         if let Some(source) = source {
             transaction

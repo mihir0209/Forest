@@ -18,6 +18,8 @@ use std::sync::Arc;
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/admin/models", get(models).post(register))
+        .route("/v1/admin/models/guided", post(guided_register))
+        .route("/v1/admin/models/registration-config", get(registration_config))
         .route("/v1/admin/worker-release", get(worker_release))
         .route("/v1/admin/deployments", get(deployments).post(deploy))
         .route("/v1/admin/deployments/{id}", get(deployment))
@@ -28,6 +30,21 @@ pub(super) fn router() -> Router<AppState> {
         )
         .route("/v1/admin/operations/confirm", post(confirm))
         .route("/v1/admin/workers/{id}/operations", post(single))
+}
+
+async fn registration_config(State(state): State<AppState>, Extension(cluster): Extension<Arc<Cluster>>, headers: HeaderMap) -> Response {
+    if let Err(response) = lifecycle_actor(&state, &headers) { return response; }
+    response(Ok(json!({"signing_ready":cluster.signing.as_ref().is_some_and(|signer| signer.can_sign()),"repository_bases":cluster.signing.as_ref().map(|signer| &signer.repository_bases)})))
+}
+
+async fn guided_register(State(state): State<AppState>, Extension(cluster): Extension<Arc<Cluster>>, headers: HeaderMap, Json(request): Json<super::model_registration::Registration>) -> Response {
+    let actor = match lifecycle_actor(&state, &headers) { Ok(actor) => actor, Err(response) => return response };
+    if actor.require_fresh_mfa().is_err() { return failure(StatusCode::FORBIDDEN, "Verify your authenticator in Security before registering a model (valid for five minutes)."); }
+    let (manifest, profile) = match request.build() { Ok(value) => value, Err(error) => return failure(StatusCode::BAD_REQUEST, &error.to_string()) };
+    match cluster.register_guided_manifest(&actor, manifest).await {
+        Ok(mut value) => { value["worker_endpoint_profile"] = json!(profile); response(Ok(value)) },
+        Err(error) => response(Err(error)),
+    }
 }
 
 async fn worker_release(
@@ -53,7 +70,7 @@ fn response(result: anyhow::Result<Value>) -> Response {
     }
 }
 
-fn lifecycle_actor(state: &AppState, headers: &HeaderMap) -> Result<LifecycleActor, Response> {
+pub(super) fn lifecycle_actor(state: &AppState, headers: &HeaderMap) -> Result<LifecycleActor, Response> {
     if state.db.pg_backend().is_some() {
         return LifecycleActor::from_principal(&super::security::authenticate(state, headers)?)
             .map_err(|_| failure(StatusCode::FORBIDDEN, "admin required"));

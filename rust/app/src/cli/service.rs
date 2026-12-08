@@ -4,11 +4,14 @@ use std::process::Command;
 
 pub struct ServiceManager;
 
-pub fn worker_install_script(config: &crate::worker::config::WorkerConfig) -> anyhow::Result<String> {
+pub fn worker_install_script(
+    config: &crate::worker::config::WorkerConfig,
+) -> anyhow::Result<String> {
     config.validate()?;
     let root = config.root.to_string_lossy().replace('\'', "''");
     let id = &config.worker_id;
-    Ok(format!(r#"$ErrorActionPreference = 'Stop'
+    Ok(format!(
+        r#"$ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if ($identity.Groups.Value -contains 'S-1-5-32-544') {{ throw 'Enroll and register under the standard worker account, not an administrator account' }}
 $root = '{root}'
@@ -28,27 +31,40 @@ try {{
 }}
 finally {{ $credential = $null }}
 Write-Output 'Worker startup task registered only. Task launch, master readiness, and logged-out reboot remain unverified.'
-"#))
+"#
+    ))
 }
 
 pub fn install_worker(config: &crate::worker::config::WorkerConfig) -> anyhow::Result<()> {
     let script = worker_install_script(config)?;
-    #[cfg(windows)] {
-        let status = Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).status()?;
-        anyhow::ensure!(status.success(), "Worker startup task registration stage failed; review the registration-stage diagnostic above if present");
+    #[cfg(windows)]
+    {
+        let status = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &script])
+            .status()?;
+        anyhow::ensure!(
+            status.success(),
+            "Worker startup task registration stage failed; review the registration-stage diagnostic above if present"
+        );
         Ok(())
     }
-    #[cfg(not(windows))] {
+    #[cfg(not(windows))]
+    {
         let _ = script;
-        anyhow::bail!("Worker startup task installation requires Windows; use your OS supervisor for worker run")
+        anyhow::bail!(
+            "Worker startup task installation requires Windows; use your OS supervisor for worker run"
+        )
     }
 }
 
 pub fn uninstall_worker(config: &crate::worker::config::WorkerConfig) -> anyhow::Result<()> {
     config.validate()?;
-    #[cfg(windows)] {
+    #[cfg(windows)]
+    {
         let name = format!("AI-Cluster-{}", config.worker_id);
-        let status = Command::new("schtasks.exe").args(["/Delete", "/TN", &name, "/F"]).status()?;
+        let status = Command::new("schtasks.exe")
+            .args(["/Delete", "/TN", &name, "/F"])
+            .status()?;
         anyhow::ensure!(status.success(), "Worker startup task removal failed");
         Ok(())
     }
@@ -84,7 +100,9 @@ mod tests {
     fn windows_worker_registration_reports_registration_only() {
         let script = worker_task_script();
         let success = "Write-Output 'Worker startup task registered only. Task launch, master readiness, and logged-out reboot remain unverified.'";
-        let output = script.find(success).expect("Registration-only success must be explicit");
+        let output = script
+            .find(success)
+            .expect("Registration-only success must be explicit");
         let cleanup = script.find("finally { $credential = $null }").unwrap();
         assert!(output > cleanup);
     }
@@ -92,12 +110,21 @@ mod tests {
     #[test]
     fn windows_worker_registration_failure_exposes_only_numeric_hresult() {
         let script = worker_task_script();
-        let failure = script.split_once("} catch {").unwrap().1.split_once("\nfinally {").unwrap().0;
-        assert_eq!(failure.trim(), concat!(
-            "$registrationHResult = [int]$_.Exception.HResult\n",
-            "    throw ('Worker startup task registration stage failed; exception HResult={0} (not Task Scheduler LastTaskResult). No alternate logon mode was attempted.' -f $registrationHResult)\n",
-            "}",
-        ));
+        let failure = script
+            .split_once("} catch {")
+            .unwrap()
+            .1
+            .split_once("\nfinally {")
+            .unwrap()
+            .0;
+        assert_eq!(
+            failure.trim(),
+            concat!(
+                "$registrationHResult = [int]$_.Exception.HResult\n",
+                "    throw ('Worker startup task registration stage failed; exception HResult={0} (not Task Scheduler LastTaskResult). No alternate logon mode was attempted.' -f $registrationHResult)\n",
+                "}",
+            )
+        );
     }
 
     #[test]
@@ -105,11 +132,20 @@ mod tests {
         let script = worker_task_script();
         assert!(script.contains("Get-Credential -UserName $identity.Name -Message 'Worker startup task: credentials stay in memory and Windows Task Scheduler only'"));
         assert!(script.contains("if ($accountSid.Value -ne $identity.User.Value) { throw 'Task account must match the DPAPI enrollment account' }"));
-        assert!(script.contains("-Password $credential.GetNetworkCredential().Password -RunLevel Limited"));
+        assert!(
+            script.contains(
+                "-Password $credential.GetNetworkCredential().Password -RunLevel Limited"
+            )
+        );
         assert!(script.contains("$trigger.Delay = 'PT45S'"));
-        assert!(script.contains("-ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew"));
+        assert!(
+            script.contains("-ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew")
+        );
         for forbidden in ["Start-ScheduledTask", "schtasks", "S4U", "LogonUser"] {
-            assert!(!script.contains(forbidden), "Unexpected launch or logon mechanism: {forbidden}");
+            assert!(
+                !script.contains(forbidden),
+                "Unexpected launch or logon mechanism: {forbidden}"
+            );
         }
     }
 
@@ -162,18 +198,29 @@ WantedBy=default.target
             );
 
             fs::write(&service_file, service_content)?;
-            println!("\x1b[32m\x1b[1m✓\x1b[0m Wrote systemd user service to: {}", service_file.display());
+            println!(
+                "\x1b[32m\x1b[1m✓\x1b[0m Wrote systemd user service to: {}",
+                service_file.display()
+            );
 
-            let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
-            let status = Command::new("systemctl").args(["--user", "enable", "--now", "9router"]).status();
+            let _ = Command::new("systemctl")
+                .args(["--user", "daemon-reload"])
+                .status();
+            let status = Command::new("systemctl")
+                .args(["--user", "enable", "--now", "9router"])
+                .status();
 
             match status {
                 Ok(s) if s.success() => {
-                    println!("\x1b[32m\x1b[1m✓\x1b[0m Service enabled and started via: systemctl --user enable --now 9router");
+                    println!(
+                        "\x1b[32m\x1b[1m✓\x1b[0m Service enabled and started via: systemctl --user enable --now 9router"
+                    );
                 }
                 _ => {
                     println!("\x1b[33m!\x1b[0m Service file created. Enable manually with:");
-                    println!("    systemctl --user daemon-reload && systemctl --user enable --now 9router");
+                    println!(
+                        "    systemctl --user daemon-reload && systemctl --user enable --now 9router"
+                    );
                 }
             }
             return Ok(());
@@ -213,8 +260,14 @@ WantedBy=default.target
             );
 
             fs::write(&plist_file, plist_content)?;
-            println!("\x1b[32m\x1b[1m✓\x1b[0m Wrote launchd agent to: {}", plist_file.display());
-            let _ = Command::new("launchctl").arg("load").arg(&plist_file).status();
+            println!(
+                "\x1b[32m\x1b[1m✓\x1b[0m Wrote launchd agent to: {}",
+                plist_file.display()
+            );
+            let _ = Command::new("launchctl")
+                .arg("load")
+                .arg(&plist_file)
+                .status();
             println!("\x1b[32m\x1b[1m✓\x1b[0m Loaded launchd agent com.9router.gateway");
             return Ok(());
         }
@@ -223,7 +276,9 @@ WantedBy=default.target
         {
             let tr = format!("\"{}\" run", exe_str);
             let status = Command::new("schtasks")
-                .args(["/Create", "/SC", "ONLOGON", "/TN", "9Router", "/TR", &tr, "/F"])
+                .args([
+                    "/Create", "/SC", "ONLOGON", "/TN", "9Router", "/TR", &tr, "/F",
+                ])
                 .status()?;
             if status.success() {
                 println!("\x1b[32m\x1b[1m✓\x1b[0m Created Windows Scheduled Task '9Router'");
@@ -240,22 +295,32 @@ WantedBy=default.target
 
         #[cfg(target_os = "linux")]
         {
-            let _ = Command::new("systemctl").args(["--user", "stop", "9router"]).status();
-            let _ = Command::new("systemctl").args(["--user", "disable", "9router"]).status();
+            let _ = Command::new("systemctl")
+                .args(["--user", "stop", "9router"])
+                .status();
+            let _ = Command::new("systemctl")
+                .args(["--user", "disable", "9router"])
+                .status();
             let service_file = PathBuf::from(&home).join(".config/systemd/user/9router.service");
             if service_file.exists() {
                 let _ = fs::remove_file(&service_file);
             }
-            let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
+            let _ = Command::new("systemctl")
+                .args(["--user", "daemon-reload"])
+                .status();
             println!("\x1b[32m\x1b[1m✓\x1b[0m 9Router systemd user service removed.");
             return Ok(());
         }
 
         #[cfg(target_os = "macos")]
         {
-            let plist_file = PathBuf::from(&home).join("Library/LaunchAgents/com.9router.gateway.plist");
+            let plist_file =
+                PathBuf::from(&home).join("Library/LaunchAgents/com.9router.gateway.plist");
             if plist_file.exists() {
-                let _ = Command::new("launchctl").arg("unload").arg(&plist_file).status();
+                let _ = Command::new("launchctl")
+                    .arg("unload")
+                    .arg(&plist_file)
+                    .status();
                 let _ = fs::remove_file(&plist_file);
             }
             println!("\x1b[32m\x1b[1m✓\x1b[0m 9Router launchd agent removed.");
@@ -264,7 +329,9 @@ WantedBy=default.target
 
         #[cfg(target_os = "windows")]
         {
-            let _ = Command::new("schtasks").args(["/Delete", "/TN", "9Router", "/F"]).status();
+            let _ = Command::new("schtasks")
+                .args(["/Delete", "/TN", "9Router", "/F"])
+                .status();
             println!("\x1b[32m\x1b[1m✓\x1b[0m 9Router scheduled task removed.");
             return Ok(());
         }
@@ -276,19 +343,25 @@ WantedBy=default.target
     pub fn status() -> anyhow::Result<()> {
         #[cfg(target_os = "linux")]
         {
-            let _ = Command::new("systemctl").args(["--user", "status", "9router"]).status();
+            let _ = Command::new("systemctl")
+                .args(["--user", "status", "9router"])
+                .status();
             return Ok(());
         }
 
         #[cfg(target_os = "macos")]
         {
-            let _ = Command::new("launchctl").args(["list", "com.9router.gateway"]).status();
+            let _ = Command::new("launchctl")
+                .args(["list", "com.9router.gateway"])
+                .status();
             return Ok(());
         }
 
         #[cfg(target_os = "windows")]
         {
-            let _ = Command::new("schtasks").args(["/Query", "/TN", "9Router"]).status();
+            let _ = Command::new("schtasks")
+                .args(["/Query", "/TN", "9Router"])
+                .status();
             return Ok(());
         }
 

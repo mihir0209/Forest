@@ -1,11 +1,11 @@
 use axum::{
     body::Bytes,
     extract::State,
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -300,7 +300,10 @@ pub fn validate_url_syntax(url_str: &str) -> Result<Url, String> {
 
     let scheme = parsed.scheme().to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
-        return Err(format!("Unsupported protocol: '{}'. Only http and https are allowed.", scheme));
+        return Err(format!(
+            "Unsupported protocol: '{}'. Only http and https are allowed.",
+            scheme
+        ));
     }
 
     let host_str = match parsed.host_str() {
@@ -309,13 +312,19 @@ pub fn validate_url_syntax(url_str: &str) -> Result<Url, String> {
     };
 
     if is_blocked_hostname(host_str) {
-        return Err(format!("Blocked URL: hostname '{}' is not allowed", host_str));
+        return Err(format!(
+            "Blocked URL: hostname '{}' is not allowed",
+            host_str
+        ));
     }
 
     // If host is an IP literal, validate directly
     if let Ok(ip) = host_str.parse::<IpAddr>() {
         if is_blocked_ip(ip) {
-            return Err(format!("Blocked URL: destination IP '{}' is private or loopback", ip));
+            return Err(format!(
+                "Blocked URL: destination IP '{}' is private or loopback",
+                ip
+            ));
         }
     }
 
@@ -398,7 +407,10 @@ pub fn decode_html_entities(input: &str) -> String {
                 "ndash" => out.push('–'),
                 _ => {
                     if let Some(stripped) = entity.strip_prefix('#') {
-                        if let Some(hex) = stripped.strip_prefix('x').or_else(|| stripped.strip_prefix('X')) {
+                        if let Some(hex) = stripped
+                            .strip_prefix('x')
+                            .or_else(|| stripped.strip_prefix('X'))
+                        {
                             if let Ok(code) = u32::from_str_radix(hex, 16) {
                                 if let Some(c) = char::from_u32(code) {
                                     out.push(c);
@@ -635,9 +647,7 @@ pub fn html_to_markdown(html: &str, format: &str, max_characters: Option<usize>)
 
 fn truncate_text(text: &str, max_characters: Option<usize>) -> String {
     match max_characters {
-        Some(max) if max > 0 && text.chars().count() > max => {
-            text.chars().take(max).collect()
-        }
+        Some(max) if max > 0 && text.chars().count() > max => text.chars().take(max).collect(),
         _ => text.to_string(),
     }
 }
@@ -672,8 +682,14 @@ pub async fn execute_native_fetch(
 
         let resp = client
             .get(current_url.as_str())
-            .header(header::USER_AGENT, "Mozilla/5.0 (compatible; 9Router/0.6; +https://9router.com)")
-            .header(header::ACCEPT, "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7")
+            .header(
+                header::USER_AGENT,
+                "Mozilla/5.0 (compatible; 9Router/0.6; +https://9router.com)",
+            )
+            .header(
+                header::ACCEPT,
+                "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7",
+            )
             .send()
             .await
             .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Fetch failed: {}", e)))?;
@@ -682,11 +698,17 @@ pub async fn execute_native_fetch(
         if status.is_redirection() {
             if let Some(loc) = resp.headers().get(header::LOCATION) {
                 let loc_str = loc.to_str().map_err(|_| {
-                    (StatusCode::BAD_GATEWAY, "Invalid redirect Location header".to_string())
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "Invalid redirect Location header".to_string(),
+                    )
                 })?;
-                let next_url = current_url
-                    .join(loc_str)
-                    .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Invalid redirect target: {}", e)))?;
+                let next_url = current_url.join(loc_str).map_err(|e| {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        format!("Invalid redirect target: {}", e),
+                    )
+                })?;
 
                 // Re-verify the redirect URL with full SSRF and DNS check
                 current_url = assert_public_url_resolved(next_url.as_str())
@@ -696,7 +718,10 @@ pub async fn execute_native_fetch(
                 hops += 1;
                 continue;
             } else {
-                return Err((StatusCode::BAD_GATEWAY, "Redirect missing Location header".to_string()));
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    "Redirect missing Location header".to_string(),
+                ));
             }
         }
 
@@ -707,10 +732,12 @@ pub async fn execute_native_fetch(
             ));
         }
 
-        let body_bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Failed reading response: {}", e)))?;
+        let body_bytes = resp.bytes().await.map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Failed reading response: {}", e),
+            )
+        })?;
 
         break String::from_utf8_lossy(&body_bytes).to_string();
     };
@@ -757,13 +784,20 @@ pub async fn execute_firecrawl_scrape(
         .timeout(Duration::from_secs(30))
         .send()
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Firecrawl request failed: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Firecrawl request failed: {}", e),
+            )
+        })?;
 
     let status = resp.status();
-    let body_bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Firecrawl read error: {}", e)))?;
+    let body_bytes = resp.bytes().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("Firecrawl read error: {}", e),
+        )
+    })?;
 
     if !status.is_success() {
         let err_text = String::from_utf8_lossy(&body_bytes);
@@ -773,8 +807,12 @@ pub async fn execute_firecrawl_scrape(
         ));
     }
 
-    let parsed: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Firecrawl JSON error: {}", e)))?;
+    let parsed: Value = serde_json::from_slice(&body_bytes).map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("Firecrawl JSON error: {}", e),
+        )
+    })?;
 
     let data_obj = parsed.get("data").cloned().unwrap_or(Value::Null);
 
@@ -871,9 +909,21 @@ pub fn parse_duckduckgo_instant_api(val: &Value, limit: usize) -> Vec<SearchResu
     let mut results = Vec::new();
 
     // 1. Primary abstract result
-    let abstract_text = val.get("AbstractText").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let abstract_url = val.get("AbstractURL").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let heading = val.get("Heading").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let abstract_text = val
+        .get("AbstractText")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let abstract_url = val
+        .get("AbstractURL")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let heading = val
+        .get("Heading")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
 
     if !abstract_text.is_empty() && !abstract_url.is_empty() {
         results.push(SearchResult {
@@ -917,8 +967,16 @@ pub fn parse_duckduckgo_instant_api(val: &Value, limit: usize) -> Vec<SearchResu
 }
 
 fn extract_ddg_topic(item: &Value) -> Option<SearchResult> {
-    let url = item.get("FirstURL").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let text = item.get("Text").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let url = item
+        .get("FirstURL")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let text = item
+        .get("Text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
 
     if url.is_empty() || text.is_empty() {
         return None;
@@ -1003,7 +1061,11 @@ pub fn parse_duckduckgo_html(html: &str, limit: usize) -> Vec<SearchResult> {
 
         if !href.is_empty() {
             results.push(SearchResult {
-                title: if title.is_empty() { href.clone() } else { title },
+                title: if title.is_empty() {
+                    href.clone()
+                } else {
+                    title
+                },
                 url: href,
                 snippet,
             });
@@ -1067,13 +1129,20 @@ pub async fn execute_firecrawl_search(
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Firecrawl search failed: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Firecrawl search failed: {}", e),
+            )
+        })?;
 
     let status = resp.status();
-    let body_bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Firecrawl read error: {}", e)))?;
+    let body_bytes = resp.bytes().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("Firecrawl read error: {}", e),
+        )
+    })?;
 
     if !status.is_success() {
         let err_text = String::from_utf8_lossy(&body_bytes);
@@ -1083,8 +1152,12 @@ pub async fn execute_firecrawl_search(
         ));
     }
 
-    let parsed: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Firecrawl JSON error: {}", e)))?;
+    let parsed: Value = serde_json::from_slice(&body_bytes).map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("Firecrawl JSON error: {}", e),
+        )
+    })?;
 
     Ok(parse_firecrawl_search_response(&parsed, limit))
 }
@@ -1105,7 +1178,10 @@ pub async fn execute_duckduckgo_search(
 
     if let Ok(resp) = client
         .get(&instant_url)
-        .header(header::USER_AGENT, "Mozilla/5.0 (compatible; 9Router/0.6; +https://9router.com)")
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (compatible; 9Router/0.6; +https://9router.com)",
+        )
         .timeout(Duration::from_secs(8))
         .send()
         .await
@@ -1139,10 +1215,12 @@ pub async fn execute_duckduckgo_search(
         ));
     }
 
-    let html_bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Failed reading DuckDuckGo response: {}", e)))?;
+    let html_bytes = resp.bytes().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("Failed reading DuckDuckGo response: {}", e),
+        )
+    })?;
 
     let html_str = String::from_utf8_lossy(&html_bytes);
     let results = parse_duckduckgo_html(&html_str, limit);
@@ -1200,7 +1278,10 @@ pub fn evaluate_system_one_decision(req: &SystemOneRequest) -> SystemOneResponse
                     if is_coding {
                         if let Some(coder_model) = candidates.iter().find(|m| {
                             let ml = m.to_ascii_lowercase();
-                            ml.contains("code") || ml.contains("coder") || ml.contains("sonnet") || ml.contains("deepseek")
+                            ml.contains("code")
+                                || ml.contains("coder")
+                                || ml.contains("sonnet")
+                                || ml.contains("deepseek")
                         }) {
                             chosen = (*coder_model).clone();
                             confidence = 0.96;
@@ -1208,7 +1289,11 @@ pub fn evaluate_system_one_decision(req: &SystemOneRequest) -> SystemOneResponse
                     } else if is_reasoning {
                         if let Some(reason_model) = candidates.iter().find(|m| {
                             let ml = m.to_ascii_lowercase();
-                            ml.contains("r1") || ml.contains("o1") || ml.contains("o3") || ml.contains("reason") || ml.contains("think")
+                            ml.contains("r1")
+                                || ml.contains("o1")
+                                || ml.contains("o3")
+                                || ml.contains("reason")
+                                || ml.contains("think")
                         }) {
                             chosen = (*reason_model).clone();
                             confidence = 0.94;
@@ -1306,10 +1391,7 @@ fn extract_text_from_state(val: &Value) -> String {
 // ============================================================================
 
 /// Validates API key if provided, or checks whether settings enforce API keys.
-pub fn authenticate_client(
-    headers: &HeaderMap,
-    db: &Database,
-) -> Result<Option<ApiKey>, Response> {
+pub fn authenticate_client(headers: &HeaderMap, db: &Database) -> Result<Option<ApiKey>, Response> {
     if let Some(raw_key) = crate::auth::extract_api_key(headers) {
         match db.get_api_key_by_key(&raw_key) {
             Ok(Some(k)) => {
@@ -1375,7 +1457,9 @@ pub async fn web_fetch_handler(
     let has_firecrawl_active = !firecrawl_connections.is_empty();
     let is_firecrawl_requested = provider_name.eq_ignore_ascii_case("firecrawl");
 
-    if (is_firecrawl_requested || (has_firecrawl_active && provider_name.is_empty())) && has_firecrawl_active {
+    if (is_firecrawl_requested || (has_firecrawl_active && provider_name.is_empty()))
+        && has_firecrawl_active
+    {
         let conn = &firecrawl_connections[0];
         let api_key = conn
             .data
@@ -1404,7 +1488,10 @@ pub async fn web_fetch_handler(
                     });
                 }
                 Err((_, err_msg)) => {
-                    tracing::warn!("Firecrawl scrape failed, attempting native fallback: {}", err_msg);
+                    tracing::warn!(
+                        "Firecrawl scrape failed, attempting native fallback: {}",
+                        err_msg
+                    );
                 }
             }
         }
@@ -1455,7 +1542,9 @@ pub async fn web_search_handler(
     let has_firecrawl_active = !firecrawl_connections.is_empty();
     let is_firecrawl_requested = provider_name.eq_ignore_ascii_case("firecrawl");
 
-    if (is_firecrawl_requested || (has_firecrawl_active && provider_name.is_empty())) && has_firecrawl_active {
+    if (is_firecrawl_requested || (has_firecrawl_active && provider_name.is_empty()))
+        && has_firecrawl_active
+    {
         let conn = &firecrawl_connections[0];
         let api_key = conn
             .data
@@ -1467,12 +1556,23 @@ pub async fn web_search_handler(
 
         if !api_key.is_empty() {
             let base_url = conn.data.base_url.as_deref();
-            match execute_firecrawl_search(state.proxy.client(), api_key, base_url, &req.query, limit).await {
+            match execute_firecrawl_search(
+                state.proxy.client(),
+                api_key,
+                base_url,
+                &req.query,
+                limit,
+            )
+            .await
+            {
                 Ok(results) => {
                     return json_success(&WebSearchResponse { results });
                 }
                 Err((_, err_msg)) => {
-                    tracing::warn!("Firecrawl search failed, falling back to DuckDuckGo: {}", err_msg);
+                    tracing::warn!(
+                        "Firecrawl search failed, falling back to DuckDuckGo: {}",
+                        err_msg
+                    );
                 }
             }
         }
@@ -1509,11 +1609,7 @@ pub async fn systemone_handler(
     }
 
     // Check if an upstream connection exists for the model or its provider prefix
-    let provider_candidate = req
-        .model
-        .split('/')
-        .next()
-        .unwrap_or(&req.model);
+    let provider_candidate = req.model.split('/').next().unwrap_or(&req.model);
 
     let active_connections = state
         .db
@@ -1537,7 +1633,8 @@ pub async fn systemone_handler(
                 .timeout(Duration::from_secs(10));
 
             if let Some(tok) = token {
-                upstream_req = upstream_req.header(header::AUTHORIZATION, format!("Bearer {}", tok));
+                upstream_req =
+                    upstream_req.header(header::AUTHORIZATION, format!("Bearer {}", tok));
             }
 
             if let Ok(resp) = upstream_req.json(&req).send().await {
@@ -1705,11 +1802,18 @@ mod tests {
         let html1 = "<html><head><title>My Awesome Page</title></head><body>Hello</body></html>";
         assert_eq!(extract_title(html1), Some("My Awesome Page".to_string()));
 
-        let html2 = "<html><head><TITLE>  Spaces &amp; Entities &lt;Title&gt;  </TITLE></head></html>";
-        assert_eq!(extract_title(html2), Some("Spaces & Entities <Title>".to_string()));
+        let html2 =
+            "<html><head><TITLE>  Spaces &amp; Entities &lt;Title&gt;  </TITLE></head></html>";
+        assert_eq!(
+            extract_title(html2),
+            Some("Spaces & Entities <Title>".to_string())
+        );
 
         let html3 = "<html><body><h1>Fallback Header Title</h1><p>Text</p></body></html>";
-        assert_eq!(extract_title(html3), Some("Fallback Header Title".to_string()));
+        assert_eq!(
+            extract_title(html3),
+            Some("Fallback Header Title".to_string())
+        );
 
         let html_empty = "<html><body><p>No header or title</p></body></html>";
         assert_eq!(extract_title(html_empty), None);
@@ -1803,7 +1907,10 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].title, "Rust Programming");
         assert_eq!(results[0].url, "https://www.rust-lang.org/");
-        assert_eq!(results[0].snippet, "A language empowering everyone to build reliable and efficient software.");
+        assert_eq!(
+            results[0].snippet,
+            "A language empowering everyone to build reliable and efficient software."
+        );
         assert_eq!(results[1].title, "Rust by Example");
 
         // Verify limit enforcement
@@ -1832,8 +1939,14 @@ mod tests {
         let results = parse_duckduckgo_instant_api(&sample_json, 5);
         assert_eq!(results.len(), 3);
         assert_eq!(results[0].title, "Rust (programming language)");
-        assert_eq!(results[0].url, "https://en.wikipedia.org/wiki/Rust_(programming_language)");
-        assert_eq!(results[0].snippet, "Rust is a general-purpose programming language designed for performance and safety.");
+        assert_eq!(
+            results[0].url,
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+        );
+        assert_eq!(
+            results[0].snippet,
+            "Rust is a general-purpose programming language designed for performance and safety."
+        );
 
         assert_eq!(results[1].title, "Compilers");
         assert_eq!(results[1].url, "https://duckduckgo.com/c/Compilers");
@@ -1862,7 +1975,10 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].title, "Rust Programming Language");
         assert_eq!(results[0].url, "https://www.rust-lang.org/");
-        assert_eq!(results[0].snippet, "A language empowering everyone to build reliable and efficient software.");
+        assert_eq!(
+            results[0].snippet,
+            "A language empowering everyone to build reliable and efficient software."
+        );
         assert_eq!(results[1].title, "Crates.io: Rust Package Registry");
         assert_eq!(results[1].url, "https://crates.io");
     }
@@ -1873,7 +1989,9 @@ mod tests {
     fn test_system_one_criteria_router() {
         let req = SystemOneRequest {
             model: "oc/jev-1.13-free".to_string(),
-            state: json!("Please write a rust function to parse JSON with error handling: fn parse_data(s: &str) -> Result<Data, Error>"),
+            state: json!(
+                "Please write a rust function to parse JSON with error handling: fn parse_data(s: &str) -> Result<Data, Error>"
+            ),
             questions: Some(json!({
                 "route": {
                     "type": "choice",
@@ -1897,7 +2015,9 @@ mod tests {
     fn test_system_one_math_reasoning() {
         let req = SystemOneRequest {
             model: "oc/jev-1.13-free".to_string(),
-            state: json!("Solve the mathematical equation step by step: prove that the square root of 2 is irrational."),
+            state: json!(
+                "Solve the mathematical equation step by step: prove that the square root of 2 is irrational."
+            ),
             questions: Some(json!({
                 "route": {
                     "criteria": {

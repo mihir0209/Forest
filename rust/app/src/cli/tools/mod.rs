@@ -1,7 +1,7 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use serde::{Deserialize, Serialize};
 
 pub struct ConnectContext {
     pub base_url: String,
@@ -155,8 +155,12 @@ pub fn read_jsonc_value(path: &Path) -> Option<serde_json::Value> {
 
 pub struct ClaudeTool;
 impl CliTool for ClaudeTool {
-    fn id(&self) -> &'static str { "claude" }
-    fn display_name(&self) -> &'static str { "Claude Code" }
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+    fn display_name(&self) -> &'static str {
+        "Claude Code"
+    }
     fn config_paths(&self) -> Vec<PathBuf> {
         vec![home_dir().join(".claude/settings.json")]
     }
@@ -227,8 +231,12 @@ impl CliTool for ClaudeTool {
 
 pub struct CodexTool;
 impl CliTool for CodexTool {
-    fn id(&self) -> &'static str { "codex" }
-    fn display_name(&self) -> &'static str { "OpenAI Codex CLI" }
+    fn id(&self) -> &'static str {
+        "codex"
+    }
+    fn display_name(&self) -> &'static str {
+        "OpenAI Codex CLI"
+    }
     fn config_paths(&self) -> Vec<PathBuf> {
         vec![home_dir().join(".codex/config.toml")]
     }
@@ -268,7 +276,10 @@ default_subagent_model = "{model}"
             for line in content.lines() {
                 let trimmed = line.trim();
                 if trimmed.starts_with("base_url =") {
-                    status.base_url = trimmed.split('=').nth(1).map(|s| s.trim().trim_matches('"').to_string());
+                    status.base_url = trimmed
+                        .split('=')
+                        .nth(1)
+                        .map(|s| s.trim().trim_matches('"').to_string());
                 } else if trimmed.starts_with("Authorization =") {
                     if let Some(auth) = trimmed.split('=').nth(1) {
                         let token = auth.trim().trim_matches('"').replace("Bearer ", "");
@@ -276,7 +287,9 @@ default_subagent_model = "{model}"
                     }
                 } else if trimmed.starts_with("model =") {
                     if let Some(m) = trimmed.split('=').nth(1) {
-                        status.models.insert("main".into(), m.trim().trim_matches('"').to_string());
+                        status
+                            .models
+                            .insert("main".into(), m.trim().trim_matches('"').to_string());
                     }
                 }
             }
@@ -297,17 +310,27 @@ default_subagent_model = "{model}"
 
 pub struct OpenCodeTool;
 impl CliTool for OpenCodeTool {
-    fn id(&self) -> &'static str { "opencode" }
-    fn display_name(&self) -> &'static str { "OpenCode" }
+    fn id(&self) -> &'static str {
+        "opencode"
+    }
+    fn display_name(&self) -> &'static str {
+        "OpenCode"
+    }
     fn config_paths(&self) -> Vec<PathBuf> {
         vec![home_dir().join(".config/opencode/opencode.json")]
     }
     fn apply(&self, ctx: &ConnectContext) -> anyhow::Result<Vec<PathBuf>> {
         let file = self.config_paths()[0].clone();
         let mut cur = read_json_value(&file).unwrap_or_else(|| serde_json::json!({}));
-        if !cur.is_object() { cur = serde_json::json!({}); }
-        if !cur["provider"].is_object() { cur["provider"] = serde_json::json!({}); }
-        if !cur["agent"].is_object() { cur["agent"] = serde_json::json!({}); }
+        if !cur.is_object() {
+            cur = serde_json::json!({});
+        }
+        if !cur["provider"].is_object() {
+            cur["provider"] = serde_json::json!({});
+        }
+        if !cur["agent"].is_object() {
+            cur["agent"] = serde_json::json!({});
+        }
 
         cur["model"] = serde_json::json!(format!("9router/{}", ctx.model));
 
@@ -340,7 +363,10 @@ impl CliTool for OpenCodeTool {
         let mut status = ToolStatus::default();
         if let Some(cur) = read_json_value(file) {
             if let Some(p) = cur.pointer("/provider/9router/options") {
-                status.base_url = p.get("baseURL").and_then(|b| b.as_str()).map(ToString::to_string);
+                status.base_url = p
+                    .get("baseURL")
+                    .and_then(|b| b.as_str())
+                    .map(ToString::to_string);
                 status.api_key_masked = p.get("apiKey").and_then(|k| k.as_str()).map(mask_key);
                 status.configured = true;
             }
@@ -375,15 +401,21 @@ impl CliTool for OpenCodeTool {
 
 pub struct DroidTool;
 impl CliTool for DroidTool {
-    fn id(&self) -> &'static str { "droid" }
-    fn display_name(&self) -> &'static str { "Factory Droid" }
+    fn id(&self) -> &'static str {
+        "droid"
+    }
+    fn display_name(&self) -> &'static str {
+        "Factory Droid"
+    }
     fn config_paths(&self) -> Vec<PathBuf> {
         vec![home_dir().join(".factory/settings.json")]
     }
     fn apply(&self, ctx: &ConnectContext) -> anyhow::Result<Vec<PathBuf>> {
         let file = self.config_paths()[0].clone();
         let mut cur = read_json_value(&file).unwrap_or_else(|| serde_json::json!({}));
-        if !cur.is_object() { cur = serde_json::json!({}); }
+        if !cur.is_object() {
+            cur = serde_json::json!({});
+        }
 
         let new_model = serde_json::json!({
             "model": &ctx.model,
@@ -400,7 +432,11 @@ impl CliTool for DroidTool {
         let mut models = vec![new_model];
         if let Some(existing) = cur.get("customModels").and_then(|c| c.as_array()) {
             for m in existing {
-                if m.get("id").and_then(|i| i.as_str()).map(|s| s.starts_with("custom:9Router")) != Some(true) {
+                if m.get("id")
+                    .and_then(|i| i.as_str())
+                    .map(|s| s.starts_with("custom:9Router"))
+                    != Some(true)
+                {
                     models.push(m.clone());
                 }
             }
@@ -416,10 +452,18 @@ impl CliTool for DroidTool {
         if let Some(cur) = read_json_value(file) {
             if let Some(models) = cur.get("customModels").and_then(|c| c.as_array()) {
                 for m in models {
-                    if m.get("id").and_then(|i| i.as_str()).map(|s| s.starts_with("custom:9Router")) == Some(true) {
+                    if m.get("id")
+                        .and_then(|i| i.as_str())
+                        .map(|s| s.starts_with("custom:9Router"))
+                        == Some(true)
+                    {
                         status.configured = true;
-                        status.base_url = m.get("baseUrl").and_then(|b| b.as_str()).map(ToString::to_string);
-                        status.api_key_masked = m.get("apiKey").and_then(|k| k.as_str()).map(mask_key);
+                        status.base_url = m
+                            .get("baseUrl")
+                            .and_then(|b| b.as_str())
+                            .map(ToString::to_string);
+                        status.api_key_masked =
+                            m.get("apiKey").and_then(|k| k.as_str()).map(mask_key);
                         if let Some(name) = m.get("model").and_then(|n| n.as_str()) {
                             status.models.insert("main".into(), name.to_string());
                         }
@@ -434,7 +478,12 @@ impl CliTool for DroidTool {
         let file = self.config_paths()[0].clone();
         if let Some(mut cur) = read_json_value(&file) {
             if let Some(models) = cur.get_mut("customModels").and_then(|c| c.as_array_mut()) {
-                models.retain(|m| m.get("id").and_then(|i| i.as_str()).map(|s| s.starts_with("custom:9Router")) != Some(true));
+                models.retain(|m| {
+                    m.get("id")
+                        .and_then(|i| i.as_str())
+                        .map(|s| s.starts_with("custom:9Router"))
+                        != Some(true)
+                });
             }
             rewrite_file(&file, &serde_json::to_string_pretty(&cur)?)?;
             return Ok(vec![file]);
@@ -447,8 +496,12 @@ impl CliTool for DroidTool {
 
 pub struct CrushTool;
 impl CliTool for CrushTool {
-    fn id(&self) -> &'static str { "crush" }
-    fn display_name(&self) -> &'static str { "Crush" }
+    fn id(&self) -> &'static str {
+        "crush"
+    }
+    fn display_name(&self) -> &'static str {
+        "Crush"
+    }
     fn config_paths(&self) -> Vec<PathBuf> {
         let config_home = std::env::var("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -458,8 +511,12 @@ impl CliTool for CrushTool {
     fn apply(&self, ctx: &ConnectContext) -> anyhow::Result<Vec<PathBuf>> {
         let file = self.config_paths()[0].clone();
         let mut cur = read_json_value(&file).unwrap_or_else(|| serde_json::json!({}));
-        if !cur.is_object() { cur = serde_json::json!({}); }
-        if !cur["providers"].is_object() { cur["providers"] = serde_json::json!({}); }
+        if !cur.is_object() {
+            cur = serde_json::json!({});
+        }
+        if !cur["providers"].is_object() {
+            cur["providers"] = serde_json::json!({});
+        }
 
         cur["providers"]["9router"] = serde_json::json!({
             "type": "openai-compat",
@@ -477,10 +534,17 @@ impl CliTool for CrushTool {
         if let Some(cur) = read_json_value(file) {
             if let Some(p) = cur.pointer("/providers/9router") {
                 status.configured = true;
-                status.base_url = p.get("base_url").and_then(|b| b.as_str()).map(ToString::to_string);
+                status.base_url = p
+                    .get("base_url")
+                    .and_then(|b| b.as_str())
+                    .map(ToString::to_string);
                 status.api_key_masked = p.get("api_key").and_then(|k| k.as_str()).map(mask_key);
                 if let Some(arr) = p.get("models").and_then(|m| m.as_array()) {
-                    if let Some(first) = arr.first().and_then(|f| f.get("id")).and_then(|id| id.as_str()) {
+                    if let Some(first) = arr
+                        .first()
+                        .and_then(|f| f.get("id"))
+                        .and_then(|id| id.as_str())
+                    {
                         status.models.insert("main".into(), first.to_string());
                     }
                 }
@@ -505,15 +569,21 @@ impl CliTool for CrushTool {
 
 pub struct KiloTool;
 impl CliTool for KiloTool {
-    fn id(&self) -> &'static str { "kilo" }
-    fn display_name(&self) -> &'static str { "Kilo Code CLI" }
+    fn id(&self) -> &'static str {
+        "kilo"
+    }
+    fn display_name(&self) -> &'static str {
+        "Kilo Code CLI"
+    }
     fn config_paths(&self) -> Vec<PathBuf> {
         vec![home_dir().join(".local/share/kilo/auth.json")]
     }
     fn apply(&self, ctx: &ConnectContext) -> anyhow::Result<Vec<PathBuf>> {
         let file = self.config_paths()[0].clone();
         let mut cur = read_json_value(&file).unwrap_or_else(|| serde_json::json!({}));
-        if !cur.is_object() { cur = serde_json::json!({}); }
+        if !cur.is_object() {
+            cur = serde_json::json!({});
+        }
 
         cur["openai-compatible"] = serde_json::json!({
             "type": "api-key",
@@ -531,7 +601,10 @@ impl CliTool for KiloTool {
         if let Some(cur) = read_json_value(file) {
             if let Some(p) = cur.get("openai-compatible") {
                 status.configured = true;
-                status.base_url = p.get("baseUrl").and_then(|b| b.as_str()).map(ToString::to_string);
+                status.base_url = p
+                    .get("baseUrl")
+                    .and_then(|b| b.as_str())
+                    .map(ToString::to_string);
                 status.api_key_masked = p.get("apiKey").and_then(|k| k.as_str()).map(mask_key);
                 if let Some(m) = p.get("model").and_then(|m| m.as_str()) {
                     status.models.insert("main".into(), m.to_string());
@@ -558,8 +631,12 @@ impl CliTool for KiloTool {
 
 pub struct ClineTool;
 impl CliTool for ClineTool {
-    fn id(&self) -> &'static str { "cline" }
-    fn display_name(&self) -> &'static str { "Cline CLI" }
+    fn id(&self) -> &'static str {
+        "cline"
+    }
+    fn display_name(&self) -> &'static str {
+        "Cline CLI"
+    }
     fn config_paths(&self) -> Vec<PathBuf> {
         let dir = home_dir().join(".cline/data");
         vec![dir.join("globalState.json"), dir.join("secrets.json")]
@@ -569,7 +646,9 @@ impl CliTool for ClineTool {
         let secrets_file = self.config_paths()[1].clone();
 
         let mut state = read_json_value(&state_file).unwrap_or_else(|| serde_json::json!({}));
-        if !state.is_object() { state = serde_json::json!({}); }
+        if !state.is_object() {
+            state = serde_json::json!({});
+        }
         state["actModeApiProvider"] = serde_json::json!("openai");
         state["planModeApiProvider"] = serde_json::json!("openai");
         state["openAiBaseUrl"] = serde_json::json!(ctx.base_url.trim_end_matches('/'));
@@ -578,7 +657,9 @@ impl CliTool for ClineTool {
         write_file_with_backup(&state_file, &serde_json::to_string_pretty(&state)?)?;
 
         let mut secrets = read_json_value(&secrets_file).unwrap_or_else(|| serde_json::json!({}));
-        if !secrets.is_object() { secrets = serde_json::json!({}); }
+        if !secrets.is_object() {
+            secrets = serde_json::json!({});
+        }
         secrets["openAiApiKey"] = serde_json::json!(&ctx.api_key);
         write_file_with_backup(&secrets_file, &serde_json::to_string_pretty(&secrets)?)?;
 
@@ -590,7 +671,10 @@ impl CliTool for ClineTool {
         let mut status = ToolStatus::default();
 
         if let Some(state) = read_json_value(state_file) {
-            status.base_url = state.get("openAiBaseUrl").and_then(|b| b.as_str()).map(ToString::to_string);
+            status.base_url = state
+                .get("openAiBaseUrl")
+                .and_then(|b| b.as_str())
+                .map(ToString::to_string);
             if let Some(m) = state.get("openAiModelId").and_then(|m| m.as_str()) {
                 status.models.insert("act".into(), m.to_string());
             }
@@ -644,8 +728,12 @@ impl CliTool for ClineTool {
 
 pub struct PiTool;
 impl CliTool for PiTool {
-    fn id(&self) -> &'static str { "pi" }
-    fn display_name(&self) -> &'static str { "Pi" }
+    fn id(&self) -> &'static str {
+        "pi"
+    }
+    fn display_name(&self) -> &'static str {
+        "Pi"
+    }
     fn config_paths(&self) -> Vec<PathBuf> {
         let agent = home_dir().join(".pi/agent/models.json");
         let root = home_dir().join(".pi/models.json");
@@ -658,8 +746,12 @@ impl CliTool for PiTool {
     fn apply(&self, ctx: &ConnectContext) -> anyhow::Result<Vec<PathBuf>> {
         let file = self.config_paths()[0].clone();
         let mut cur = read_json_value(&file).unwrap_or_else(|| serde_json::json!({}));
-        if !cur.is_object() { cur = serde_json::json!({}); }
-        if !cur["providers"].is_object() { cur["providers"] = serde_json::json!({}); }
+        if !cur.is_object() {
+            cur = serde_json::json!({});
+        }
+        if !cur["providers"].is_object() {
+            cur["providers"] = serde_json::json!({});
+        }
 
         cur["providers"]["9router"] = serde_json::json!({
             "baseUrl": v1_url(&ctx.base_url),
@@ -682,10 +774,17 @@ impl CliTool for PiTool {
         if let Some(cur) = read_json_value(file) {
             if let Some(p) = cur.pointer("/providers/9router") {
                 status.configured = true;
-                status.base_url = p.get("baseUrl").and_then(|b| b.as_str()).map(ToString::to_string);
+                status.base_url = p
+                    .get("baseUrl")
+                    .and_then(|b| b.as_str())
+                    .map(ToString::to_string);
                 status.api_key_masked = p.get("apiKey").and_then(|k| k.as_str()).map(mask_key);
                 if let Some(models) = p.get("models").and_then(|m| m.as_array()) {
-                    if let Some(first) = models.first().and_then(|f| f.get("id")).and_then(|i| i.as_str()) {
+                    if let Some(first) = models
+                        .first()
+                        .and_then(|f| f.get("id"))
+                        .and_then(|i| i.as_str())
+                    {
                         status.models.insert("main".into(), first.to_string());
                     }
                 }
@@ -710,8 +809,12 @@ impl CliTool for PiTool {
 
 pub struct OmpTool;
 impl CliTool for OmpTool {
-    fn id(&self) -> &'static str { "omp" }
-    fn display_name(&self) -> &'static str { "Oh My Pi" }
+    fn id(&self) -> &'static str {
+        "omp"
+    }
+    fn display_name(&self) -> &'static str {
+        "Oh My Pi"
+    }
     fn config_paths(&self) -> Vec<PathBuf> {
         vec![home_dir().join(".omp/agent/models.yml")]
     }
@@ -745,7 +848,10 @@ impl CliTool for OmpTool {
             for line in content.lines() {
                 let trimmed = line.trim();
                 if trimmed.starts_with("baseUrl:") {
-                    status.base_url = trimmed.split(':').nth(1).map(|s| s.trim().trim_matches('"').to_string());
+                    status.base_url = trimmed
+                        .split(':')
+                        .nth(1)
+                        .map(|s| s.trim().trim_matches('"').to_string());
                 } else if trimmed.starts_with("apiKey:") {
                     if let Some(k) = trimmed.split(':').nth(1) {
                         status.api_key_masked = Some(mask_key(k.trim().trim_matches('"')));
@@ -753,7 +859,10 @@ impl CliTool for OmpTool {
                 }
             }
             if status.configured {
-                status.models.insert("main".into(), "(all server models via proxy discovery)".into());
+                status.models.insert(
+                    "main".into(),
+                    "(all server models via proxy discovery)".into(),
+                );
             }
         }
         status
@@ -823,7 +932,15 @@ pub fn run_connect(
         for tool in tools {
             let touched = tool.reset()?;
             if !touched.is_empty() {
-                println!("  \x1b[32m✓\x1b[0m Reset {}: {}", tool.display_name(), touched.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+                println!(
+                    "  \x1b[32m✓\x1b[0m Reset {}: {}",
+                    tool.display_name(),
+                    touched
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
             }
         }
         println!("\x1b[32m\x1b[1m✓\x1b[0m Reset complete.");
@@ -846,14 +963,25 @@ pub fn run_connect(
         claude_models,
     };
 
-    println!("\x1b[36m>\x1b[0m Connecting CLI tools to 9Router at {}...", base_url);
+    println!(
+        "\x1b[36m>\x1b[0m Connecting CLI tools to 9Router at {}...",
+        base_url
+    );
     println!("  Model:   {}", model);
     println!("  API Key: {}", mask_key(&api_key));
 
     for tool in tools {
         match tool.apply(&ctx) {
             Ok(paths) => {
-                println!("  \x1b[32m\x1b[1m✓\x1b[0m {}: configured ({})", tool.display_name(), paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+                println!(
+                    "  \x1b[32m\x1b[1m✓\x1b[0m {}: configured ({})",
+                    tool.display_name(),
+                    paths
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
             }
             Err(e) => {
                 eprintln!("  \x1b[31mx\x1b[0m {}: failed ({})", tool.display_name(), e);
@@ -893,7 +1021,12 @@ pub fn run_show(tool_filter: Option<String>, json_output: bool) -> anyhow::Resul
     println!("\x1b[1m9Router CLI Tool Configurations\x1b[0m\n");
     for tool in &tools {
         let st = tool.inspect();
-        let paths = tool.config_paths().iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
+        let paths = tool
+            .config_paths()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
 
         if let Some(err) = st.error {
             println!("\x1b[31mx\x1b[0m {}: {}", tool.display_name(), err);
@@ -901,7 +1034,11 @@ pub fn run_show(tool_filter: Option<String>, json_output: bool) -> anyhow::Resul
         }
 
         if !st.configured {
-            println!("• {}: \x1b[2mnot configured for 9Router ({})\x1b[0m", tool.display_name(), paths);
+            println!(
+                "• {}: \x1b[2mnot configured for 9Router ({})\x1b[0m",
+                tool.display_name(),
+                paths
+            );
             continue;
         }
 
@@ -910,15 +1047,30 @@ pub fn run_show(tool_filter: Option<String>, json_output: bool) -> anyhow::Resul
             _ => "",
         };
 
-        println!("\x1b[32m\x1b[1m✓\x1b[0m \x1b[1m{}\x1b[0m{}", tool.display_name(), active_indicator);
+        println!(
+            "\x1b[32m\x1b[1m✓\x1b[0m \x1b[1m{}\x1b[0m{}",
+            tool.display_name(),
+            active_indicator
+        );
         println!("   File:     {}", paths);
-        println!("   Base URL: {}", st.base_url.unwrap_or_else(|| "(none)".into()));
-        println!("   API Key:  {}", st.api_key_masked.unwrap_or_else(|| "(none)".into()));
+        println!(
+            "   Base URL: {}",
+            st.base_url.unwrap_or_else(|| "(none)".into())
+        );
+        println!(
+            "   API Key:  {}",
+            st.api_key_masked.unwrap_or_else(|| "(none)".into())
+        );
 
         if st.models.is_empty() {
             println!("   Models:   (default)");
         } else {
-            let models_str = st.models.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join(", ");
+            let models_str = st
+                .models
+                .iter()
+                .map(|(k, v)| format!("{}={}", k, v))
+                .collect::<Vec<_>>()
+                .join(", ");
             println!("   Models:   {}", models_str);
         }
         println!();

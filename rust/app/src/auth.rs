@@ -1,10 +1,17 @@
 use std::sync::Arc;
 
+pub(crate) fn secure_cookie_enabled() -> bool {
+    let local_development_override = std::env::var("NODE_ENV").as_deref() == Ok("development")
+        && std::env::var("AUTH_COOKIE_INSECURE_LOCAL_DEV").as_deref() == Ok("true")
+        && std::env::var("AUTH_COOKIE_SECURE").as_deref() != Ok("true");
+    !local_development_override
+}
+
 use axum::{
-    extract::{FromRef, FromRequestParts},
-    http::{header, HeaderMap, StatusCode, request::Parts},
-    response::{IntoResponse, Response},
     Json,
+    extract::{FromRef, FromRequestParts},
+    http::{HeaderMap, StatusCode, header, request::Parts},
+    response::{IntoResponse, Response},
 };
 use serde_json::json;
 
@@ -76,10 +83,16 @@ impl From<RateLimitError> for AuthError {
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
         let mut retry_after_hdr: Option<u64> = None;
-        let (status, message, error_type, param): (StatusCode, String, &'static str, Option<&'static str>) = match self {
+        let (status, message, error_type, param): (
+            StatusCode,
+            String,
+            &'static str,
+            Option<&'static str>,
+        ) = match self {
             Self::MissingApiKey => (
                 StatusCode::UNAUTHORIZED,
-                "Missing API key. Provide via 'Authorization: Bearer <key>' or 'x-api-key' header.".to_string(),
+                "Missing API key. Provide via 'Authorization: Bearer <key>' or 'x-api-key' header."
+                    .to_string(),
                 "authentication_error",
                 None,
             ),
@@ -142,7 +155,11 @@ impl IntoResponse for AuthError {
                 retry_after,
             } => {
                 retry_after_hdr = Some(retry_after.max(1));
-                let unit = if quota_type == "TPM" { "tokens" } else { "requests" };
+                let unit = if quota_type == "TPM" {
+                    "tokens"
+                } else {
+                    "requests"
+                };
                 (
                     StatusCode::TOO_MANY_REQUESTS,
                     format!(
@@ -310,7 +327,10 @@ pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
     if let Some(auth_val) = headers.get(header::AUTHORIZATION) {
         if let Ok(auth_str) = auth_val.to_str() {
             let trimmed = auth_str.trim();
-            if let Some(token) = trimmed.strip_prefix("Bearer ").or_else(|| trimmed.strip_prefix("bearer ")) {
+            if let Some(token) = trimmed
+                .strip_prefix("Bearer ")
+                .or_else(|| trimmed.strip_prefix("bearer "))
+            {
                 let token = token.trim();
                 if token.split('.').count() == 3 {
                     return Some(token.to_string());
@@ -391,14 +411,22 @@ pub fn create_dashboard_jwt(jwt_secret: &str) -> String {
 pub fn generate_api_key(machine_id: Option<&str>) -> String {
     use ring::rand::SecureRandom;
     let machine = machine_id.unwrap_or("0000000000000000");
-    let machine_slice = if machine.len() >= 16 { &machine[..16] } else { machine };
+    let machine_slice = if machine.len() >= 16 {
+        &machine[..16]
+    } else {
+        machine
+    };
     let rng = ring::rand::SystemRandom::new();
     let mut random_bytes = [0u8; 6];
     let _ = rng.fill(&mut random_bytes);
     let chars = b"abcdefghijklmnopqrstuvwxyz0123456789";
-    let key_id: String = random_bytes.iter().map(|b| chars[(*b as usize) % chars.len()] as char).collect();
+    let key_id: String = random_bytes
+        .iter()
+        .map(|b| chars[(*b as usize) % chars.len()] as char)
+        .collect();
 
-    let secret = std::env::var("API_KEY_SECRET").unwrap_or_else(|_| "endpoint-proxy-api-key-secret".to_string());
+    let secret = std::env::var("API_KEY_SECRET")
+        .unwrap_or_else(|_| "endpoint-proxy-api-key-secret".to_string());
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
     let mut ctx = ring::hmac::Context::with_key(&key);
     ctx.update(format!("{}{}", machine_slice, key_id).as_bytes());
@@ -532,7 +560,10 @@ pub fn verify_admin_api_token(headers: &HeaderMap) -> bool {
     if let Some(auth_val) = headers.get(header::AUTHORIZATION) {
         if let Ok(auth_str) = auth_val.to_str() {
             let trimmed = auth_str.trim();
-            if let Some(token) = trimmed.strip_prefix("Bearer ").or_else(|| trimmed.strip_prefix("bearer ")) {
+            if let Some(token) = trimmed
+                .strip_prefix("Bearer ")
+                .or_else(|| trimmed.strip_prefix("bearer "))
+            {
                 let token = token.trim();
                 for tok in &configured_tokens {
                     if constant_time_eq(token.as_bytes(), tok.as_bytes()) {
@@ -559,11 +590,18 @@ pub fn verify_internal_auth(
         if crate::cluster::security::legacy_admin(db, jwt_secret, headers).is_ok() {
             return Ok(());
         }
-        return Err(crate::cluster::api::failure(StatusCode::UNAUTHORIZED, "cluster admin authentication required"));
+        return Err(crate::cluster::api::failure(
+            StatusCode::UNAUTHORIZED,
+            "cluster admin authentication required",
+        ));
     }
     // Check if requireLogin is disabled (default is false when not configured or no password set)
     if let Ok(settings_map) = db.load_settings() {
-        if !settings_map.get("requireLogin").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if !settings_map
+            .get("requireLogin")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             return Ok(());
         }
     } else {
@@ -831,90 +869,105 @@ mod tests {
 
     #[test]
     fn test_admin_api_token_header() {
-        crate::test_env::sync_scope(&crate::test_env::admin_token("ADMIN_API_TOKEN", "super-secret-admin-key-999"), || {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-admin-key", "super-secret-admin-key-999".parse().unwrap());
-        assert!(verify_admin_api_token(&headers));
+        crate::test_env::sync_scope(
+            &crate::test_env::admin_token("ADMIN_API_TOKEN", "super-secret-admin-key-999"),
+            || {
+                let mut headers = HeaderMap::new();
+                headers.insert("x-admin-key", "super-secret-admin-key-999".parse().unwrap());
+                assert!(verify_admin_api_token(&headers));
 
-        let mut bearer_headers = HeaderMap::new();
-        bearer_headers.insert(header::AUTHORIZATION, "Bearer super-secret-admin-key-999".parse().unwrap());
-        assert!(verify_admin_api_token(&bearer_headers));
+                let mut bearer_headers = HeaderMap::new();
+                bearer_headers.insert(
+                    header::AUTHORIZATION,
+                    "Bearer super-secret-admin-key-999".parse().unwrap(),
+                );
+                assert!(verify_admin_api_token(&bearer_headers));
 
-        let mut wrong_headers = HeaderMap::new();
-        wrong_headers.insert("x-admin-key", "wrong-key".parse().unwrap());
-        assert!(!verify_admin_api_token(&wrong_headers));
-        });
+                let mut wrong_headers = HeaderMap::new();
+                wrong_headers.insert("x-admin-key", "wrong-key".parse().unwrap());
+                assert!(!verify_admin_api_token(&wrong_headers));
+            },
+        );
     }
 
     #[test]
     fn test_ninerouter_api_key_alias() {
-        crate::test_env::sync_scope(&crate::test_env::admin_token("NINEROUTER_API_KEY", "nr-alias-key-12345"), || {
+        crate::test_env::sync_scope(
+            &crate::test_env::admin_token("NINEROUTER_API_KEY", "nr-alias-key-12345"),
+            || {
+                assert_eq!(resolve_configured_admin_token(), "nr-alias-key-12345");
 
-        assert_eq!(resolve_configured_admin_token(), "nr-alias-key-12345");
+                // x-admin-key
+                let mut h1 = HeaderMap::new();
+                h1.insert("x-admin-key", "nr-alias-key-12345".parse().unwrap());
+                assert!(verify_admin_api_token(&h1));
 
-        // x-admin-key
-        let mut h1 = HeaderMap::new();
-        h1.insert("x-admin-key", "nr-alias-key-12345".parse().unwrap());
-        assert!(verify_admin_api_token(&h1));
+                // x-router-key
+                let mut h2 = HeaderMap::new();
+                h2.insert("x-router-key", "nr-alias-key-12345".parse().unwrap());
+                assert!(verify_admin_api_token(&h2));
 
-        // x-router-key
-        let mut h2 = HeaderMap::new();
-        h2.insert("x-router-key", "nr-alias-key-12345".parse().unwrap());
-        assert!(verify_admin_api_token(&h2));
+                // x-api-key
+                let mut h3 = HeaderMap::new();
+                h3.insert("x-api-key", "nr-alias-key-12345".parse().unwrap());
+                assert!(verify_admin_api_token(&h3));
 
-        // x-api-key
-        let mut h3 = HeaderMap::new();
-        h3.insert("x-api-key", "nr-alias-key-12345".parse().unwrap());
-        assert!(verify_admin_api_token(&h3));
+                // Authorization: Bearer
+                let mut h4 = HeaderMap::new();
+                h4.insert(
+                    header::AUTHORIZATION,
+                    "Bearer nr-alias-key-12345".parse().unwrap(),
+                );
+                assert!(verify_admin_api_token(&h4));
 
-        // Authorization: Bearer
-        let mut h4 = HeaderMap::new();
-        h4.insert(header::AUTHORIZATION, "Bearer nr-alias-key-12345".parse().unwrap());
-        assert!(verify_admin_api_token(&h4));
-
-        // Invalid key
-        let mut h_err = HeaderMap::new();
-        h_err.insert("x-admin-key", "invalid-key".parse().unwrap());
-        assert!(!verify_admin_api_token(&h_err));
-
-        });
+                // Invalid key
+                let mut h_err = HeaderMap::new();
+                h_err.insert("x-admin-key", "invalid-key".parse().unwrap());
+                assert!(!verify_admin_api_token(&h_err));
+            },
+        );
     }
 
     #[test]
     fn test_nine_router_api_key_alias() {
-        crate::test_env::sync_scope(&crate::test_env::admin_token("NINE_ROUTER_API_KEY", "nine-router-alias-98765"), || {
+        crate::test_env::sync_scope(
+            &crate::test_env::admin_token("NINE_ROUTER_API_KEY", "nine-router-alias-98765"),
+            || {
+                assert_eq!(resolve_configured_admin_token(), "nine-router-alias-98765");
 
-        assert_eq!(resolve_configured_admin_token(), "nine-router-alias-98765");
+                // x-admin-key
+                let mut h1 = HeaderMap::new();
+                h1.insert("x-admin-key", "nine-router-alias-98765".parse().unwrap());
+                assert!(verify_admin_api_token(&h1));
 
-        // x-admin-key
-        let mut h1 = HeaderMap::new();
-        h1.insert("x-admin-key", "nine-router-alias-98765".parse().unwrap());
-        assert!(verify_admin_api_token(&h1));
+                // x-router-key
+                let mut h2 = HeaderMap::new();
+                h2.insert("x-router-key", "nine-router-alias-98765".parse().unwrap());
+                assert!(verify_admin_api_token(&h2));
 
-        // x-router-key
-        let mut h2 = HeaderMap::new();
-        h2.insert("x-router-key", "nine-router-alias-98765".parse().unwrap());
-        assert!(verify_admin_api_token(&h2));
-
-        // Authorization: Bearer
-        let mut h3 = HeaderMap::new();
-        h3.insert(header::AUTHORIZATION, "Bearer nine-router-alias-98765".parse().unwrap());
-        assert!(verify_admin_api_token(&h3));
-
-        });
+                // Authorization: Bearer
+                let mut h3 = HeaderMap::new();
+                h3.insert(
+                    header::AUTHORIZATION,
+                    "Bearer nine-router-alias-98765".parse().unwrap(),
+                );
+                assert!(verify_admin_api_token(&h3));
+            },
+        );
     }
 
     #[test]
     fn test_router_api_key_alias() {
-        crate::test_env::sync_scope(&crate::test_env::admin_token("ROUTER_API_KEY", "router-api-key-555"), || {
+        crate::test_env::sync_scope(
+            &crate::test_env::admin_token("ROUTER_API_KEY", "router-api-key-555"),
+            || {
+                assert_eq!(resolve_configured_admin_token(), "router-api-key-555");
 
-        assert_eq!(resolve_configured_admin_token(), "router-api-key-555");
-
-        let mut h = HeaderMap::new();
-        h.insert("x-router-key", "router-api-key-555".parse().unwrap());
-        assert!(verify_admin_api_token(&h));
-
-        });
+                let mut h = HeaderMap::new();
+                h.insert("x-router-key", "router-api-key-555".parse().unwrap());
+                assert!(verify_admin_api_token(&h));
+            },
+        );
     }
 
     // =========================================================================
@@ -928,14 +981,20 @@ mod tests {
         // 1. cf-connecting-ip priority over everything
         let mut h = HeaderMap::new();
         h.insert("cf-connecting-ip", "198.51.100.1".parse().unwrap());
-        h.insert("x-forwarded-for", "203.0.113.195, 70.41.3.18".parse().unwrap());
+        h.insert(
+            "x-forwarded-for",
+            "203.0.113.195, 70.41.3.18".parse().unwrap(),
+        );
         h.insert("x-real-ip", "192.0.2.1".parse().unwrap());
         let peer: SocketAddr = "10.0.0.1:12345".parse().unwrap();
         assert_eq!(extract_client_ip(&h, Some(peer)), "198.51.100.1");
 
         // 2. x-forwarded-for first IP priority over x-real-ip and peer_addr
         let mut h2 = HeaderMap::new();
-        h2.insert("x-forwarded-for", "  203.0.113.195  , 70.41.3.18 ".parse().unwrap());
+        h2.insert(
+            "x-forwarded-for",
+            "  203.0.113.195  , 70.41.3.18 ".parse().unwrap(),
+        );
         h2.insert("x-real-ip", "192.0.2.1".parse().unwrap());
         assert_eq!(extract_client_ip(&h2, Some(peer)), "203.0.113.195");
 
@@ -975,7 +1034,13 @@ mod tests {
         // 3rd request in same second fails due to RPS limit (2 RPS)
         let rps_err = limiter.check_ip(client_ip);
         assert!(rps_err.is_err());
-        if let Err(RateLimitError::IpRateLimited { ip, limit, quota_type, .. }) = rps_err {
+        if let Err(RateLimitError::IpRateLimited {
+            ip,
+            limit,
+            quota_type,
+            ..
+        }) = rps_err
+        {
             assert_eq!(ip, client_ip);
             assert_eq!(limit, 2);
             assert_eq!(quota_type, "RPS");
@@ -995,7 +1060,14 @@ mod tests {
 
         let rpm_err = limiter2.check_ip("10.1.1.1");
         assert!(rpm_err.is_err());
-        if let Err(RateLimitError::IpRateLimited { ip, limit, quota_type, retry_after, .. }) = rpm_err {
+        if let Err(RateLimitError::IpRateLimited {
+            ip,
+            limit,
+            quota_type,
+            retry_after,
+            ..
+        }) = rpm_err
+        {
             assert_eq!(ip, "10.1.1.1");
             assert_eq!(limit, 2);
             assert_eq!(quota_type, "RPM");
@@ -1065,7 +1137,14 @@ mod tests {
 
         let rpm_err = limiter.check_model("gpt-4o", 50);
         assert!(rpm_err.is_err());
-        if let Err(RateLimitError::ModelRateLimited { model, limit, quota_type, retry_after, .. }) = rpm_err {
+        if let Err(RateLimitError::ModelRateLimited {
+            model,
+            limit,
+            quota_type,
+            retry_after,
+            ..
+        }) = rpm_err
+        {
             assert_eq!(model, "gpt-4o");
             assert_eq!(limit, 2);
             assert_eq!(quota_type, "RPM");
@@ -1081,7 +1160,10 @@ mod tests {
         // Request 2: 300 tokens -> 300 + 300 = 600 > 500 limit (rejected)
         let tpm_err = limiter.check_model("gpt-4o", 300);
         assert!(tpm_err.is_err());
-        if let Err(RateLimitError::ModelRateLimited { quota_type, limit, .. }) = tpm_err {
+        if let Err(RateLimitError::ModelRateLimited {
+            quota_type, limit, ..
+        }) = tpm_err
+        {
             assert_eq!(quota_type, "TPM");
             assert_eq!(limit, 500);
         } else {
@@ -1185,7 +1267,11 @@ mod tests {
             let lim = Arc::clone(&limiter);
             handles.push(std::thread::spawn(move || {
                 let ip = format!("10.10.{}.1", thread_idx % 4);
-                let model = if thread_idx % 2 == 0 { "gpt-4o" } else { "claude-3-7-sonnet" };
+                let model = if thread_idx % 2 == 0 {
+                    "gpt-4o"
+                } else {
+                    "claude-3-7-sonnet"
+                };
                 for _ in 0..50 {
                     let _ = lim.check_ip(&ip);
                     let _ = lim.check_model(model, 10);
@@ -1216,11 +1302,21 @@ mod tests {
         let response = err.into_response();
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(
-            response.headers().get(header::RETRY_AFTER).unwrap().to_str().unwrap(),
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "12"
         );
         assert_eq!(
-            response.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap(),
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "application/json"
         );
     }

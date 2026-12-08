@@ -4,30 +4,30 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::{
+    Json,
     body::Bytes,
     extract::State,
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{
-        sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
     },
-    Json,
 };
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::db::{ApiKey, ProviderConnection};
 use crate::proxy::{self, UpstreamConnection};
 use crate::routes::{
-    authenticate, estimate_chat_tokens, record_completion_usage_and_details,
-    resolve_usage_buffer_tokens, wrap_byte_stream_with_usage, AppState,
+    AppState, authenticate, estimate_chat_tokens, record_completion_usage_and_details,
+    resolve_usage_buffer_tokens, wrap_byte_stream_with_usage,
 };
 use crate::sse::SseParser;
 use crate::translator::{
-    claude_to_openai_response, openai_to_claude_request, ChatCompletionRequest,
-    ChatCompletionResponse, ChatFunction, ChatMessage, ChatTool, ChatToolCall,
-    ClaudeMessageResponse, ContentPart, FunctionCall, ImageUrl, MessageContent,
+    ChatCompletionRequest, ChatCompletionResponse, ChatFunction, ChatMessage, ChatTool,
+    ChatToolCall, ClaudeMessageResponse, ContentPart, FunctionCall, ImageUrl, MessageContent,
+    claude_to_openai_response, openai_to_claude_request,
 };
 
 const MAX_RESPONSES_CALL_ID_LEN: usize = 64;
@@ -244,7 +244,8 @@ pub fn normalize_responses_request(body: &mut Value) {
         return;
     };
 
-    if !map.contains_key("max_output_tokens") || map.get("max_output_tokens") == Some(&Value::Null) {
+    if !map.contains_key("max_output_tokens") || map.get("max_output_tokens") == Some(&Value::Null)
+    {
         let fallback = map
             .get("max_completion_tokens")
             .cloned()
@@ -352,7 +353,11 @@ pub fn normalize_responses_request(body: &mut Value) {
 pub fn normalize_responses_input(input: &Value) -> Option<Vec<Value>> {
     match input {
         Value::String(s) => {
-            let text = if s.trim().is_empty() { "..." } else { s.as_str() };
+            let text = if s.trim().is_empty() {
+                "..."
+            } else {
+                s.as_str()
+            };
             Some(vec![json!({
                 "type": "message",
                 "role": "user",
@@ -417,11 +422,15 @@ fn convert_message_content(raw: Option<&Value>) -> Option<MessageContent> {
                         let url = item
                             .get("image_url")
                             .and_then(|v| {
-                                v.as_str()
-                                    .map(str::to_string)
-                                    .or_else(|| v.get("url").and_then(|u| u.as_str()).map(str::to_string))
+                                v.as_str().map(str::to_string).or_else(|| {
+                                    v.get("url").and_then(|u| u.as_str()).map(str::to_string)
+                                })
                             })
-                            .or_else(|| item.get("file_id").and_then(|v| v.as_str()).map(str::to_string))
+                            .or_else(|| {
+                                item.get("file_id")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string)
+                            })
                             .unwrap_or_default();
                         let detail = item
                             .get("detail")
@@ -535,7 +544,8 @@ pub fn responses_to_chat_request(
                     });
                 }
                 Some("function_call") | Some("custom_tool_call") => {
-                    let Some(name) = item.get("name").and_then(|v| v.as_str()).map(str::trim) else {
+                    let Some(name) = item.get("name").and_then(|v| v.as_str()).map(str::trim)
+                    else {
                         continue;
                     };
                     if name.is_empty() {
@@ -569,14 +579,16 @@ pub fn responses_to_chat_request(
                         tool_calls: Some(Vec::new()),
                         tool_call_id: None,
                     });
-                    asst.tool_calls.get_or_insert_with(Vec::new).push(ChatToolCall {
-                        id: call_id,
-                        tool_type: "function".to_string(),
-                        function: FunctionCall {
-                            name: name.to_string(),
-                            arguments,
-                        },
-                    });
+                    asst.tool_calls
+                        .get_or_insert_with(Vec::new)
+                        .push(ChatToolCall {
+                            id: call_id,
+                            tool_type: "function".to_string(),
+                            function: FunctionCall {
+                                name: name.to_string(),
+                                arguments,
+                            },
+                        });
                 }
                 Some("function_call_output") | Some("custom_tool_call_output") => {
                     if let Some(asst) = current_assistant_msg.take() {
@@ -634,7 +646,10 @@ pub fn responses_to_chat_request(
             if name.is_empty() {
                 return None;
             }
-            let ttype = tool.get("type").and_then(|v| v.as_str()).unwrap_or("function");
+            let ttype = tool
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("function");
             if ttype == "custom" {
                 custom_tool_names.insert(name.to_string());
                 let desc = tool
@@ -698,10 +713,11 @@ pub fn responses_to_chat_request(
         .or(req.max_completion_tokens)
         .or(req.max_tokens);
 
-    let response_format = req
-        .response_format
-        .clone()
-        .or_else(|| req.text.as_ref().and_then(convert_text_format_to_response_format));
+    let response_format = req.response_format.clone().or_else(|| {
+        req.text
+            .as_ref()
+            .and_then(convert_text_format_to_response_format)
+    });
 
     let chat_req = ChatCompletionRequest {
         model: req.model.clone(),
@@ -1159,7 +1175,11 @@ fn to_responses_usage_value(usage: &Value) -> Option<Value> {
     Some(out)
 }
 
-fn start_reasoning(state: &mut ResponsesStreamState, idx: u32, events: &mut Vec<ResponsesSseEvent>) {
+fn start_reasoning(
+    state: &mut ResponsesStreamState,
+    idx: u32,
+    events: &mut Vec<ResponsesSseEvent>,
+) {
     if state.reasoning_id.is_none() {
         let rid = format!("rs_{}_{}", state.response_id, idx);
         state.reasoning_id = Some(rid.clone());
@@ -1302,11 +1322,7 @@ fn emit_text_content(
         }),
     ));
 
-    state
-        .msg_text_buf
-        .entry(idx)
-        .or_default()
-        .push_str(content);
+    state.msg_text_buf.entry(idx).or_default().push_str(content);
 }
 
 fn close_message(state: &mut ResponsesStreamState, idx: u32, events: &mut Vec<ResponsesSseEvent>) {
@@ -2049,18 +2065,16 @@ fn resolve_target_for_candidate(
                 .get("schemaMapping")
                 .or_else(|| node.data.get("schema_mapping"))
             {
-                if let Ok(mapping) =
-                    serde_json::from_value::<crate::custom_adapter::CustomSchemaMapping>(
-                        mapping_val.clone(),
-                    )
+                if let Ok(mapping) = serde_json::from_value::<
+                    crate::custom_adapter::CustomSchemaMapping,
+                >(mapping_val.clone())
                 {
                     conn.schema_mapping = Some(mapping);
                 }
             } else if node.node_type.as_deref() == Some("custom") {
-                if let Ok(mapping) =
-                    serde_json::from_value::<crate::custom_adapter::CustomSchemaMapping>(
-                        node.data.clone(),
-                    )
+                if let Ok(mapping) = serde_json::from_value::<
+                    crate::custom_adapter::CustomSchemaMapping,
+                >(node.data.clone())
                 {
                     conn.schema_mapping = Some(mapping);
                 }
@@ -2177,7 +2191,11 @@ async fn execute_candidate_responses(
 
     if conn.provider == "anthropic" {
         let claude_req = openai_to_claude_request(&clean_req);
-        match state.proxy.forward_claude_messages(&claude_req, &conn).await {
+        match state
+            .proxy
+            .forward_claude_messages(&claude_req, &conn)
+            .await
+        {
             Ok(upstream_res) => {
                 let status = upstream_res.status();
                 if !status.is_success() {
@@ -2257,7 +2275,11 @@ async fn execute_candidate_responses(
         }
     }
 
-    match state.proxy.forward_chat_completions(&clean_req, &conn).await {
+    match state
+        .proxy
+        .forward_chat_completions(&clean_req, &conn)
+        .await
+    {
         Ok(upstream_res) => {
             let status = upstream_res.status();
             if !status.is_success() {
@@ -2432,24 +2454,26 @@ async fn handle_responses_inner(
     if compact_mode {
         let saved = compact_responses_request(&mut req);
         if saved > 0 {
-            tracing::info!("[responses/compact] compacted input items, saved {} bytes", saved);
+            tracing::info!(
+                "[responses/compact] compacted input items, saved {} bytes",
+                saved
+            );
         }
     }
 
     let (mut chat_req, ctx) = match responses_to_chat_request(&req) {
         Ok(pair) => pair,
         Err(e) => {
-            return responses_error_response(
-                StatusCode::BAD_REQUEST,
-                e,
-                "invalid_request_error",
-            );
+            return responses_error_response(StatusCode::BAD_REQUEST, e, "invalid_request_error");
         }
     };
 
     let rtk_saved = crate::token_saver::compress_chat_request(&mut chat_req);
     if rtk_saved > 0 {
-        tracing::info!("[RTK] compressed responses tool results, saved {} bytes", rtk_saved);
+        tracing::info!(
+            "[RTK] compressed responses tool results, saved {} bytes",
+            rtk_saved
+        );
     }
 
     let (_, clean_model) = proxy::strip_provider_prefix(&req.model);
@@ -2462,11 +2486,7 @@ async fn handle_responses_inner(
     }
 
     if let Err(e) = state.db.check_model_allowed(&api_key, &clean_model) {
-        return responses_error_response(
-            StatusCode::FORBIDDEN,
-            e.to_string(),
-            "permission_denied",
-        );
+        return responses_error_response(StatusCode::FORBIDDEN, e.to_string(), "permission_denied");
     }
 
     let is_stream = req.stream.unwrap_or(false);
@@ -2474,9 +2494,7 @@ async fn handle_responses_inner(
     let combo = state.db.get_combo_by_name(&req.model).ok().flatten();
     let (combo_strategy, combo_name) = match &combo {
         Some(c) => (
-            crate::combo_router::ComboStrategy::parse(
-                c.strategy.as_deref().unwrap_or("fallback"),
-            ),
+            crate::combo_router::ComboStrategy::parse(c.strategy.as_deref().unwrap_or("fallback")),
             Some(c.name.clone()),
         ),
         None => (crate::combo_router::ComboStrategy::Fallback, None),
@@ -2494,10 +2512,8 @@ async fn handle_responses_inner(
     let mut last_status = StatusCode::SERVICE_UNAVAILABLE;
 
     for candidate in &ordered_candidates {
-        let (conn, _) =
-            resolve_target_for_candidate(candidate, &provider_nodes, &all_connections);
-        if state.circuit_breaker.is_open(&conn.provider)
-            || state.circuit_breaker.is_open(candidate)
+        let (conn, _) = resolve_target_for_candidate(candidate, &provider_nodes, &all_connections);
+        if state.circuit_breaker.is_open(&conn.provider) || state.circuit_breaker.is_open(candidate)
         {
             continue;
         }
@@ -2600,11 +2616,16 @@ mod tests {
         assert_eq!(body["text"]["verbosity"], "low");
         assert_eq!(body["text"]["format"]["type"], "json_schema");
         assert_eq!(body["text"]["format"]["name"], "out");
-        assert_eq!(body["tool_choice"], json!({ "type": "function", "name": "get_weather" }));
-        assert!(body["include"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("message.output_text.logprobs")));
+        assert_eq!(
+            body["tool_choice"],
+            json!({ "type": "function", "name": "get_weather" })
+        );
+        assert!(
+            body["include"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("message.output_text.logprobs"))
+        );
         assert!(body.get("frequency_penalty").is_none());
         assert!(body.get("seed").is_none());
     }
@@ -2636,7 +2657,9 @@ mod tests {
         assert_eq!(chat.messages[1].role, "user");
         assert_eq!(chat.messages[2].role, "assistant");
         assert_eq!(
-            chat.messages[2].tool_calls.as_ref().unwrap()[0].function.name,
+            chat.messages[2].tool_calls.as_ref().unwrap()[0]
+                .function
+                .name,
             "get_weather"
         );
         assert_eq!(chat.messages[3].role, "tool");
@@ -2751,7 +2774,10 @@ mod tests {
         ];
 
         for c in &chunks {
-            all_events.extend(translate_chat_chunk_to_responses_events(Some(c), &mut state));
+            all_events.extend(translate_chat_chunk_to_responses_events(
+                Some(c),
+                &mut state,
+            ));
         }
         all_events.extend(translate_chat_chunk_to_responses_events(None, &mut state));
 
@@ -2849,7 +2875,9 @@ mod tests {
         let mut items = vec![json!({ "type": "message", "role": "system", "content": "sys" })];
         for i in 0..10 {
             items.push(json!({ "type": "reasoning", "summary": [{ "type": "summary_text", "text": "r" }] }));
-            items.push(json!({ "type": "message", "role": "user", "content": format!("msg {}", i) }));
+            items.push(
+                json!({ "type": "message", "role": "user", "content": format!("msg {}", i) }),
+            );
             items.push(json!({ "type": "function_call", "call_id": format!("c{}", i), "name": "tool", "arguments": "{}" }));
             items.push(json!({ "type": "function_call_output", "call_id": format!("c{}", i), "output": "x".repeat(500) }));
         }
@@ -2860,10 +2888,12 @@ mod tests {
         // System message preserved at index 0
         assert_eq!(compacted[0]["role"], "system");
         // Compacted summary inserted at index 1
-        assert!(compacted[1]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Compacted earlier conversation"));
+        assert!(
+            compacted[1]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Compacted earlier conversation")
+        );
         // Tool output truncated
         let last_out = compacted.last().unwrap()["output"].as_str().unwrap();
         assert!(last_out.contains("[compacted "));
@@ -2937,6 +2967,10 @@ mod tests {
             "[BENCH] Responses API full round-trip (normalize + req + resp + stream chunk) over {} iters: avg={:.2}us p50={:.2}us p99={:.2}us",
             iters, avg_us, p50_us, p99_us
         );
-        assert!(avg_us < 1000.0, "Translation latency exceeded 1ms: {}us", avg_us);
+        assert!(
+            avg_us < 1000.0,
+            "Translation latency exceeded 1ms: {}us",
+            avg_us
+        );
     }
 }

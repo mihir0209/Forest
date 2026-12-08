@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { chromium } from "playwright-core";
 import { connectWorker, signedModel, startMediaServer, until } from "./cluster-browser-fixtures.mjs";
+import { startTelegramFixture } from "./cluster-telegram-fixture.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pgUrl = new URL(process.env.TEST_DATABASE_URL || "postgres://forest@127.0.0.1:55439/postgres?sslmode=disable");
@@ -21,7 +22,7 @@ fs.mkdirSync(evidence, { recursive: true });
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "forest-browser-"));
 const database = `forest_browser_${Date.now()}_${randomBytes(3).toString("hex")}`;
 const adminDb = new pg.Client({ connectionString: pgUrl.href });
-let db, server, browser, media;
+let db, server, browser, media, telegram;
 const workers = [];
 const faults = [];
 const expected = new Set();
@@ -31,12 +32,12 @@ const checkpoint = (name) => console.log(`PASS ${name}`);
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const checkText = (page, text) => page.getByText(text, { exact: false }).first().waitFor({ state: "visible" });
 
-function totp(secret) {
+function totp(secret, counterOffset = 0) {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
   const bits = [...secret].map((letter) => alphabet.indexOf(letter).toString(2).padStart(5, "0")).join("");
   const key = Buffer.from((bits.match(/.{8}/g) || []).map((byte) => parseInt(byte, 2)));
   const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + counterOffset));
   const digest = createHmac("sha1", key).update(counter).digest();
   const offset = digest[19] & 15;
   return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, "0");
@@ -64,6 +65,9 @@ try {
   const publicKey = createPublicKey(privateKey).export({ format: "der", type: "spki" }).subarray(-32);
   const ringPrivate = Buffer.concat([Buffer.from("3053020101300506032b657004220420", "hex"), seed, Buffer.from("a123032100", "hex"), publicKey]);
   media = await startMediaServer(path.join(root, "tests/fixtures/cluster-browser.mp4"));
+  const webhookSecret = randomBytes(24).toString("hex");
+  const webhookUrl = "https://forest.example.com/telegram/webhook";
+  telegram = await startTelegramFixture({ secret: webhookSecret, webhookUrl });
   const log = fs.openSync(path.join(evidence, "server.log"), "w", 0o600);
   server = spawn(process.env.BROWSER_RUST_BINARY || path.join(root, "rust/app/target/debug/9r"), [], {
     cwd: root,
@@ -73,8 +77,10 @@ try {
       NO_NODE: "1", STANDALONE: "1", JWT_SECRET: randomBytes(48).toString("hex"),
       "INITIAL_PASSWORD": credential, FOREST_MFA_KEY_B64: randomBytes(32).toString("base64"),
       WORKER_SIGNING_PRIVATE_KEY: ringPrivate.toString("base64"),
-      AUTH_COOKIE_SECURE: "false", ALLOWED_ORIGINS: base, TELEGRAM_BOT_TOKEN: "",
-      TELEGRAM_WEBHOOK_URL: "", TELEGRAM_ADMIN_IDS: "", RUST_LOG: "warn",
+      NODE_ENV: "development", AUTH_COOKIE_SECURE: "false", AUTH_COOKIE_INSECURE_LOCAL_DEV: "true",
+      ALLOWED_ORIGINS: base, TELEGRAM_BOT_TOKEN: "", TELEGRAM_WEBHOOK_SECRET: webhookSecret,
+      TELEGRAM_WEBHOOK_URL: webhookUrl, FOREST_TELEGRAM_TEST_URL: telegram.endpoint,
+      TELEGRAM_ADMIN_IDS: "1234", TELEGRAM_ALLOWED_USER_IDS: "1234", RUST_LOG: "warn",
       MEDIA_STORAGE_BACKEND: "s3", MEDIA_S3_ENDPOINT: media.endpoint, MEDIA_S3_BUCKET: "fixture",
       MEDIA_S3_REGION: "us-east-1", MEDIA_S3_ACCESS_KEY_ID: "fixture", MEDIA_S3_SECRET_ACCESS_KEY: randomBytes(32).toString("hex"),
     }, stdio: ["ignore", log, log],
@@ -168,6 +174,47 @@ try {
   checkpoint("persisted bootstrap admin login and hydrated Rust fleet");
   await admin.screenshot({ path: path.join(evidence, "fleet.png"), fullPage: true });
 
+  await admin.goto(`${base}/cluster/security`);
+  await admin.getByRole("heading", { name: "Telegram administration", exact: true }).waitFor();
+  await checkText(admin, "Fixture mode:");
+  assert.equal(await admin.getByRole("button", { name: "Register configured webhook", exact: true }).isDisabled(), true);
+  await admin.getByRole("button", { name: "Create enrollment secret", exact: true }).click();
+  const secret = await admin.getByLabel("Enrollment secret", { exact: true }).innerText();
+  await admin.getByLabel("Six-digit code").fill(totp(secret, -1));
+  await admin.getByRole("button", { name: "Verify MFA", exact: true }).click();
+  await checkText(admin, "MFA verified for");
+  await checkText(admin, "MFA enabled");
+  checkpoint("MFA enrollment precedes privileged role creation; Telegram mutations initially disabled");
+
+  await admin.getByRole("button", { name: "Check bot connection", exact: true }).click();
+  await checkText(admin, "@forest_fixture_bot");
+  await admin.getByRole("textbox", { name: /^Your numeric Telegram user ID/ }).fill("1234");
+  await admin.getByRole("button", { name: "Link my Telegram ID", exact: true }).click();
+  await checkText(admin, "Telegram ID linked to your account.");
+  await admin.getByRole("button", { name: "Authorize my Telegram commands", exact: true }).click();
+  await checkText(admin, "Telegram commands authorized");
+  await admin.getByRole("button", { name: "Register configured webhook", exact: true }).click();
+  await checkText(admin, "Webhook registered.");
+  await admin.getByRole("button", { name: "Check bot connection", exact: true }).click();
+  await checkText(admin, "registered to configured callback");
+  await admin.getByRole("button", { name: "Send me a test message", exact: true }).click();
+  await checkText(admin, "Test message queued");
+  await until(() => telegram.calls.some((call) => call.method === "sendMessage" && call.body.chat_id === 1234), "test outbox delivered to Telegram fixture");
+  const telegramRoute = "/api/cluster/admin/telegram";
+  allow(400, `${telegramRoute}/test`);
+  assert.equal((await api(admin, `${telegramRoute}/test`, { telegram_user_id: 2345 })).status, 400);
+  const cookies = (await admin.context().cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
+  const missingCsrf = await fetch(`${base}${telegramRoute}/webhook`, { method: "POST", headers: { Cookie: cookies, Origin: base, "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(missingCsrf.status, 403, "cookie Telegram mutation requires CSRF");
+  await admin.goto(`${base}/cluster/security`); // Remove the enrollment secret before screenshots.
+  await admin.getByLabel("Your linked Telegram IDs").waitFor();
+  await admin.screenshot({ path: path.join(evidence, "telegram-desktop.png"), fullPage: true });
+  await admin.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await admin.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "Security setup must fit a narrow viewport");
+  await admin.screenshot({ path: path.join(evidence, "telegram-mobile-width.png"), fullPage: true });
+  await admin.setViewportSize({ width: 1440, height: 1050 });
+  checkpoint("Telegram setup forms: probe, own-ID link, MFA authorization, safe webhook registration, durable fixture delivery, CSRF and recipient refusal; desktop/narrow layout");
+
   await admin.getByRole("link", { name: "Users", exact: true }).click();
   await admin.getByRole("heading", { name: "Users, roles, and quotas" }).waitFor();
   for (const role of ["user", "operator"]) {
@@ -248,6 +295,12 @@ try {
   await user.waitForURL(`${base}/cluster/chat`);
   const operator = await pageFor();
   await login(operator, "operator@fixture.invalid");
+  await operator.goto(`${base}/cluster/security`);
+  assert.equal(await operator.getByRole("heading", { name: "Telegram administration", exact: true }).count(), 0);
+  allow(403, telegramRoute);
+  allow(403, `${telegramRoute}/probe`);
+  assert.equal((await api(operator, telegramRoute, undefined, "GET")).status, 403);
+  assert.equal((await api(operator, `${telegramRoute}/probe`, {})).status, 403);
   await operator.goto(`${base}/cluster/users`);
   await checkText(operator, "Permission denied for this page.");
   await operator.goto(`${base}/cluster/models`);
@@ -300,6 +353,7 @@ try {
   await checkText(user, "CANCELLED");
   checkpoint("job cancel form receives a real fenced worker acknowledgement");
 
+  await db.query("UPDATE cluster_sessions SET mfa_verified_at=now()-interval '6 minutes' WHERE user_id='admin:dashboard' AND revoked_at IS NULL");
   await admin.goto(`${base}/cluster/deployments?worker=PC01`);
   await admin.getByLabel(/^Action/).selectOption("RESUME");
   await admin.getByRole("checkbox").check();
@@ -313,13 +367,11 @@ try {
   checkpoint("review form and real missing-MFA confirmation error");
 
   await admin.goto(`${base}/cluster/security`);
-  await admin.getByRole("button", { name: "Create enrollment secret", exact: true }).click();
-  const secret = await admin.getByLabel("Enrollment secret", { exact: true }).innerText();
   await admin.getByLabel("Six-digit code").fill(totp(secret));
   await admin.getByRole("button", { name: "Verify MFA", exact: true }).click();
   await checkText(admin, "MFA verified for");
   await checkText(admin, "MFA enabled");
-  checkpoint("real MFA enrollment, TOTP verification and session refresh");
+  checkpoint("real MFA refresh after assurance expiry, without reusing an accepted TOTP counter");
 
   workers[1].failOperation = true;
   await admin.goto(`${base}/cluster/deployments`);
@@ -413,7 +465,7 @@ try {
   await admin.waitForURL(`${base}/login`);
   checkpoint("legacy profile logout revokes session");
   assert.deepEqual(faults, [], "Unexpected browser, HTTP or asset failures");
-  fs.writeFileSync(path.join(evidence, "result.json"), JSON.stringify({ status: "passed", unexpectedFailures: faults, checks: "roles/quotas/signed-models/WS/fleet/jobs/SSE-reset/media/MFA/deployment-pause-resume-cancel/legacy/revoked-session" }, null, 2));
+  fs.writeFileSync(path.join(evidence, "result.json"), JSON.stringify({ status: "passed", unexpectedFailures: faults, telegram: "loopback Bot API fixture; not live Telegram", checks: "Telegram-setup/CSRF/RBAC/roles/quotas/signed-models/WS/fleet/jobs/SSE-reset/media/MFA/deployment-pause-resume-cancel/legacy/revoked-session" }, null, 2));
   checkpoint("zero hydration/page/HTTP/request failures");
 } catch (error) {
   let deployments = [], targets = [];
@@ -438,5 +490,6 @@ try {
   await adminDb.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`).catch(() => {});
   await adminDb.end().catch(() => {});
   if (media) await media.close();
+  if (telegram) await telegram.close();
   fs.rmSync(temporary, { recursive: true, force: true });
 }

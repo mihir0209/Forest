@@ -120,12 +120,23 @@ pub(super) fn normalize(
             (raw, Format::Embedding, "embedding")
         }
         "/v1beta/models" => {
-            let req: crate::v1beta::GeminiGenerateContentRequest = serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?;
-            if req.contents.is_empty() || raw.pointer("/generationConfig/candidateCount").is_some_and(|count| count != 1) {
+            let req: crate::v1beta::GeminiGenerateContentRequest =
+                serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?;
+            if req.contents.is_empty()
+                || raw
+                    .pointer("/generationConfig/candidateCount")
+                    .is_some_and(|count| count != 1)
+            {
                 return Err("Gemini requires contents and one candidate".into());
             }
-            let input = crate::v1beta::gemini_request_to_openai_json(&req, raw["model"].as_str().unwrap_or_default(), streaming);
-            if input["messages"].as_array().is_none_or(Vec::is_empty) { return Err("Gemini requires nonempty content".into()); }
+            let input = crate::v1beta::gemini_request_to_openai_json(
+                &req,
+                raw["model"].as_str().unwrap_or_default(),
+                streaming,
+            );
+            if input["messages"].as_array().is_none_or(Vec::is_empty) {
+                return Err("Gemini requires nonempty content".into());
+            }
             (input, Format::Gemini, "text")
         }
         "/v1/messages" => {
@@ -243,14 +254,46 @@ pub(super) fn normalize(
     Ok((input, format, workload, streaming))
 }
 
-pub(crate) fn speech_request(raw: &Value) -> anyhow::Result<crate::media::audio::AudioSpeechRequest> {
+pub(crate) fn speech_request(
+    raw: &Value,
+) -> anyhow::Result<crate::media::audio::AudioSpeechRequest> {
     use anyhow::ensure;
-    ensure!(raw.as_object().is_some_and(|object| object.keys().all(|key| ["model", "input", "voice", "response_format", "speed"].contains(&key.as_str()))), "Unsupported speech option");
+    ensure!(
+        raw.as_object()
+            .is_some_and(|object| object.keys().all(|key| [
+                "model",
+                "input",
+                "voice",
+                "response_format",
+                "speed"
+            ]
+            .contains(&key.as_str()))),
+        "Unsupported speech option"
+    );
     let request: crate::media::audio::AudioSpeechRequest = serde_json::from_value(raw.clone())?;
-    ensure!(!request.input.trim().is_empty() && request.input.len() <= 16384, "Speech input must contain 1 to 16384 bytes");
-    ensure!(request.voice.as_ref().is_none_or(|voice| !voice.is_empty() && voice.len() <= 128 && !voice.chars().any(char::is_control)), "Invalid speech voice");
-    ensure!(request.response_format.as_deref().is_none_or(|format| ["mp3", "wav", "flac", "aac", "opus", "ogg"].contains(&format)), "Unsupported speech output format");
-    ensure!(request.speed.is_none_or(|speed| speed.is_finite() && (0.25..=4.0).contains(&speed)), "Speech speed outside allowed range");
+    ensure!(
+        !request.input.trim().is_empty() && request.input.len() <= 16384,
+        "Speech input must contain 1 to 16384 bytes"
+    );
+    ensure!(
+        request.voice.as_ref().is_none_or(|voice| !voice.is_empty()
+            && voice.len() <= 128
+            && !voice.chars().any(char::is_control)),
+        "Invalid speech voice"
+    );
+    ensure!(
+        request
+            .response_format
+            .as_deref()
+            .is_none_or(|format| ["mp3", "wav", "flac", "aac", "opus", "ogg"].contains(&format)),
+        "Unsupported speech output format"
+    );
+    ensure!(
+        request
+            .speed
+            .is_none_or(|speed| speed.is_finite() && (0.25..=4.0).contains(&speed)),
+        "Speech speed outside allowed range"
+    );
     Ok(request)
 }
 
@@ -261,15 +304,29 @@ mod tests {
     #[test]
     fn text_translators_preserve_nonstream_endpoint_capability() {
         for (endpoint, raw) in [
-            ("/v1/chat/completions", json!({"model":"cluster/api@1","messages":[{"role":"user","content":"hello"}],"stream":false})),
-            ("/v1/messages", json!({"model":"cluster/api@1","max_tokens":8,"messages":[{"role":"user","content":"hello"}],"stream":false})),
-            ("/v1/responses", json!({"model":"cluster/api@1","input":"hello","stream":false})),
+            (
+                "/v1/chat/completions",
+                json!({"model":"cluster/api@1","messages":[{"role":"user","content":"hello"}],"stream":false}),
+            ),
+            (
+                "/v1/messages",
+                json!({"model":"cluster/api@1","max_tokens":8,"messages":[{"role":"user","content":"hello"}],"stream":false}),
+            ),
+            (
+                "/v1/responses",
+                json!({"model":"cluster/api@1","input":"hello","stream":false}),
+            ),
         ] {
-            let (input, _, workload, streaming) = normalize(endpoint, raw.clone(), "openai-compatible").unwrap();
+            let (input, _, workload, streaming) =
+                normalize(endpoint, raw.clone(), "openai-compatible").unwrap();
             assert!(!streaming);
             assert_eq!(workload, "text");
             assert_eq!(input["stream"], false, "{endpoint}");
-            assert!(input["messages"].as_array().is_some_and(|messages| !messages.is_empty()));
+            assert!(
+                input["messages"]
+                    .as_array()
+                    .is_some_and(|messages| !messages.is_empty())
+            );
             let (native, _, _, streaming) = normalize(endpoint, raw, "llama.cpp").unwrap();
             assert!(!streaming);
             assert_eq!(native["stream"], true, "{endpoint}");

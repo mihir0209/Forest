@@ -1,9 +1,9 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Represents the three states of the Circuit Breaker pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,7 +219,9 @@ impl CircuitBreaker {
                         // In-flight canary probe timed out: re-arm and permit new canary probe
                         inner.canary_started_at = Some(now);
                         self.total_probes.fetch_add(1, Ordering::Relaxed);
-                        tracing::warn!("CircuitBreaker canary probe timed out; re-arming new canary probe");
+                        tracing::warn!(
+                            "CircuitBreaker canary probe timed out; re-arming new canary probe"
+                        );
                         true
                     } else {
                         false
@@ -307,15 +309,17 @@ impl CircuitBreaker {
                 inner.consecutive_failures = 0;
                 inner.failure_timestamps.clear();
                 self.total_trips.fetch_add(1, Ordering::Relaxed);
-                tracing::warn!("CircuitBreaker canary probe failed! State transitioned back to Open");
+                tracing::warn!(
+                    "CircuitBreaker canary probe failed! State transitioned back to Open"
+                );
                 true
             }
 
             CircuitState::Closed => {
                 // Prune timestamps outside rolling window
-                inner.failure_timestamps.retain(|&t| {
-                    now.duration_since(t) <= self.config.rolling_window
-                });
+                inner
+                    .failure_timestamps
+                    .retain(|&t| now.duration_since(t) <= self.config.rolling_window);
                 inner.failure_timestamps.push(now);
                 inner.consecutive_failures += 1;
 
@@ -452,7 +456,9 @@ impl CircuitBreakerRegistry {
 
     /// Retrieves an existing circuit breaker if already registered.
     pub fn get(&self, key: &str) -> Option<Arc<CircuitBreaker>> {
-        self.breakers.get(key).map(|entry| Arc::clone(entry.value()))
+        self.breakers
+            .get(key)
+            .map(|entry| Arc::clone(entry.value()))
     }
 
     /// Checks if a circuit breaker is actively Open for the given key.
@@ -485,7 +491,10 @@ impl CircuitBreakerRegistry {
         }
 
         // 3. Known model family prefix inference
-        if candidate.starts_with("gpt-") || candidate.starts_with("o1") || candidate.starts_with("o3") {
+        if candidate.starts_with("gpt-")
+            || candidate.starts_with("o1")
+            || candidate.starts_with("o3")
+        {
             if self.is_open("openai") {
                 return false;
             }
@@ -582,12 +591,18 @@ mod tests {
 
         // 2nd failure: 429
         assert!(!cb.record_failure_at(t0 + Duration::from_secs(5)));
-        assert_eq!(cb.state_at(t0 + Duration::from_secs(5)), CircuitState::Closed);
+        assert_eq!(
+            cb.state_at(t0 + Duration::from_secs(5)),
+            CircuitState::Closed
+        );
         assert!(cb.is_available_at(t0 + Duration::from_secs(5)));
 
         // 3rd failure: 503 -> trips to Open!
         assert!(cb.record_failure_at(t0 + Duration::from_secs(10)));
-        assert_eq!(cb.state_at(t0 + Duration::from_secs(10)), CircuitState::Open);
+        assert_eq!(
+            cb.state_at(t0 + Duration::from_secs(10)),
+            CircuitState::Open
+        );
         assert!(cb.is_open());
         assert_eq!(cb.total_trips(), 1);
 
@@ -618,7 +633,10 @@ mod tests {
 
         // Another failure should not trip because consecutive failures reset
         assert!(!cb.record_failure_at(t0 + Duration::from_secs(4)));
-        assert_eq!(cb.state_at(t0 + Duration::from_secs(4)), CircuitState::Closed);
+        assert_eq!(
+            cb.state_at(t0 + Duration::from_secs(4)),
+            CircuitState::Closed
+        );
         assert!(cb.is_available_at(t0 + Duration::from_secs(4)));
     }
 
@@ -659,7 +677,10 @@ mod tests {
 
         // Failure 3 at t=30s (t=0 and t=5s are outside 20s rolling window!)
         assert!(!cb.record_failure_at(t0 + Duration::from_secs(30)));
-        assert_eq!(cb.state_at(t0 + Duration::from_secs(30)), CircuitState::Closed);
+        assert_eq!(
+            cb.state_at(t0 + Duration::from_secs(30)),
+            CircuitState::Closed
+        );
     }
 
     #[test]
@@ -715,7 +736,10 @@ mod tests {
 
         // Canary probe succeeds!
         cb.record_success_at(t_probe + Duration::from_millis(500));
-        assert_eq!(cb.state_at(t_probe + Duration::from_millis(500)), CircuitState::Closed);
+        assert_eq!(
+            cb.state_at(t_probe + Duration::from_millis(500)),
+            CircuitState::Closed
+        );
         assert!(cb.is_closed());
 
         // Now all subsequent requests are allowed
