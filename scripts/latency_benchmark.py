@@ -17,6 +17,7 @@ import concurrent.futures
 import http.client
 import json
 import math
+import os
 import statistics
 import sys
 import time
@@ -323,17 +324,19 @@ def run_cache_suite(base_url: str, api_key: str) -> Dict[str, Any]:
 def main():
     parser = argparse.ArgumentParser(description="9Router Comprehensive Latency Benchmark")
     parser.add_argument("--url", default="http://127.0.0.1:20128", help="Gateway URL (default: http://127.0.0.1:20128)")
-    parser.add_argument("--key", default="sk-e0053e088b66e87b-izehke-9a23e6bb", help="API Key for authorization")
+    parser.add_argument("--key", default=os.environ.get("API_KEY"), help="API key (or set API_KEY)")
     parser.add_argument("--samples", type=int, default=50, help="Number of benchmark samples (default: 50)")
     parser.add_argument("--json", action="store_true", help="Output results in JSON format")
     args = parser.parse_args()
+    if not args.key:
+        parser.error("Set API_KEY or pass --key before running the benchmark")
 
     print(f"\n{BOLD}{GREEN}========================================================================================{RESET}")
     print(f"{BOLD}{GREEN}            9Router Native AI Gateway Comprehensive Latency Benchmark Suite             {RESET}")
     print(f"{BOLD}{GREEN}========================================================================================{RESET}")
     print(f"Target Gateway: {BOLD}{args.url}{RESET}")
     print(f"Sample Count:   {BOLD}{args.samples}{RESET} iterations per test")
-    print(f"API Key:        {BOLD}{args.key[:10]}...{args.key[-6:]}{RESET}\n")
+    print("API key configured (redacted)\n")
 
     t_all_start = time.perf_counter()
 

@@ -9,11 +9,14 @@ Tests all 4 execution modes against running 9Router on port 20127:
 """
 
 import sys
+import os
 import json
 import urllib.request
 import time
 
-API_KEY = "sk-e201c0e43f532a74-x2aq57-a38075d0"
+API_KEY = os.environ.get("API_KEY")
+if not API_KEY:
+    raise SystemExit("Set API_KEY before running this live integration test")
 BASE_URL = "http://127.0.0.1:20127"
 MODEL = "worst/k2-horizon:free"
 
