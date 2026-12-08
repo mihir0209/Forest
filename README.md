@@ -36,7 +36,7 @@ Deploy one master on Render, a VPS, or Docker with PostgreSQL and a stable publi
 
 Forest's worker can run at startup under a standard Windows account and own its inference process trees. Native llama-server and ComfyUI bind to loopback; Forest does not open their browser interfaces. The active model is warmed up after connection/reconciliation and checked before it is advertised as ready.
 
-The existing [`setup-worker.ps1`](deploy/windows/setup-worker.ps1) verifies and installs the Forest worker, enrolls it, pins its deployment key, and can register its startup task. **It does not install llama.cpp, ComfyUI, Python, GPU drivers, or models.** The [Windows guide](docs/workers/windows.md) lists those steps and the remaining automation gaps. A native worker serves one attempt at a time and switches runtimes; keeping both engines continuously running is a separate deployment arrangement.
+The existing [`setup-worker.ps1`](deploy/windows/setup-worker.ps1) verifies and installs the Forest worker, initializes its local enrollment state, pins its deployment key, and can register its startup task. **It does not install llama.cpp, ComfyUI, Python, GPU drivers, or models.** The [Windows guide](docs/workers/windows.md) lists those steps and the remaining automation gaps. A native worker serves one attempt at a time and switches runtimes; keeping both engines continuously running is a separate deployment arrangement.
 
 ## Documentation scope
 
