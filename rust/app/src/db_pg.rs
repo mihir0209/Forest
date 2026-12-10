@@ -2097,6 +2097,7 @@ impl PgBackend {
     /// Connects to live Postgres, bootstraps schema/tables/indexes/migrations idempotently,
     /// hydrates critical tables, and starts write-behind + LISTEN/NOTIFY workers.
     pub fn connect(config: PgConfig) -> anyhow::Result<Arc<Self>> {
+        crate::cluster::security::auth_mode()?;
         let pool = PgLivePool::new(config.clone())?;
         let memory = PgMemoryAdapter::new(config.clone());
         let schema_label = config

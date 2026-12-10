@@ -14,6 +14,113 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub(crate) const SESSION_TTL_SECONDS: i64 = 48 * 60 * 60;
+pub(crate) const MAX_AUTHENTICATORS: i64 = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AuthMode {
+    Mfa,
+    Password,
+}
+
+impl AuthMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Mfa => "mfa",
+            Self::Password => "password",
+        }
+    }
+}
+
+pub(crate) fn auth_mode() -> Result<AuthMode> {
+    match std::env::var("FOREST_AUTH_MODE") {
+        Err(std::env::VarError::NotPresent) => Ok(AuthMode::Mfa),
+        Ok(value) if value == "mfa" => Ok(AuthMode::Mfa),
+        Ok(value) if value == "password" => Ok(AuthMode::Password),
+        _ => anyhow::bail!("invalid FOREST_AUTH_MODE: expected mfa or password"),
+    }
+}
+
+pub(crate) fn mfa_expiry(
+    enabled: bool,
+    verified: Option<chrono::DateTime<chrono::Utc>>,
+    expires: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let now = chrono::Utc::now();
+    enabled.then_some(())?;
+    let (verified, expires) = verified.zip(expires)?;
+    let end = std::cmp::min(
+        expires,
+        verified + chrono::Duration::seconds(SESSION_TTL_SECONDS),
+    );
+    (verified <= now && end > now).then_some(end)
+}
+
+// Snapshot check for API admission. Every persisted mutation repeats the check
+// in its transaction, holding the user/session rows against credential changes.
+pub(crate) fn sensitive_precheck(
+    session: Option<&str>,
+    expires: Option<chrono::DateTime<chrono::Utc>>,
+    mfa_expires: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    let mode = auth_mode()?;
+    ensure!(session.is_some(), "persisted user session required");
+    let expires = expires
+        .filter(|end| *end > chrono::Utc::now())
+        .context("invalid session")?;
+    match mode {
+        AuthMode::Password => Ok(expires),
+        AuthMode::Mfa => mfa_expires.context("fresh MFA required"),
+    }
+}
+
+async fn session_assurance(
+    tx: &tokio_postgres::Transaction<'_>,
+    user: &str,
+    session: &str,
+) -> Result<(
+    chrono::DateTime<chrono::Utc>,
+    Option<chrono::DateTime<chrono::Utc>>,
+)> {
+    let row = tx.query_opt("SELECT floor(extract(epoch FROM s.expires_at))::bigint,floor(extract(epoch FROM s.mfa_verified_at))::bigint,EXISTS(SELECT 1 FROM user_authenticators a WHERE a.user_id=u.id AND a.state='active') FROM cluster_sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.status='active' FOR SHARE OF u,s", &[&session,&user]).await?.context("invalid session")?;
+    let expires =
+        chrono::DateTime::from_timestamp(row.get::<_, i64>(0), 0).context("invalid session")?;
+    let verified = row
+        .get::<_, Option<i64>>(1)
+        .and_then(|at| chrono::DateTime::from_timestamp(at, 0));
+    Ok((expires, mfa_expiry(row.get(2), verified, Some(expires))))
+}
+
+pub(crate) async fn mfa_assurance_expiry(
+    tx: &tokio_postgres::Transaction<'_>,
+    user: &str,
+    session: &str,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    session_assurance(tx, user, session)
+        .await?
+        .1
+        .context("fresh MFA required")
+}
+
+pub(crate) async fn current_session_expiry(
+    tx: &tokio_postgres::Transaction<'_>,
+    user: &str,
+    session: &str,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    Ok(session_assurance(tx, user, session).await?.0)
+}
+
+pub(crate) async fn sensitive_action_expiry(
+    tx: &tokio_postgres::Transaction<'_>,
+    user: &str,
+    session: &str,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    let mode = auth_mode()?;
+    let (expires, mfa_expires) = session_assurance(tx, user, session).await?;
+    match mode {
+        AuthMode::Password => Ok(expires),
+        AuthMode::Mfa => mfa_expires.context("fresh MFA required"),
+    }
+}
 
 #[derive(Clone)]
 pub struct Principal {
@@ -22,6 +129,7 @@ pub struct Principal {
     pub(crate) session_hash: Option<String>,
     pub(crate) mfa_verified_at: Option<chrono::DateTime<chrono::Utc>>,
     pub(crate) session_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) mfa_enabled: bool,
 }
 
 impl Principal {
@@ -89,6 +197,7 @@ fn bootstrap(db: &Database, id: &str) -> Result<Principal> {
         session_hash: None,
         mfa_verified_at: None,
         session_expires_at: None,
+        mfa_enabled: false,
     })
 }
 
@@ -118,7 +227,7 @@ pub(crate) fn resolve(db: &Database, secret: &str, headers: &HeaderMap) -> Resul
 }
 
 pub(crate) fn session_principal(pool: &PgLivePool, user: &str, hash: &str) -> Result<Principal> {
-    let rows = pool.query("SELECT r.name,floor(extract(epoch FROM s.mfa_verified_at))::bigint,floor(extract(epoch FROM s.expires_at))::bigint FROM cluster_sessions s JOIN users u ON u.id=s.user_id JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE s.id_hash=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.status='active' ORDER BY CASE r.name WHEN 'admin' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END LIMIT 1".into(), vec![hash.into(), user.into()])?;
+    let rows = pool.query("SELECT r.name,floor(extract(epoch FROM s.mfa_verified_at))::bigint,floor(extract(epoch FROM s.expires_at))::bigint,EXISTS(SELECT 1 FROM user_authenticators a WHERE a.user_id=u.id AND a.state='active') FROM cluster_sessions s JOIN users u ON u.id=s.user_id JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE s.id_hash=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.status='active' ORDER BY CASE r.name WHEN 'admin' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END LIMIT 1".into(), vec![hash.into(), user.into()])?;
     let row = rows.first().context("invalid or revoked session")?;
     Ok(Principal {
         id: user.into(),
@@ -128,6 +237,7 @@ pub(crate) fn session_principal(pool: &PgLivePool, user: &str, hash: &str) -> Re
             .get::<_, Option<i64>>(1)
             .and_then(|time| chrono::DateTime::from_timestamp(time, 0)),
         session_expires_at: chrono::DateTime::from_timestamp(row.get::<_, i64>(2), 0),
+        mfa_enabled: row.get(3),
     })
 }
 
@@ -332,6 +442,7 @@ pub(crate) fn encrypt(user: &str, secret: &[u8]) -> Result<String> {
 }
 
 pub(crate) fn decrypt(user: &str, encrypted: &str) -> Result<Vec<u8>> {
+    ensure!(encrypted.len() <= 512, "invalid encrypted MFA secret");
     let bytes = URL_SAFE_NO_PAD.decode(encrypted)?;
     ensure!(bytes.len() >= 28, "invalid encrypted MFA secret");
     let nonce: [u8; 12] = bytes[..12].try_into()?;

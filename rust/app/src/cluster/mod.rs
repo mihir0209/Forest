@@ -8,6 +8,7 @@ pub mod gateway;
 pub(crate) mod gateway_request;
 mod gateway_stream;
 mod lifecycle_api;
+mod mfa;
 mod model_registration;
 pub mod packages;
 mod packages_api;

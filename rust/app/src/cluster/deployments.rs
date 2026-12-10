@@ -18,6 +18,7 @@ pub struct LifecycleActor {
     mfa_verified_at: Option<chrono::DateTime<chrono::Utc>>,
     session_hash: Option<String>,
     session_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    mfa_enabled: bool,
     #[cfg(test)]
     test_assured: bool,
 }
@@ -33,6 +34,7 @@ impl LifecycleActor {
             mfa_verified_at: None,
             session_hash: None,
             session_expires_at: None,
+            mfa_enabled: false,
             #[cfg(test)]
             test_assured: false,
         })
@@ -45,6 +47,7 @@ impl LifecycleActor {
             mfa_verified_at: actor.mfa_verified_at,
             session_hash: actor.session_hash.clone(),
             session_expires_at: actor.session_expires_at,
+            mfa_enabled: actor.mfa_enabled,
             #[cfg(test)]
             test_assured: false,
         })
@@ -67,7 +70,7 @@ impl LifecycleActor {
         if let Some(session) = &self.session_hash {
             ensure!(tx.query_opt("SELECT id_hash FROM cluster_sessions WHERE id_hash=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>now()", &[&session,&self.principal]).await?.is_some(),"Admin session expired or revoked");
             if fresh {
-                super::security_api::require_assurance(tx, &self.principal, session).await?;
+                super::security::sensitive_action_expiry(tx, &self.principal, session).await?;
             }
         } else {
             ensure!(!fresh, "Fresh actor-bound admin MFA assurance required");
@@ -76,16 +79,8 @@ impl LifecycleActor {
     }
 
     pub fn require_fresh_mfa(&self) -> Result<()> {
-        let verified = self
-            .mfa_verified_at
-            .context("Fresh actor-bound admin MFA assurance required")?;
-        let age = chrono::Utc::now().signed_duration_since(verified);
-        ensure!(
-            age >= chrono::Duration::zero()
-                && age < chrono::Duration::seconds(super::security::SESSION_TTL_SECONDS)
-                && self.session_expires_at.is_some_and(|end| end > chrono::Utc::now()),
-            "Fresh actor-bound admin MFA assurance required"
-        );
+        let expiry = super::security::mfa_expiry(self.mfa_enabled, self.mfa_verified_at, self.session_expires_at);
+        super::security::sensitive_precheck(self.session_hash.as_deref(), self.session_expires_at, expiry)?;
         Ok(())
     }
 
@@ -94,8 +89,9 @@ impl LifecycleActor {
         Self {
             principal: principal.into(),
             mfa_verified_at: Some(chrono::Utc::now()),
-            session_hash: None,
+            session_hash: Some("fixture-session".into()),
             session_expires_at: Some(chrono::Utc::now() + chrono::Duration::hours(48)),
+            mfa_enabled: true,
             test_assured: true,
         }
     }

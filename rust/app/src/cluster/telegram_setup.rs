@@ -101,12 +101,28 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
         let mut connection = pool.acquire().await?;
         let tx = connection.client_mut().transaction().await?;
         security::require_admin(&tx, &actor.id).await?;
-        let rows = tx.query("SELECT a.telegram_user_id,a.user_id,u.email,u.display_name,a.active,CASE WHEN a.active AND u.mfa_enabled AND s.revoked_at IS NULL AND s.expires_at>now() AND s.mfa_verified_at<=now() AND s.mfa_verified_at>now()-interval '48 hours' THEN extract(epoch from least(s.expires_at,s.mfa_verified_at+interval '48 hours'))::bigint END FROM telegram_admins a JOIN users u ON u.id=a.user_id LEFT JOIN cluster_sessions s ON s.id_hash=a.session_hash AND s.user_id=a.user_id ORDER BY a.active DESC,a.telegram_user_id", &[]).await?;
-        let fresh = security_api::require_assurance(&tx, &actor.id, actor.session_hash.as_deref().unwrap()).await.is_ok();
-        let bindings = rows.iter().map(|row| {
-            let id: i64 = row.get(0); let user: String = row.get(1);
-            json!({"telegram_user_id":id,"user_id":user,"email":row.get::<_,Option<String>>(2),"display_name":row.get::<_,Option<String>>(3),"active":row.get::<_,bool>(4),"own":user==actor.id,"allowed":telegram::env_allows(id),"authorized_until_epoch":row.get::<_, Option<i64>>(5)})
-        }).collect::<Vec<_>>();
+        let mode = security::auth_mode()?;
+        security::current_session_expiry(&tx, &actor.id, actor.session_hash.as_deref().unwrap()).await?;
+        let rows = tx.query("SELECT a.telegram_user_id,a.user_id,u.email,u.display_name,a.active,a.session_hash,EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id AND r.name='admin') FROM telegram_admins a JOIN users u ON u.id=a.user_id ORDER BY a.active DESC,a.telegram_user_id LIMIT 1000", &[]).await?;
+        let mfa_expiry = security::mfa_assurance_expiry(&tx, &actor.id, actor.session_hash.as_deref().unwrap()).await.ok();
+        let sensitive_expiry = security::sensitive_action_expiry(&tx, &actor.id, actor.session_hash.as_deref().unwrap()).await.ok();
+        let mut bindings = Vec::new();
+        for row in rows {
+            let id: i64 = row.get(0);
+            let user: String = row.get(1);
+            let session: Option<String> = row.get(5);
+            let active: bool = row.get(4);
+            let mut expiry = None;
+            if active && telegram::env_allows(id) && row.get::<_,bool>(6) {
+                if let Some(session) = session.as_deref() {
+                    expiry = security::sensitive_action_expiry(&tx, &user, session).await.ok();
+                }
+            }
+            bindings.push(json!({"telegram_user_id":id,"user_id":user,"email":row.get::<_,Option<String>>(2),
+                "display_name":row.get::<_,Option<String>>(3),"active":active,"own":user==actor.id,
+                "allowed":telegram::env_allows(id),"authorized_until_epoch":expiry.map(|end| end.timestamp()),
+                "sensitive_actions_allowed":expiry.is_some(),"sensitive_actions_expires_at":expiry}));
+        }
         let accounts = tx.query("SELECT u.id,u.email,u.display_name FROM users u WHERE u.status='active' AND EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id AND r.name IN ('admin','operator')) ORDER BY u.created_at,u.id LIMIT 1000", &[]).await?.iter().map(|row| json!({"id":row.get::<_,String>(0),"email":row.get::<_,Option<String>>(1),"display_name":row.get::<_,Option<String>>(2)})).collect::<Vec<_>>();
         tx.commit().await?;
         let url = webhook_url().ok();
@@ -115,7 +131,9 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
             "transport":alerts::transport().is_ok_and(|transport| transport.is_some()),
             "webhook_secret":webhook_secret().is_ok(),"webhook_url":url.is_some(),
             "test_transport":std::env::var_os("FOREST_TELEGRAM_TEST_URL").is_some()
-        },"webhook_url":url.map(|url| url.to_string()),"bindings":bindings,"accounts":accounts,"mfa_fresh":fresh}))
+        },"webhook_url":url.map(|url| url.to_string()),"bindings":bindings,"accounts":accounts,"mfa_fresh":mfa_expiry.is_some(),"mfa_expires_at":mfa_expiry,
+            "security_mode":mode.as_str(),"mfa_required":mode==security::AuthMode::Mfa,
+            "sensitive_actions_allowed":sensitive_expiry.is_some(),"sensitive_actions_expires_at":sensitive_expiry}))
     }.await)
 }
 

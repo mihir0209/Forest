@@ -1,4 +1,4 @@
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -219,6 +219,28 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_pending_secret_enc TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_counter BIGINT NOT NULL DEFAULT -1;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_attempt_window BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_authenticators_migrated BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS user_authenticators (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL CHECK(char_length(name) BETWEEN 1 AND 64), secret_enc TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','active')),
+    counter BIGINT NOT NULL DEFAULT -1 CHECK(counter>=-1),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), confirmed_at TIMESTAMPTZ, last_used_at TIMESTAMPTZ,
+    CHECK((state='pending' AND confirmed_at IS NULL) OR (state='active' AND confirmed_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_user_authenticators_owner ON user_authenticators(user_id,state);
+-- Import once, atomically with the migration marker. Deleting an imported entry
+-- must never cause an old users-column secret to reappear on the next boot.
+LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE;
+INSERT INTO user_authenticators(id,user_id,name,secret_enc,state,counter,created_at,confirmed_at)
+    SELECT md5(random()::text||clock_timestamp()::text||id),id,'Original authenticator',mfa_secret_enc,'active',mfa_counter,created_at,now()
+    FROM users WHERE NOT mfa_authenticators_migrated AND mfa_enabled AND mfa_secret_enc IS NOT NULL;
+INSERT INTO user_authenticators(id,user_id,name,secret_enc,state,created_at)
+    SELECT md5(random()::text||clock_timestamp()::text||id),id,'Pending authenticator',mfa_pending_secret_enc,'pending',created_at
+    FROM users WHERE NOT mfa_authenticators_migrated AND mfa_pending_secret_enc IS NOT NULL;
+UPDATE users u SET mfa_authenticators_migrated=TRUE,mfa_secret_enc=NULL,mfa_pending_secret_enc=NULL,mfa_counter=-1,
+    mfa_enabled=EXISTS(SELECT 1 FROM user_authenticators a WHERE a.user_id=u.id AND a.state='active')
+    WHERE NOT mfa_authenticators_migrated;
 CREATE TABLE IF NOT EXISTS cluster_sessions (
     id_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     csrf_hash TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ,
@@ -318,7 +340,7 @@ DO $$ DECLARE legacy RECORD; BEGIN
         ALTER TABLE deployments ADD CONSTRAINT deployments_action_v15 CHECK(action IN ('INSTALL_MODEL','SWITCH_MODEL','UNLOAD_MODEL','DELETE_MODEL','RESTART_MODEL','DRAIN','RESUME','RESTART_AGENT','UPDATE_AGENT','GET_STATUS','EXECUTE_COMMAND','FETCH_PACKAGE','SYNC_PACKAGE'));
     END IF;
 END $$;
-INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','15') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+INSERT INTO "_meta"(key,value) VALUES('cluster_schema_version','16') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
 "#;
 
 pub async fn migrate(client: &mut tokio_postgres::Client) -> anyhow::Result<()> {

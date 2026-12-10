@@ -1,18 +1,18 @@
 use super::{
-    alerts,
+    Cluster, alerts,
     deployments::{DeploymentRequest, LifecycleActor},
-    protocol, security, store, Cluster,
+    protocol, security, store,
 };
 use crate::routes::AppState;
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use axum::{
+    Extension, Json, Router,
     extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
-    Extension, Json, Router,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub(super) fn router() -> Router<AppState> {
@@ -118,11 +118,13 @@ mod tests {
 
     #[test]
     fn telegram_worker_guidance_uses_existing_fleet_route() {
-        assert!(std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../src/app/cluster/page.js"
-        ))
-        .is_file());
+        assert!(
+            std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../src/app/cluster/page.js"
+            ))
+            .is_file()
+        );
         let view = ReadView::parse("r:nodes:0").unwrap();
         for records in [vec![], vec![json!({"id":"PC01","status":"offline"})]] {
             let text = list_reply(&view, &records).0;
@@ -331,7 +333,13 @@ fn deployment(text: &str) -> Result<DeploymentRequest> {
     )?)
 }
 
-const RECOVERY: &str = "Open /cluster/security#telegram in your dashboard, verify MFA, authorize your own Telegram ID, then send the command again.";
+fn recovery() -> &'static str {
+    if matches!(security::auth_mode(), Ok(security::AuthMode::Password)) {
+        "Open /cluster/security#telegram in your dashboard, sign in, authorize your own Telegram ID, then send the command again."
+    } else {
+        "Open /cluster/security#telegram in your dashboard, verify MFA, authorize your own Telegram ID, then send the command again."
+    }
+}
 const HELP: &str = "Forest cluster
 /status — master readiness
 /nodes — workers
@@ -347,7 +355,7 @@ Operations:
 /resume WORKER|all
 /restart WORKER|all
 Example: /deploy PC01 my-model 1
-Changes need fresh dashboard MFA authorization and a single-use confirmation. Operations: /cluster/deployments. Telegram access: /cluster/security#telegram.";
+Changes need current dashboard authorization and a single-use confirmation. The default MFA mode also requires a verified authenticator. Operations: /cluster/deployments. Telegram access: /cluster/security#telegram.";
 
 pub(super) fn slash_commands() -> Value {
     json!([
@@ -622,12 +630,13 @@ fn confirmation_text(request: &DeploymentRequest) -> String {
 }
 
 fn denial(error: &anyhow::Error) -> String {
+    let recovery = recovery();
     let reason = error.to_string();
     if reason.contains("already used") {
         return "This confirmation was already used. Check Operations at /cluster/deployments before issuing another command.".into();
     }
     if reason.contains("expired") {
-        return format!("Confirmation expired. {RECOVERY}");
+        return format!("Confirmation expired. {recovery}");
     }
     if reason.contains("callback") || reason.contains("menu") {
         return "Invalid or unavailable button. Send /help to open a new menu.".into();
@@ -635,7 +644,7 @@ fn denial(error: &anyhow::Error) -> String {
     if reason.contains("command") || reason.contains("arguments") || reason.contains("Worker ID") {
         return format!("Unknown command or invalid arguments.\n{HELP}");
     }
-    format!("Operation denied. Check your role and fresh authorization. {RECOVERY}")
+    format!("Operation denied. Check your role and fresh authorization. {recovery}")
 }
 
 impl Cluster {
@@ -744,8 +753,7 @@ impl Cluster {
             return Ok(());
         }
         let request = deployment(&text)?;
-        let session =
-            session.context("authorize Telegram from a freshly verified dashboard session")?;
+        let session = session.context("authorize Telegram from a current dashboard session")?;
         let principal = security::session_principal(self.pool()?, user, session)?;
         let actor = LifecycleActor::from_principal(&principal)?;
         let confirmation = self.confirm_deployment(&actor, &request).await?;
@@ -883,7 +891,7 @@ impl Cluster {
         } else {
             ensure!(row.get::<_, bool>(2), "callback expired");
             let session: Option<String> = row.get(1);
-            let session = session.context("MFA session required")?;
+            let session = session.context("persisted user session required")?;
             let principal = security::session_principal(self.pool()?, user, &session)?;
             let actor = LifecycleActor::from_principal(&principal)?;
             let request: DeploymentRequest = serde_json::from_str(row.get(0))?;

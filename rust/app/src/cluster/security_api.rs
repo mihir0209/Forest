@@ -12,9 +12,8 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
-use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 
 pub(super) fn router() -> Router<AppState> {
@@ -26,9 +25,18 @@ pub(super) fn router() -> Router<AppState> {
         )
         .route("/api/cluster/auth/login", post(login))
         .route("/api/cluster/auth/session", get(session).delete(logout))
-        .route("/api/cluster/auth/mfa/enroll", post(enroll))
-        .route("/api/cluster/auth/mfa/verify", post(verify))
-        .route("/api/cluster/auth/mfa/disable", post(disable))
+        .route("/api/cluster/auth/mfa/enroll", post(super::mfa::enroll))
+        .route("/api/cluster/auth/mfa/confirm", post(super::mfa::confirm))
+        .route("/api/cluster/auth/mfa/verify", post(super::mfa::verify))
+        .route(
+            "/api/cluster/auth/mfa/authenticators",
+            get(super::mfa::list),
+        )
+        .route(
+            "/api/cluster/auth/mfa/authenticators/{id}",
+            delete(super::mfa::remove),
+        )
+        .route("/api/cluster/auth/mfa/disable", post(super::mfa::disable))
         .route("/api/cluster/auth/telegram/link", post(link_telegram))
         .route(
             "/api/cluster/auth/telegram/authorize",
@@ -40,22 +48,48 @@ pub(super) fn router() -> Router<AppState> {
 pub(super) fn response(result: Result<Value>) -> Response {
     match result {
         Ok(value) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
-        Err(error) => super::api::failure(
-            StatusCode::BAD_REQUEST,
-            security_message(&error),
-        ),
+        Err(error) => super::api::failure(StatusCode::BAD_REQUEST, security_message(&error)),
     }
 }
 
 fn security_message(error: &anyhow::Error) -> &'static str {
     match error.to_string().as_str() {
-        "fresh MFA required" => "Verify your current authenticator code first. Verification lasts until this session expires; rotation keeps the current authenticator active until the replacement is verified.",
-        "invalid MFA code" => "The six-digit code does not match. Enable automatic date, time and time zone on your phone, then try a current code from the latest Forest enrollment. Creating another enrollment replaces the previous pending secret.",
-        "replayed MFA code" => "This authenticator code was already used. Wait for the next code in that authenticator and try again.",
-        "superseded MFA code" => "This code is older than the latest accepted code. Wait for a new code, and check automatic date, time and time zone on your phone.",
-        "MFA attempts exceeded" => "Too many MFA attempts. Wait for the next 30-second authenticator window before retrying.",
-        "enroll MFA first" => "Create an authenticator enrollment first, add its secret to your authenticator, then enter its six-digit code.",
-        "user session required" | "session required" | "invalid session" => "Sign in again with your dashboard account to manage its authenticator.",
+        "fresh MFA required" => {
+            "Verify your current authenticator code first. Verification lasts until this session expires. Adding an authenticator keeps your existing authenticators active."
+        }
+        "invalid MFA code" => {
+            "The six-digit code does not match the selected authenticator. Enable automatic date, time and time zone on your phone, then try a current code."
+        }
+        "authenticator unavailable" => {
+            "This authenticator is unavailable for this account and operation. Refresh the authenticator list."
+        }
+        "pending authenticator ID required" => {
+            "Select the pending authenticator to confirm, then enter a code from that authenticator."
+        }
+        "authenticator limit reached" => {
+            "This account already has 10 authenticators. Remove an unused or pending authenticator first."
+        }
+        "invalid authenticator name" => {
+            "Enter an authenticator name containing 1 to 64 characters."
+        }
+        "invalid FOREST_AUTH_MODE: expected mfa or password" => {
+            "Forest authentication configuration is invalid. Set FOREST_AUTH_MODE to mfa or password."
+        }
+        "replayed MFA code" => {
+            "This authenticator code was already used. Wait for the next code in that authenticator and try again."
+        }
+        "superseded MFA code" => {
+            "This code is older than the latest accepted code. Wait for a new code, and check automatic date, time and time zone on your phone."
+        }
+        "MFA attempts exceeded" => {
+            "Too many MFA attempts. Wait for the next 30-second authenticator window before retrying."
+        }
+        "enroll MFA first" => {
+            "Create an authenticator enrollment first, add its secret to your authenticator, then enter its six-digit code."
+        }
+        "user session required" | "session required" | "invalid session" => {
+            "Sign in again with your dashboard account to manage its authenticator."
+        }
         _ => "invalid or unauthorized security request",
     }
 }
@@ -74,7 +108,7 @@ async fn users(State(state): State<AppState>, headers: HeaderMap) -> Response {
     }
     response(async {
         let pool = security::pool(&state.db)?; let connection = pool.acquire().await?;
-        let rows = connection.client().query("SELECT jsonb_build_object('id',u.id,'email',u.email,'display_name',u.display_name,'status',u.status,'mfa_enabled',u.mfa_enabled,'quotas',u.quota_policy_json,'roles',(SELECT coalesce(jsonb_agg(r.name),'[]'::jsonb) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id))::text FROM users u ORDER BY u.created_at,u.id LIMIT 1000", &[]).await?;
+        let rows = connection.client().query("SELECT jsonb_build_object('id',u.id,'email',u.email,'display_name',u.display_name,'status',u.status,'mfa_enabled',EXISTS(SELECT 1 FROM user_authenticators a WHERE a.user_id=u.id AND a.state='active'),'quotas',u.quota_policy_json,'roles',(SELECT coalesce(jsonb_agg(r.name),'[]'::jsonb) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id))::text FROM users u ORDER BY u.created_at,u.id LIMIT 1000", &[]).await?;
         Ok(json!({"users":rows.iter().map(store::row_json).collect::<Result<Vec<_>>>()?}))
     }.await)
 }
@@ -93,7 +127,7 @@ async fn user(
 async fn read_user(state: &AppState, id: &str) -> Result<Value> {
     let pool = security::pool(&state.db)?;
     let connection = pool.acquire().await?;
-    let row = connection.client().query_opt("SELECT jsonb_build_object('id',u.id,'email',u.email,'display_name',u.display_name,'status',u.status,'mfa_enabled',u.mfa_enabled,'quotas',u.quota_policy_json,'roles',(SELECT coalesce(jsonb_agg(r.name),'[]'::jsonb) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id))::text FROM users u WHERE u.id=$1", &[&id]).await?.context("user not found")?;
+    let row = connection.client().query_opt("SELECT jsonb_build_object('id',u.id,'email',u.email,'display_name',u.display_name,'status',u.status,'mfa_enabled',EXISTS(SELECT 1 FROM user_authenticators a WHERE a.user_id=u.id AND a.state='active'),'quotas',u.quota_policy_json,'roles',(SELECT coalesce(jsonb_agg(r.name),'[]'::jsonb) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id))::text FROM users u WHERE u.id=$1", &[&id]).await?.context("user not found")?;
     store::row_json(&row)
 }
 
@@ -366,23 +400,44 @@ pub(crate) fn session_cookie(value: &Value) -> String {
     format!(
         "auth_token={}; Path=/; Max-Age={}; HttpOnly; SameSite=Strict{secure}",
         value["token"].as_str().unwrap_or_default(),
-        value["expires_in"].as_i64().unwrap_or(0).clamp(0, security::SESSION_TTL_SECONDS)
+        value["expires_in"]
+            .as_i64()
+            .unwrap_or(0)
+            .clamp(0, security::SESSION_TTL_SECONDS)
     )
 }
 
 pub(crate) async fn session(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    match security::authenticate(&state,&headers) {
-        Ok(actor)=>response(async {
-            let pool=security::pool(&state.db)?;let connection=pool.acquire().await?;
-            let row=connection.client().query_one("SELECT mfa_enabled,mfa_pending_secret_enc IS NOT NULL FROM users WHERE id=$1", &[&actor.id]).await?;
-            let enabled:bool=row.get(0);
-            let now=chrono::Utc::now();
-            let expiry=actor.mfa_verified_at.zip(actor.session_expires_at).filter(|(at,_)| *at<=now).map(|(at,end)| std::cmp::min(end,at+chrono::Duration::seconds(security::SESSION_TTL_SECONDS)));
-            let fresh=expiry.is_some_and(|end| end>now);
-            let csrf=security::csrf_for_headers(&headers,&state.config.jwt_secret).ok();
-            Ok(json!({"authenticated":true,"requireLogin":true,"authMode":"cluster","id":actor.id,"role":actor.role,"mfa_enabled":enabled,"mfa_pending":row.get::<_,bool>(1),"mfa_fresh":enabled && fresh,"mfa_verified_at":actor.mfa_verified_at,"mfa_expires_at":expiry,"mfa_ttl_seconds":security::SESSION_TTL_SECONDS,"session_expires_at":actor.session_expires_at,"csrf_token":csrf}))
-        }.await),Err(error)=>error
-    }
+    let actor = match security::authenticate(&state, &headers) {
+        Ok(actor) => actor,
+        Err(error) => return error,
+    };
+    response(async {
+        let mode = security::auth_mode()?;
+        let pool = security::pool(&state.db)?;
+        let mut connection = pool.acquire().await?;
+        let tx = connection.client_mut().transaction().await?;
+        if let Some(hash) = actor.session_hash.as_deref() {
+            security::current_session_expiry(&tx, &actor.id, hash).await?;
+        }
+        let row = tx.query_one("SELECT EXISTS(SELECT 1 FROM user_authenticators WHERE user_id=$1 AND state='active'),EXISTS(SELECT 1 FROM user_authenticators WHERE user_id=$1 AND state='pending')", &[&actor.id]).await?;
+        let enabled: bool = row.get(0);
+        let mfa_expiry = if let Some(hash) = actor.session_hash.as_deref() {
+            security::mfa_assurance_expiry(&tx, &actor.id, hash).await.ok()
+        } else { None };
+        let effective_expiry = if let Some(hash) = actor.session_hash.as_deref() {
+            security::sensitive_action_expiry(&tx, &actor.id, hash).await.ok()
+        } else { None };
+        let allowed = effective_expiry.is_some();
+        let csrf = security::csrf_for_headers(&headers, &state.config.jwt_secret).ok();
+        tx.commit().await?;
+        Ok(json!({"authenticated":true,"requireLogin":true,"authMode":"cluster","id":actor.id,"role":actor.role,
+            "security_mode":mode.as_str(),"mfa_required":mode==security::AuthMode::Mfa,
+            "sensitive_actions_allowed":allowed,"sensitive_actions_expires_at":effective_expiry.filter(|_| allowed),
+            "mfa_enabled":enabled,"mfa_pending":row.get::<_,bool>(1),"mfa_fresh":mfa_expiry.is_some(),
+            "mfa_verified_at":actor.mfa_verified_at,"mfa_expires_at":mfa_expiry,
+            "mfa_ttl_seconds":security::SESSION_TTL_SECONDS,"session_expires_at":actor.session_expires_at,"csrf_token":csrf}))
+    }.await)
 }
 
 pub(crate) async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -423,164 +478,15 @@ pub(crate) async fn logout(State(state): State<AppState>, headers: HeaderMap) ->
     result
 }
 
-async fn enroll(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let actor = match security::authenticate(&state, &headers) {
-        Ok(actor) => actor,
-        Err(error) => return error,
-    };
-    response(async {
-        let session = actor.session_hash.context("user session required")?;
-        let mut secret=[0u8;20]; SystemRandom::new().fill(&mut secret).map_err(|_|anyhow::anyhow!("random unavailable"))?;
-        let encrypted=security::encrypt(&actor.id,&secret)?;
-        let pool=security::pool(&state.db)?; let mut connection=pool.acquire().await?; let tx=connection.client_mut().transaction().await?;
-        let row=tx.query_one("SELECT mfa_enabled FROM users WHERE id=$1 AND status='active' FOR UPDATE", &[&actor.id]).await?;
-        if row.get::<_,bool>(0) { require_assurance(&tx,&actor.id,&session).await?; }
-        tx.execute("UPDATE users SET mfa_pending_secret_enc=$2 WHERE id=$1", &[&actor.id,&encrypted]).await?;
-        store::audit(&tx,&actor.id,&actor.id,"mfa.enroll").await?; tx.commit().await?;
-        let secret=security::base32(&secret);
-        let label=url::form_urlencoded::byte_serialize(format!("Forest:{}",actor.id).as_bytes()).collect::<String>();
-        Ok(json!({"otpauth_uri":format!("otpauth://totp/{label}?secret={secret}&issuer=Forest&algorithm=SHA1&digits=6&period=30"),"secret":secret,"algorithm":"SHA1","digits":6,"period":30}))
-    }.await)
-}
-
+// Kept as the shared caller-facing entry point for existing mutation handlers.
+// The policy and persisted-session checks are centralized in cluster security.
 pub(crate) async fn require_assurance(
     tx: &tokio_postgres::Transaction<'_>,
     user: &str,
     session: &str,
 ) -> Result<()> {
-    assurance_expiry(tx, user, session).await?;
+    security::sensitive_action_expiry(tx, user, session).await?;
     Ok(())
-}
-
-async fn assurance_expiry(tx: &tokio_postgres::Transaction<'_>, user: &str, session: &str) -> Result<chrono::DateTime<chrono::Utc>> {
-    let row=tx.query_opt("SELECT floor(extract(epoch FROM least(s.expires_at,s.mfa_verified_at+interval '48 hours')))::bigint FROM cluster_sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.status='active' AND u.mfa_enabled AND s.mfa_verified_at<=now() AND s.mfa_verified_at>now()-interval '48 hours'", &[&session,&user]).await?.context("fresh MFA required")?;
-    chrono::DateTime::from_timestamp(row.get::<_, i64>(0), 0).context("invalid MFA assurance expiry")
-}
-
-async fn verify(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    let actor = match security::authenticate(&state, &headers) {
-        Ok(actor) => actor,
-        Err(error) => return error,
-    };
-    response(
-        async {
-            let expires = verify_mfa(
-                security::pool(&state.db)?.as_ref(),
-                &actor.id,
-                actor
-                    .session_hash
-                    .as_deref()
-                    .context("user session required")?,
-                text(&body, "code", 6)?,
-                body["enrollment"] == true,
-            )
-            .await?;
-            Ok(json!({"verified":true,"expires_at":expires,"expires_in":(expires-chrono::Utc::now()).num_seconds().max(0)}))
-        }
-        .await,
-    )
-}
-
-pub(crate) async fn verify_mfa(
-    pool: &crate::db_pg::PgLivePool,
-    user: &str,
-    session: &str,
-    code: &str,
-    enrollment_only: bool,
-) -> Result<chrono::DateTime<chrono::Utc>> {
-    let mut connection = pool.acquire().await?;
-    let tx = connection.client_mut().transaction().await?;
-    let row=tx.query_opt("SELECT mfa_secret_enc,mfa_pending_secret_enc,mfa_counter,mfa_attempt_window,mfa_attempts FROM users WHERE id=$1 AND status='active' FOR UPDATE", &[&user]).await?.context("user unavailable")?;
-    ensure!(tx.query_opt("SELECT id_hash FROM cluster_sessions WHERE id_hash=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>now()", &[&session,&user]).await?.is_some(),"invalid session");
-    let now = chrono::Utc::now().timestamp() / 30;
-    let attempts = if row.get::<_, i64>(3) == now {
-        row.get::<_, i32>(4)
-    } else {
-        0
-    };
-    ensure!(attempts < 5, "MFA attempts exceeded");
-    let pending: Option<String> = row.get(1);
-    let active: Option<String> = row.get(0);
-    ensure!(pending.is_some() || active.is_some(), "enroll MFA first");
-    let previous: i64 = row.get(2);
-    let mut accepted = None;
-    let mut replayed = false;
-    let mut superseded = false;
-    for (encrypted, promote) in pending
-        .iter()
-        .map(|secret| (secret, true))
-        .chain(active.iter().filter(|_| !enrollment_only).map(|secret| (secret, false)))
-    {
-        // Starting rotation must not invalidate the working authenticator before
-        // its replacement has been verified, even if enrollment is abandoned.
-        let secret = match security::decrypt(user, encrypted) {
-            Ok(secret) => secret,
-            Err(_) if promote && active.is_some() => continue,
-            Err(error) => return Err(error),
-        };
-        // A pending secret has never been accepted. Its counter is independent
-        // of the active secret's replay history until it is promoted atomically.
-        let matches = (now - 1..=now + 1).filter(|counter| {
-                security::constant_eq(
-                    code.as_bytes(),
-                    security::totp(&secret, *counter, 6).as_bytes(),
-                )
-            }).collect::<Vec<_>>();
-        let counter = matches.iter().copied().filter(|counter| promote || *counter > previous).max();
-        replayed |= !promote && matches.contains(&previous);
-        superseded |= !promote && matches.iter().any(|counter| *counter < previous);
-        if let Some(counter) = counter {
-            accepted = Some((encrypted, promote, counter));
-            break;
-        }
-    }
-    if accepted.is_none() || code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
-        tx.execute(
-            "UPDATE users SET mfa_attempt_window=$2,mfa_attempts=$3 WHERE id=$1",
-            &[&user, &now, &(attempts + 1)],
-        )
-        .await?;
-        tx.execute("INSERT INTO audit_log(actor_user_id,actor_json,target,action,outcome,correlation_id) VALUES($1,jsonb_build_object('id',$1::text),$1,'mfa.verify','denied',$2)", &[&user,&protocol::identifier()]).await?;
-        tx.commit().await?;
-        anyhow::bail!(if replayed { "replayed MFA code" } else if superseded { "superseded MFA code" } else { "invalid MFA code" });
-    }
-    let (encrypted, promote, counter) = accepted.context("invalid MFA code")?;
-    tx.execute("UPDATE users SET mfa_enabled=true,mfa_secret_enc=$2,mfa_pending_secret_enc=CASE WHEN $5 THEN NULL ELSE mfa_pending_secret_enc END,mfa_counter=$3,mfa_attempt_window=$4,mfa_attempts=0 WHERE id=$1", &[&user,&encrypted,&counter,&now,&promote]).await?;
-    if promote {
-        tx.execute(
-            "UPDATE cluster_sessions SET mfa_verified_at=NULL WHERE user_id=$1",
-            &[&user],
-        )
-        .await?;
-    }
-    tx.execute(
-        "UPDATE cluster_sessions SET mfa_verified_at=now() WHERE id_hash=$1",
-        &[&session],
-    )
-    .await?;
-    store::audit(&tx, user, user, "mfa.verify").await?;
-    let expires = assurance_expiry(&tx, user, session).await?;
-    tx.commit().await?;
-    Ok(expires)
-}
-
-async fn disable(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let actor = match security::authenticate(&state, &headers) {
-        Ok(actor) => actor,
-        Err(error) => return error,
-    };
-    response(async{
-        let pool=security::pool(&state.db)?;let mut connection=pool.acquire().await?;let tx=connection.client_mut().transaction().await?;
-        tx.query_one("SELECT id FROM users WHERE id=$1 FOR UPDATE", &[&actor.id]).await?;
-        require_assurance(&tx,&actor.id,actor.session_hash.as_deref().context("session required")?).await?;
-        tx.execute("UPDATE users SET mfa_enabled=false,mfa_secret_enc=NULL,mfa_pending_secret_enc=NULL,mfa_counter=-1,mfa_attempt_window=0,mfa_attempts=0 WHERE id=$1", &[&actor.id]).await?;
-        tx.execute("UPDATE cluster_sessions SET revoked_at=now() WHERE user_id=$1", &[&actor.id]).await?;
-        store::audit(&tx,&actor.id,&actor.id,"mfa.disable").await?;tx.commit().await?;Ok(json!({"disabled":true,"sessions_revoked":true}))
-    }.await)
 }
 
 async fn link_telegram(
@@ -606,7 +512,7 @@ async fn authorize_telegram(
         let pool=security::pool(&state.db)?;let mut connection=pool.acquire().await?;let tx=connection.client_mut().transaction().await?;
         security::require_admin(&tx,&actor.id).await?;require_assurance(&tx,&actor.id,&session).await?;
         ensure!(tx.execute("UPDATE telegram_admins SET session_hash=$3 WHERE telegram_user_id=$1 AND user_id=$2 AND active", &[&telegram,&actor.id,&session]).await?==1,"linked Telegram actor required");
-        let expires=assurance_expiry(&tx,&actor.id,&session).await?;
+        let expires=security::sensitive_action_expiry(&tx,&actor.id,&session).await?;
         store::audit(&tx,&actor.id,&actor.id,"telegram.authorize").await?;tx.commit().await?;
         Ok(json!({"authorized":true,"expires_at":expires,"expires_in":(expires-chrono::Utc::now()).num_seconds().max(0)}))
     }.await)

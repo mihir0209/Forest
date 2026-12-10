@@ -51,6 +51,7 @@ fn credentials() -> TestEnv {
         ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     TestEnv::set(&[
         ("ADMIN_API_TOKEN", "security-fixture-bootstrap".into()),
+        ("FOREST_AUTH_MODE", "mfa".into()),
         (
             "FOREST_MFA_KEY_B64",
             base64::engine::general_purpose::STANDARD.encode([0x7du8; 32]),
@@ -602,7 +603,7 @@ fn mfa_enrollment_replay_freshness_session_binding_and_destructive_execution() {
         let pool = db.pg_backend().unwrap().cluster_pool();
         let encrypted = pool
             .query(
-                "SELECT mfa_pending_secret_enc FROM users WHERE id=$1".into(),
+                "SELECT secret_enc FROM user_authenticators WHERE user_id=$1 AND state='pending'".into(),
                 vec![id.clone().into()],
             )
             .unwrap()[0]
@@ -727,7 +728,7 @@ fn mfa_enrollment_replay_freshness_session_binding_and_destructive_execution() {
             "other session cannot consume confirmation"
         );
         pool.execute(
-        "UPDATE cluster_sessions SET mfa_verified_at=now()-interval '6 minutes' WHERE user_id=$1"
+        "UPDATE cluster_sessions SET mfa_verified_at=now()-interval '49 hours' WHERE user_id=$1"
             .into(),
         vec![id.clone().into()],
     )
@@ -1216,9 +1217,9 @@ fn telegram_exact_dedup_private_numeric_binding_and_fresh_mfa_callbacks() {
             call(
                 &router,
                 "POST",
-                "/api/cluster/auth/mfa/verify",
+                "/api/cluster/auth/mfa/confirm",
                 Some(token),
-                json!({"code":totp(enrollment["secret"].as_str().unwrap(),0)})
+                json!({"authenticator_id":enrollment["authenticator_id"],"code":totp(enrollment["secret"].as_str().unwrap(),0)})
             )
             .await
             .0,
@@ -1414,7 +1415,7 @@ fn telegram_exact_dedup_private_numeric_binding_and_fresh_mfa_callbacks() {
         assert!(receipt["text"].as_str().unwrap().contains(&deployment_id));
         assert!(receipt["text"].as_str().unwrap().contains("/cluster/deployments"));
         pool.execute(
-        "UPDATE cluster_sessions SET mfa_verified_at=now()-interval '6 minutes' WHERE user_id=$1"
+        "UPDATE cluster_sessions SET mfa_verified_at=now()-interval '49 hours' WHERE user_id=$1"
             .into(),
         vec![id.clone().into()],
     )
@@ -1694,7 +1695,7 @@ fn mfa_config_tampering_future_assurance_disable_and_reenrollment_fail_closed() 
         let secret = enrollment["secret"].as_str().unwrap();
         let pool = db.pg_backend().unwrap().cluster_pool();
         pool.execute(
-            "UPDATE users SET mfa_pending_secret_enc='tampered' WHERE id=$1".into(),
+            "UPDATE user_authenticators SET secret_enc='tampered' WHERE user_id=$1 AND state='pending'".into(),
             vec![id.clone().into()],
         )
         .unwrap();
@@ -1724,7 +1725,7 @@ fn mfa_config_tampering_future_assurance_disable_and_reenrollment_fail_closed() 
                 "POST",
                 "/api/cluster/auth/mfa/verify",
                 Some(token),
-                json!({"code":totp(enrollment["secret"].as_str().unwrap(),-1)})
+                json!({"code":totp(enrollment["secret"].as_str().unwrap(),-1),"authenticator_id":enrollment["authenticator_id"],"enrollment":true})
             )
             .await
             .0,
@@ -1739,7 +1740,7 @@ fn mfa_config_tampering_future_assurance_disable_and_reenrollment_fail_closed() 
         )
         .await;
         pool.execute(
-        "UPDATE cluster_sessions SET mfa_verified_at=now()-interval '6 minutes' WHERE user_id=$1"
+        "UPDATE cluster_sessions SET mfa_verified_at=now()-interval '49 hours' WHERE user_id=$1"
             .into(),
         vec![id.clone().into()],
     )
@@ -1763,12 +1764,12 @@ fn mfa_config_tampering_future_assurance_disable_and_reenrollment_fail_closed() 
                 "POST",
                 "/api/cluster/auth/mfa/verify",
                 Some(token),
-                json!({"code":totp(rotation["secret"].as_str().unwrap(),1)})
+                json!({"code":totp(rotation["secret"].as_str().unwrap(),1),"authenticator_id":rotation["authenticator_id"],"enrollment":true})
             )
             .await
             .0,
             StatusCode::OK,
-            "verified replacement is promoted atomically"
+            "verified additional authenticator is activated atomically"
         );
         pool.execute(
         "UPDATE cluster_sessions SET mfa_verified_at=now()+interval '1 minute' WHERE user_id=$1"
@@ -1850,7 +1851,7 @@ fn mfa_config_tampering_future_assurance_disable_and_reenrollment_fail_closed() 
             .0,
             StatusCode::OK
         );
-        let row=pool.query("SELECT mfa_enabled,mfa_secret_enc IS NULL,mfa_pending_secret_enc IS NOT NULL FROM users WHERE id=$1".into(),vec![id.into()]).unwrap();
+        let row=pool.query("SELECT mfa_enabled,mfa_secret_enc IS NULL,EXISTS(SELECT 1 FROM user_authenticators WHERE user_id=$1 AND state='pending') FROM users WHERE id=$1".into(),vec![id.into()]).unwrap();
         assert!(!row[0].get::<_, bool>(0));
         assert!(row[0].get::<_, bool>(1));
         assert!(row[0].get::<_, bool>(2));
@@ -2019,7 +2020,7 @@ fn review_fix_version_update_uses_current_persisted_admin_and_fresh_mfa() {
         );
         let pool = db.pg_backend().unwrap().cluster_pool();
         pool.execute(
-        "UPDATE cluster_sessions SET mfa_verified_at=now()-interval '6 minutes' WHERE user_id=$1"
+        "UPDATE cluster_sessions SET mfa_verified_at=now()-interval '49 hours' WHERE user_id=$1"
             .into(),
         vec![id.clone().into()],
     )
@@ -2446,7 +2447,7 @@ fn telegram_setup_keeps_secrets_server_side_and_requires_current_admin_assurance
             assert!(!body.to_string().contains("private-fixture-token"));
         }
         assert!(!calls.lock().unwrap().iter().any(|(method,_)| method == "should-not-follow"));
-        pool.execute("UPDATE cluster_sessions SET mfa_verified_at=now()-interval '6 minutes'".into(),vec![]).unwrap();
+        pool.execute("UPDATE cluster_sessions SET mfa_verified_at=now()-interval '49 hours'".into(),vec![]).unwrap();
         assert_eq!(call(&router,"POST",&format!("{route}/webhook"),Some(token),json!({})).await.0,StatusCode::FORBIDDEN);
         pool.execute("UPDATE users SET status='disabled' WHERE id=$1".into(),vec![id.into()]).unwrap();
         assert!(!call(&router,"GET",route,Some(token),json!({})).await.0.is_success());
@@ -2495,7 +2496,7 @@ fn telegram_people_require_assurance_preserve_ownership_and_revoke_authority() {
         assert!(!row.get::<_,bool>(0));assert!(row.get::<_,Option<String>>(1).is_none());
         assert!(pool.query("SELECT consumed_at IS NOT NULL FROM telegram_nonces WHERE nonce_hash='people-nonce'".into(),vec![]).unwrap()[0].get::<_,bool>(0));
         assert!(!telegram(&router,message(1,1234,"/status"),"fixture_webhook_secret").await.0.is_success());
-        pool.execute("UPDATE cluster_sessions SET mfa_verified_at=now()-interval '6 minutes'".into(),vec![]).unwrap();
+        pool.execute("UPDATE cluster_sessions SET mfa_verified_at=now()-interval '49 hours'".into(),vec![]).unwrap();
         assert_eq!(call(&router,"DELETE",&format!("{route}/2345"),Some(token),json!({})).await.0,StatusCode::FORBIDDEN);
         assert_eq!(call(&router,"POST",route,Some(token),body).await.0,StatusCode::FORBIDDEN);
     });
@@ -2532,7 +2533,7 @@ fn guided_registration_requires_current_admin_mfa_and_preserves_exact_profiles()
         assert_eq!(call(&router,"POST",path,Some(token),unsafe_body).await.0,StatusCode::BAD_REQUEST);
         let mut changed=body.clone(); changed["upstream_model"]=json!("other/model");
         assert!(!call(&router,"POST",path,Some(token),changed).await.0.is_success(),"registered versions are immutable");
-        pool.execute("UPDATE cluster_sessions SET mfa_verified_at=now()-interval '6 minutes' WHERE user_id=$1".into(),vec![id.into()]).unwrap();
+        pool.execute("UPDATE cluster_sessions SET mfa_verified_at=now()-interval '49 hours' WHERE user_id=$1".into(),vec![id.into()]).unwrap();
         assert_eq!(call(&router,"POST",path,Some(token),body).await.0,StatusCode::FORBIDDEN);
         let (status,_,rotation)=call(&router,"POST","/api/cluster/auth/mfa/enroll",Some(token),json!({})).await;
         assert_eq!(status,StatusCode::BAD_REQUEST);
@@ -2540,3 +2541,6 @@ fn guided_registration_requires_current_admin_mfa_and_preserves_exact_profiles()
         assert!(rotation.get("secret").is_none());
     });
 }
+
+#[path = "forest_security/auth_modes.rs"]
+mod auth_modes;
