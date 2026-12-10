@@ -453,8 +453,8 @@ pub(crate) async fn require_assurance(
 }
 
 async fn assurance_expiry(tx: &tokio_postgres::Transaction<'_>, user: &str, session: &str) -> Result<chrono::DateTime<chrono::Utc>> {
-    let row=tx.query_opt("SELECT least(s.expires_at,s.mfa_verified_at+interval '48 hours') FROM cluster_sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.status='active' AND u.mfa_enabled AND s.mfa_verified_at<=now() AND s.mfa_verified_at>now()-interval '48 hours'", &[&session,&user]).await?.context("fresh MFA required")?;
-    Ok(row.get(0))
+    let row=tx.query_opt("SELECT floor(extract(epoch FROM least(s.expires_at,s.mfa_verified_at+interval '48 hours')))::bigint FROM cluster_sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.status='active' AND u.mfa_enabled AND s.mfa_verified_at<=now() AND s.mfa_verified_at>now()-interval '48 hours'", &[&session,&user]).await?.context("fresh MFA required")?;
+    chrono::DateTime::from_timestamp(row.get::<_, i64>(0), 0).context("invalid MFA assurance expiry")
 }
 
 async fn verify(
