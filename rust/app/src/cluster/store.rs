@@ -358,8 +358,8 @@ impl Cluster {
         let transaction = connection.client_mut().transaction().await?;
         guard(&transaction, &self.owner).await?;
         transaction.execute("UPDATE worker_sessions SET status='disconnected',disconnected_at=now() WHERE session_id=$1 AND worker_id=$2 AND master_id=$3 AND status='active'", &[&session,&worker,&self.owner]).await?;
-        transaction.execute("UPDATE workers SET status='disconnected',runtime_healthy=false WHERE id=$1 AND active_session_id=$2", &[&worker,&session]).await?;
         transaction.execute("UPDATE worker_models SET is_loaded=false WHERE worker_id=$1 AND EXISTS(SELECT 1 FROM workers WHERE id=$1 AND active_session_id=$2)", &[&worker,&session]).await?;
+        transaction.execute("UPDATE workers SET status='disconnected',runtime_healthy=false,active_session_id=NULL WHERE id=$1 AND active_session_id=$2", &[&worker,&session]).await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -392,7 +392,7 @@ async fn revoke_in(transaction: &Transaction<'_>, worker: &str) -> Result<()> {
     transaction.execute("UPDATE worker_sessions SET status='fenced',disconnected_at=now() WHERE worker_id=$1 AND status='active'", &[&worker]).await?;
     transaction
         .execute(
-            "UPDATE workers SET status='offline',runtime_healthy=false WHERE id=$1",
+            "UPDATE workers SET status='offline',runtime_healthy=false,active_session_id=NULL WHERE id=$1",
             &[&worker],
         )
         .await?;
@@ -593,7 +593,39 @@ impl Cluster {
 
     pub async fn workers(&self, id: Option<&str>) -> Result<Vec<Value>> {
         let connection = self.pool()?.acquire().await?;
-        connection.client().query("SELECT (to_jsonb(w)||jsonb_build_object('inventory',COALESCE((SELECT jsonb_agg(to_jsonb(m)-'last_error' ORDER BY m.model_id,m.version) FROM worker_models m WHERE m.worker_id=w.id AND m.verified_at IS NOT NULL),'[]'::jsonb),'active_jobs',COALESCE((SELECT jsonb_agg(jsonb_build_object('job_id',a.job_id,'attempt_id',a.attempt_id,'status',a.status,'model_id',j.model_id,'model_version',j.model_version,'expires_at',l.expires_at,'slots_reserved',l.slots_reserved,'vram_mb_reserved',l.vram_mb_reserved) ORDER BY a.job_id) FROM job_attempts a JOIN jobs j ON j.id=a.job_id JOIN resource_leases l USING(attempt_id) WHERE a.worker_id=w.id AND a.session_id=w.active_session_id AND a.status IN ('RESERVED','RUNNING') AND l.released_at IS NULL AND l.expires_at>now()),'[]'::jsonb)))::text FROM workers w WHERE ($1::text IS NULL OR w.id=$1) ORDER BY w.id", &[&id]).await?.iter().map(row_json).collect()
+        connection.client().query(r#"
+            WITH fleet AS (
+                SELECT w.*, COALESCE(w.status='online'
+                    AND w.last_heartbeat_at>now()-interval '20 seconds'
+                    AND w.last_heartbeat_at<=now()
+                    AND EXISTS(SELECT 1 FROM worker_sessions s
+                        JOIN worker_credentials c ON c.id=s.credential_id AND c.worker_id=s.worker_id
+                        JOIN cluster_master master ON master.singleton AND master.owner_id=s.master_id
+                        WHERE s.session_id=w.active_session_id AND s.worker_id=w.id
+                        AND s.master_id=$2 AND s.status='active' AND s.registered
+                        AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>now())
+                        AND master.renewed_at>now()-interval '20 seconds'),false) AS connected
+                FROM workers w WHERE ($1::text IS NULL OR w.id=$1)
+            )
+            SELECT ((to_jsonb(w)-'connected')||jsonb_build_object(
+                'connected',w.connected,'telemetry_current',w.connected,
+                'status',CASE WHEN w.connected THEN 'online' ELSE 'offline' END,
+                'runtime_healthy',w.connected AND w.runtime_healthy,
+                'active_session_id',CASE WHEN w.connected THEN w.active_session_id END,
+                'inventory',COALESCE((SELECT jsonb_agg((to_jsonb(m)-'last_error')||jsonb_build_object(
+                    'is_loaded',w.connected AND w.runtime_healthy AND m.is_loaded,
+                    'state',CASE WHEN NOT w.connected AND m.state='active' THEN 'installed' ELSE m.state END)
+                    ORDER BY m.model_id,m.version) FROM worker_models m
+                    WHERE m.worker_id=w.id AND m.verified_at IS NOT NULL),'[]'::jsonb),
+                'active_jobs',CASE WHEN w.connected THEN COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                    'job_id',a.job_id,'attempt_id',a.attempt_id,'status',a.status,
+                    'model_id',j.model_id,'model_version',j.model_version,'expires_at',l.expires_at,
+                    'slots_reserved',l.slots_reserved,'vram_mb_reserved',l.vram_mb_reserved) ORDER BY a.job_id)
+                    FROM job_attempts a JOIN jobs j ON j.id=a.job_id JOIN resource_leases l USING(attempt_id)
+                    WHERE a.worker_id=w.id AND a.session_id=w.active_session_id AND a.status IN ('RESERVED','RUNNING')
+                    AND l.released_at IS NULL AND l.expires_at>now()),'[]'::jsonb) ELSE '[]'::jsonb END
+            ))::text FROM fleet w ORDER BY w.id
+        "#, &[&id,&self.owner]).await?.iter().map(row_json).collect()
     }
 
     pub async fn events(&self, job: &str, after: i64) -> Result<Vec<Value>> {

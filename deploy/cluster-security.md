@@ -41,11 +41,11 @@ exercises only an injected loopback fixture; it does not prove provider delivery
 
 `POST /api/auth/login` preserves bootstrap login with
 `{"password":"configured-bootstrap-credential"}`. Both now issue a persisted
-one-hour cluster session, set `auth_token` as an HttpOnly `SameSite=Strict` cookie,
+48-hour cluster session, set `auth_token` as an HttpOnly `SameSite=Strict` cookie,
 and return:
 
 ```json
-{"token":"signed-session","csrf_token":"opaque-csrf","expires_in":3600,"user_id":"user:opaque-id"}
+{"token":"signed-session","csrf_token":"opaque-csrf","expires_in":172800,"user_id":"user:opaque-id"}
 ```
 
 Bootstrap login additionally returns `success:true` and
@@ -55,10 +55,10 @@ enroll MFA and its persisted session can be revoked like any other user session.
 `GET /api/cluster/auth/session` and the bridged `GET /api/auth/status` return:
 
 ```json
-{"authenticated":true,"requireLogin":true,"authMode":"cluster","id":"user:opaque-id","role":"admin","mfa_enabled":true,"mfa_verified_at":"2026-12-04T12:00:00Z","csrf_token":"opaque-csrf"}
+{"authenticated":true,"requireLogin":true,"authMode":"cluster","id":"user:opaque-id","role":"admin","mfa_enabled":true,"mfa_verified_at":"2026-12-04T12:00:00Z","mfa_expires_at":"2026-12-06T12:00:00Z","mfa_ttl_seconds":172800,"session_expires_at":"2026-12-06T12:00:00Z","csrf_token":"opaque-csrf"}
 ```
 
-MFA time is `null` before verification. Expired, revoked, disabled or unbound
+MFA time and expiry are `null` before verification. DB expiry, JWT expiry and cookie Max-Age use the same 48-hour session lifetime. MFA assurance lasts up to 48 hours from verification, capped by that session expiry; the API returns the actual expiry and policy TTL. Expired, revoked, disabled or unbound
 sessions return 401. Status has `Cache-Control: no-store`; it recovers the current
 session's CSRF value after a page reload. Every request resolves current role,
 status, expiry and revocation from PostgreSQL. API-token sessions have no browser

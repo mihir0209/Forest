@@ -17,6 +17,7 @@ pub struct LifecycleActor {
     pub(super) principal: String,
     mfa_verified_at: Option<chrono::DateTime<chrono::Utc>>,
     session_hash: Option<String>,
+    session_expires_at: Option<chrono::DateTime<chrono::Utc>>,
     #[cfg(test)]
     test_assured: bool,
 }
@@ -31,6 +32,7 @@ impl LifecycleActor {
             principal: principal.into(),
             mfa_verified_at: None,
             session_hash: None,
+            session_expires_at: None,
             #[cfg(test)]
             test_assured: false,
         })
@@ -42,6 +44,7 @@ impl LifecycleActor {
             principal: actor.id.clone(),
             mfa_verified_at: actor.mfa_verified_at,
             session_hash: actor.session_hash.clone(),
+            session_expires_at: actor.session_expires_at,
             #[cfg(test)]
             test_assured: false,
         })
@@ -78,7 +81,9 @@ impl LifecycleActor {
             .context("Fresh actor-bound admin MFA assurance required")?;
         let age = chrono::Utc::now().signed_duration_since(verified);
         ensure!(
-            age >= chrono::Duration::zero() && age <= chrono::Duration::minutes(5),
+            age >= chrono::Duration::zero()
+                && age < chrono::Duration::seconds(super::security::SESSION_TTL_SECONDS)
+                && self.session_expires_at.is_some_and(|end| end > chrono::Utc::now()),
             "Fresh actor-bound admin MFA assurance required"
         );
         Ok(())
@@ -90,6 +95,7 @@ impl LifecycleActor {
             principal: principal.into(),
             mfa_verified_at: Some(chrono::Utc::now()),
             session_hash: None,
+            session_expires_at: Some(chrono::Utc::now() + chrono::Duration::hours(48)),
             test_assured: true,
         }
     }
@@ -1164,7 +1170,7 @@ mod assurance_tests {
         }
         let mut actor = LifecycleActor::assured_fixture("admin:alice");
         actor.require_fresh_mfa().unwrap();
-        actor.mfa_verified_at = Some(chrono::Utc::now() - chrono::Duration::minutes(6));
+        actor.mfa_verified_at = Some(chrono::Utc::now() - chrono::Duration::hours(49));
         assert!(actor.require_fresh_mfa().is_err());
         actor.mfa_verified_at = Some(chrono::Utc::now() + chrono::Duration::minutes(1));
         assert!(actor.require_fresh_mfa().is_err());

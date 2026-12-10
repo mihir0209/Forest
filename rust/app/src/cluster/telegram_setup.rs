@@ -101,7 +101,7 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
         let mut connection = pool.acquire().await?;
         let tx = connection.client_mut().transaction().await?;
         security::require_admin(&tx, &actor.id).await?;
-        let rows = tx.query("SELECT a.telegram_user_id,a.user_id,u.email,u.display_name,a.active,CASE WHEN u.mfa_enabled AND s.revoked_at IS NULL AND s.expires_at>now() AND s.mfa_verified_at<=now() AND s.mfa_verified_at>now()-interval '5 minutes' THEN extract(epoch from least(s.expires_at,s.mfa_verified_at+interval '5 minutes'))::bigint END FROM telegram_admins a JOIN users u ON u.id=a.user_id LEFT JOIN cluster_sessions s ON s.id_hash=a.session_hash AND s.user_id=a.user_id ORDER BY a.active DESC,a.telegram_user_id", &[]).await?;
+        let rows = tx.query("SELECT a.telegram_user_id,a.user_id,u.email,u.display_name,a.active,CASE WHEN a.active AND u.mfa_enabled AND s.revoked_at IS NULL AND s.expires_at>now() AND s.mfa_verified_at<=now() AND s.mfa_verified_at>now()-interval '48 hours' THEN extract(epoch from least(s.expires_at,s.mfa_verified_at+interval '48 hours'))::bigint END FROM telegram_admins a JOIN users u ON u.id=a.user_id LEFT JOIN cluster_sessions s ON s.id_hash=a.session_hash AND s.user_id=a.user_id ORDER BY a.active DESC,a.telegram_user_id", &[]).await?;
         let fresh = security_api::require_assurance(&tx, &actor.id, actor.session_hash.as_deref().unwrap()).await.is_ok();
         let bindings = rows.iter().map(|row| {
             let id: i64 = row.get(0); let user: String = row.get(1);

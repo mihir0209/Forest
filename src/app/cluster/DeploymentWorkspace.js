@@ -52,7 +52,7 @@ export default function DeploymentWorkspace() {
   const detail = useResource(id ? `/v1/admin/deployments/${encodeURIComponent(id)}` : "", 2000);
   const [action, setAction] = useState(actions.includes(search.get("action")) ? search.get("action") : "EXECUTE_COMMAND");
   const [selectedIds, setSelectedIds] = useState(search.get("worker") ? [search.get("worker")] : []);
-  const [modelId, setModelId] = useState("");
+  const [modelId, setModelId] = useState(search.get("model") || "");
   const [profileId, setProfileId] = useState("");
   const [parameters, setParameters] = useState("");
   const [canary, setCanary] = useState("");
@@ -65,6 +65,13 @@ export default function DeploymentWorkspace() {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   const [expiresAt, setExpiresAt] = useState(() => Math.floor(Date.now() / 1000) + 3600);
+  const requestedAction = search.get("action");
+  const requestedModel = search.get("model");
+  useEffect(() => {
+    setAction(actions.includes(requestedAction) ? requestedAction : "EXECUTE_COMMAND");
+    setModelId(requestedModel || ""); setSources({});
+    setExpiresAt(Math.floor(Date.now() / 1000) + 3600);
+  }, [requestedAction, requestedModel]);
   const workers = workersResource.data?.workers || [];
   const selected = workers.filter(worker => selectedIds.includes(worker.id));
   const models = modelsResource.data?.models || [];
@@ -87,7 +94,7 @@ export default function DeploymentWorkspace() {
   useEffect(() => { setApproved(false); setError(""); setCreated(null); }, [fingerprint, inventoryStamp]);
   useEffect(() => { setProfileId(""); setParameters(""); }, [action]);
   const valid = selectedIds.length > 0 && selected.length === selectedIds.length && (!needsModel || Boolean(model)) && (!command || Boolean(profile) && (profile.parameter_mode === "fixed" || parameters.trim()) && selected.every(worker => worker.status === "online" && worker.capabilities_json?.command_profiles_session === worker.active_session_id)) && (action !== "UPDATE_AGENT" || release.data?.configured) && fileSources.every(source => /^https:\/\//.test(sources[source] || ""));
-  const mfaFresh = session.mfa_enabled && session.mfa_verified_at && now >= new Date(session.mfa_verified_at).getTime() && now - new Date(session.mfa_verified_at).getTime() < 300000;
+  const mfaFresh = session.mfa_enabled && session.mfa_expires_at && now < new Date(session.mfa_expires_at).getTime() && now >= new Date(session.mfa_verified_at).getTime();
   const blockers = [
     workersResource.error && "Refresh worker information successfully before submitting an operation.",
     !selectedIds.length && "Select at least one target worker.",
@@ -99,7 +106,7 @@ export default function DeploymentWorkspace() {
     command && selected.some(worker => worker.capabilities_json?.command_profiles_session !== worker.active_session_id) && "Command profiles must be reported by each worker’s current connection. Wait for reconnection and registration.",
     action === "UPDATE_AGENT" && !release.data?.configured && "Configure the signed worker release on the master first.",
     !fileSources.every(source => /^https:\/\//.test(sources[source] || "")) && "Provide an approved HTTPS artifact URL for every source.",
-    action !== "GET_STATUS" && !mfaFresh && "Verify your authenticator in Security to authorize sensitive actions for five minutes.",
+    action !== "GET_STATUS" && !mfaFresh && "Verify your authenticator in Security to authorize sensitive actions until your session expires.",
     !approved && "Review the operation and check the approval box before submitting.",
   ].filter(Boolean);
   const toggle = worker => setSelectedIds(current => current.includes(worker) ? current.filter(value => value !== worker) : [...current, worker].sort());
@@ -118,7 +125,7 @@ export default function DeploymentWorkspace() {
       <section className="rounded border border-border p-4 space-y-2" aria-labelledby="operation-review"><h2 id="operation-review" className="font-semibold">4. Review the operation</h2><p>{names[action]} on {selectedIds.length ? selectedIds.join(", ") : "no workers selected"}.</p>{command && <p>Profile: {profileId || "not selected"}. {profile?.parameter_mode === "fixed" ? "Uses the fixed local command." : "Uses the command input above."}</p>}{needsModel && <p>Model: {modelId || "not selected"}.</p>}<p className="text-sm">Canary: {canary && selectedIds.includes(canary) ? canary : selectedIds[0] || "not selected"} · Then up to {batch} concurrent targets · Expires after one hour.</p></section>
       <details><summary>Review exact signed request</summary><JsonView value={requestBody} /></details>
       <label className="flex gap-3"><input type="checkbox" checked={approved} onChange={event => setApproved(event.target.checked)} />I reviewed the selected workers, command or model, and rollout. Send this exact operation.</label>
-      <p className="text-sm">Sensitive actions require a code verified in <Link className="underline" href="/cluster/security">Security</Link> within five minutes. Profile/session changes clear this review.</p>
+      <p className="text-sm">Sensitive actions require a code verified in <Link className="underline" href="/cluster/security">Security</Link> for this session. {mfaFresh ? `Verification expires ${new Date(session.mfa_expires_at).toLocaleString()}.` : ""} Profile/session changes clear this review.</p>
       {blockers.length > 0 && <div id="operation-blockers" className="text-sm rounded border border-border p-3"><p className="font-medium">Before you can run this operation:</p><ul className="list-disc pl-5">{blockers.map(reason => <li key={reason}>{reason}</li>)}</ul>{action !== "GET_STATUS" && !mfaFresh && <Link className="underline" href="/cluster/security">Verify in Security</Link>}</div>}
       <Button aria-describedby={blockers.length ? "operation-blockers" : undefined} disabled={!valid || !approved || busy || Boolean(workersResource.error) || (action !== "GET_STATUS" && !mfaFresh)} onClick={async () => {
         setBusy(true); setError("");

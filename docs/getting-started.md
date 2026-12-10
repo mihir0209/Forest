@@ -26,7 +26,7 @@ The master initializes additive PostgreSQL migrations and recovers interrupted s
 
 ## 3. Sign in and prepare administration
 
-Open the master dashboard using the exact origin you configured. Sign in using the initial dashboard password or a provisioned account. Open **Cluster → Security**, choose **Create authenticator enrollment**, save the secret in your TOTP app, and verify the first code. Fresh verification enables sensitive operations for five minutes in that session.
+Open the master dashboard using the exact origin you configured. Sign in using the initial dashboard password or a provisioned account. Open **Cluster → Security**, choose **Create authenticator enrollment**, save the secret in your TOTP app, and verify the first code. Dashboard sessions last 48 hours. Authenticator verification enables sensitive operations for up to 48 hours from verification, capped by that session’s expiry. The dashboard displays the server-provided expiry.
 
 Use **Cluster → Users** to create separate accounts and roles. Avoid sharing one administrator identity among operators. [Accounts and Telegram](access-and-telegram.md) explains permissions and recovery.
 

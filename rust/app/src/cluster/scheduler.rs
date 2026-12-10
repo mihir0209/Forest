@@ -24,7 +24,7 @@ impl Cluster {
         // The advisory lock proves there is no live predecessor; fence every prior epoch,
         // including sessions created by this same Cluster after a connection reset.
         transaction.execute("UPDATE worker_sessions SET status='fenced',disconnected_at=now() WHERE status='active'", &[]).await?;
-        transaction.execute("UPDATE workers SET status='offline',runtime_healthy=false WHERE active_session_id IN (SELECT session_id FROM worker_sessions WHERE status<>'active')", &[]).await?;
+        transaction.execute("UPDATE workers SET status='offline',runtime_healthy=false,active_session_id=NULL", &[]).await?;
         transaction
             .execute("UPDATE worker_models SET is_loaded=false", &[])
             .await?;
@@ -166,9 +166,10 @@ impl Cluster {
                 == 1,
             "master ownership lost"
         );
-        transaction.execute("UPDATE workers SET status='stale',runtime_healthy=false WHERE status='online' AND last_heartbeat_at<=now()-interval '20 seconds'", &[]).await?;
-        transaction.execute("UPDATE worker_models m SET is_loaded=false FROM workers w WHERE m.worker_id=w.id AND (w.status<>'online' OR NOT w.runtime_healthy)", &[]).await?;
+        transaction.execute("UPDATE workers SET status='stale',runtime_healthy=false WHERE status='online' AND (last_heartbeat_at IS NULL OR last_heartbeat_at<=now()-interval '20 seconds')", &[]).await?;
         transaction.execute("UPDATE worker_sessions s SET status='fenced',disconnected_at=now() FROM workers w WHERE w.active_session_id=s.session_id AND w.status='stale' AND s.status='active'", &[]).await?;
+        transaction.execute("UPDATE workers w SET status='offline',runtime_healthy=false,active_session_id=NULL WHERE active_session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM worker_sessions s JOIN worker_credentials c ON c.id=s.credential_id AND c.worker_id=s.worker_id WHERE s.session_id=w.active_session_id AND s.worker_id=w.id AND s.master_id=$1 AND s.status='active' AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>now()))", &[&self.owner]).await?;
+        transaction.execute("UPDATE worker_models m SET is_loaded=false FROM workers w WHERE m.worker_id=w.id AND (w.status<>'online' OR NOT w.runtime_healthy OR w.active_session_id IS NULL)", &[]).await?;
         reconcile(&transaction).await?;
         transaction.commit().await?;
         self.last_loop

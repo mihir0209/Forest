@@ -39,7 +39,7 @@ async fn registration_config(State(state): State<AppState>, Extension(cluster): 
 
 async fn guided_register(State(state): State<AppState>, Extension(cluster): Extension<Arc<Cluster>>, headers: HeaderMap, Json(request): Json<super::model_registration::Registration>) -> Response {
     let actor = match lifecycle_actor(&state, &headers) { Ok(actor) => actor, Err(response) => return response };
-    if actor.require_fresh_mfa().is_err() { return failure(StatusCode::FORBIDDEN, "Verify your authenticator in Security before registering a model (valid for five minutes)."); }
+    if actor.require_fresh_mfa().is_err() { return failure(StatusCode::FORBIDDEN, "Verify your authenticator in Security before registering a model; verification lasts until your session expires."); }
     let (manifest, profile) = match request.build() { Ok(value) => value, Err(error) => return failure(StatusCode::BAD_REQUEST, &error.to_string()) };
     match cluster.register_guided_manifest(&actor, manifest).await {
         Ok(mut value) => { value["worker_endpoint_profile"] = json!(profile); response(Ok(value)) },

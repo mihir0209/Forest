@@ -6,12 +6,19 @@ use serde_json::Value;
 const SMALL_FILE_LIMIT: usize = 2_000_000;
 const METADATA_LIMIT: usize = 4_000_000;
 
-fn repository(value: &str) -> Result<&str> {
+fn repository(value: &str) -> Result<String> {
     let value = value.trim();
-    let parts: Vec<_> = value.split('/').collect();
-    ensure!(parts.len() == 2, "Use a Hugging Face owner/repository identifier");
+    let repo = if value.starts_with("https://") {
+        let url = url::Url::parse(value)?;
+        ensure!(url.host_str()==Some("huggingface.co") && url.port().is_none_or(|port| port==443)
+            && url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none(),
+            "Use a public https://huggingface.co/owner/repository URL without query or fragment");
+        url.path().trim_matches('/').to_owned()
+    } else { value.to_owned() };
+    let parts: Vec<_> = repo.split('/').collect();
+    ensure!(parts.len() == 2, "Use owner/repository or its Hugging Face root URL; enter the branch, tag or commit separately");
     for part in parts { signing::identity(part)?; }
-    Ok(value)
+    Ok(repo)
 }
 
 fn documentation(path: &str) -> bool {
@@ -47,15 +54,38 @@ async fn resolve(client: &reqwest::Client, mut url: url::Url) -> Result<reqwest:
     anyhow::bail!("Repository redirect limit exceeded")
 }
 
-pub(super) async fn huggingface(repo: &str, requested_revision: Option<&str>) -> Result<Recipe> {
+async fn metadata(repo: &str, requested_revision: Option<&str>) -> Result<(String, Value, reqwest::Client)> {
     let repo = repository(repo)?;
     let requested = requested_revision.unwrap_or("main");
-    signing::identity(requested)?;
+    ensure!(!requested.is_empty() && requested.len()<=240 && requested.split('/').all(|part| signing::identity(part).is_ok()), "Invalid branch, tag or commit");
     let client = reqwest::Client::builder().no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(30)).build()?;
-    let metadata: Value = serde_json::from_slice(&bounded(client.get(format!("https://huggingface.co/api/models/{repo}/revision/{requested}?blobs=true")).send().await?, METADATA_LIMIT).await?)?;
+    let mut url = url::Url::parse(&format!("https://huggingface.co/api/models/{repo}/revision/"))?;
+    url.path_segments_mut().map_err(|_| anyhow::anyhow!("Invalid repository URL"))?.pop_if_empty().push(requested);
+    url.set_query(Some("blobs=true"));
+    let metadata: Value = serde_json::from_slice(&bounded(client.get(url).send().await?, METADATA_LIMIT).await?)?;
+    let revision=metadata["sha"].as_str().context("Repository revision is missing")?;
+    ensure!(revision.len()==40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()), "Repository did not resolve to an immutable commit");
+    ensure!(metadata["siblings"].as_array().is_some_and(|tree| tree.len()<=4096), "Repository metadata is missing or exceeds 4096 files");
+    Ok((repo, metadata, client))
+}
+
+pub(super) async fn huggingface_preview(repo: &str, revision: Option<&str>) -> Result<Value> {
+    let (repo, metadata, _) = metadata(repo, revision).await?;
+    let files=metadata["siblings"].as_array().context("Repository files missing")?.iter().filter_map(|item| {
+        let path=item["rfilename"].as_str()?;
+        if documentation(path) || signing::safe_path(path).is_err() { return None; }
+        Some(serde_json::json!({"path":path,"bytes":item["size"]}))
+    }).collect::<Vec<_>>();
+    ensure!(!files.is_empty(), "No supported model files were found in this repository");
+    Ok(serde_json::json!({"repo":repo,"revision":metadata["sha"],"files":files}))
+}
+
+pub(super) async fn huggingface(repo: &str, requested_revision: Option<&str>, selected: &[String]) -> Result<Recipe> {
+    let (repo, metadata, client) = metadata(repo, requested_revision).await?;
+    ensure!(selected.len()<=128, "Select at most 128 files for one package");
     let revision = metadata["sha"].as_str().context("Repository revision is missing")?;
     ensure!(revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()), "Repository did not resolve to an immutable commit");
     let tree = metadata["siblings"].as_array().context("Repository metadata did not contain files")?;
@@ -64,9 +94,9 @@ pub(super) async fn huggingface(repo: &str, requested_revision: Option<&str>) ->
     let mut small_bytes = 0u64;
     for item in tree {
         let path = item["rfilename"].as_str().context("Repository file path is missing")?;
-        if documentation(path) { continue; }
+        if documentation(path) || (!selected.is_empty() && !selected.iter().any(|wanted| wanted==path)) { continue; }
         signing::safe_path(path)?;
-        ensure!(files.len() < 128, "Package exceeds 128 files; select a smaller repository");
+        ensure!(files.len() < 128, "Package exceeds 128 files; choose exact files in the repository preview");
         let size = item["size"].as_u64().context("Repository file length is missing")?;
         ensure!(size > 0, "Empty repository artifact is unsupported");
         let url = format!("https://huggingface.co/{repo}/resolve/{revision}/{path}");
@@ -83,6 +113,7 @@ pub(super) async fn huggingface(repo: &str, requested_revision: Option<&str>) ->
         };
         files.push(PackageFile { path: path.into(), bytes:size, sha256, url });
     }
+    ensure!(selected.iter().all(|path| files.iter().any(|file: &PackageFile| &file.path==path)), "A selected file is missing or unsupported in the pinned revision");
     files.sort_by(|a,b| a.path.cmp(&b.path));
     let recipe = Recipe { name: repo.replace('/', "-"), source:format!("huggingface:{repo}"), revision:revision.to_ascii_lowercase(), files };
     recipe.validate()?;
@@ -94,9 +125,10 @@ mod tests {
     use super::*;
     #[test]
     fn repository_rejects_url_path_and_query_injection() {
-        for invalid in ["../repo", "owner/../repo", "owner/repo?x=1", "https://huggingface.co/a/b", "owner/repo#main", "owner/%2e%2e"] {
+        for invalid in ["../repo", "owner/../repo", "owner/repo?x=1", "owner/repo#main", "owner/%2e%2e"] {
             assert!(repository(invalid).is_err(), "{invalid}");
         }
+        assert_eq!(repository("https://huggingface.co/a/b/").unwrap(), "a/b");
         assert_eq!(repository("ibm-granite/granite-docling-v2-500m").unwrap(), "ibm-granite/granite-docling-v2-500m");
     }
     #[test]

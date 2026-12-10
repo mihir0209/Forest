@@ -79,13 +79,13 @@ export default function TelegramSetup() {
         </li>)}</ul> : <p className="mt-4 text-sm">No Telegram IDs are allowed yet.</p>}
       </Card>
       <Card title="3. Authorize and verify delivery">
-        <p className="mb-4 text-sm">{data.mfa_fresh ? "Your current MFA verification is fresh." : "Verify MFA above to enable these actions."} Select one of your own active IDs above. Each person authorizes only their own session; adding another person does not grant them your authority. Telegram commands that change the cluster require a fresh admin session (up to five minutes) and a single-use confirmation that expires after two minutes. Read commands include <code>/status</code>, <code>/nodes</code>, <code>/models</code>, and <code>/jobs</code>.</p>
+        <p className="mb-4 text-sm">{data.mfa_fresh ? "Your current MFA verification is fresh." : "Verify MFA above to enable these actions."} Select one of your own active IDs above. Each person authorizes only their own session; adding another person does not grant them your authority. Telegram commands that change the cluster require a verified admin session{session.mfa_expires_at ? ` (verification expires ${new Date(session.mfa_expires_at).toLocaleString()})` : ""} and a single-use confirmation that expires after two minutes. Read commands include <code>/status</code>, <code>/nodes</code>, <code>/models</code>, and <code>/jobs</code>.</p>
         {!(linked?.allowed && linked?.active && linked?.own) && <p className="mb-3 text-sm">To authorize commands or send a test, select an active, allowed Telegram ID linked to your own Forest account in step 2.</p>}
         {(!data.configured.transport || !data.configured.webhook_url || !data.configured.webhook_secret) && <p className="mb-3 text-sm">Webhook registration is locked until the bot transport, callback URL and webhook secret are configured in step 1.</p>}
         <div className="flex flex-wrap items-start gap-3">
           <Button disabled={disabled || !data.mfa_fresh || !(linked?.allowed && linked?.active && linked?.own)} onClick={() => run("authorize", async () => {
-            await request("/api/cluster/auth/telegram/authorize", session, { telegram_user_id: numericId() });
-            return "Telegram commands authorized for the remaining fresh-MFA window.";
+            const result = await request("/api/cluster/auth/telegram/authorize", session, { telegram_user_id: numericId() });
+            return `Telegram commands authorized until ${new Date(result.expires_at).toLocaleString()}.`;
           })}>{busy === "authorize" ? "Authorizing…" : "Authorize my Telegram commands"}</Button>
           <Button disabled={disabled || !data.mfa_fresh || !data.configured.transport || !data.configured.webhook_url || !data.configured.webhook_secret} onClick={() => run("webhook", async () => {
             await request(`${endpoint}/webhook`, session, {});

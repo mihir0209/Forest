@@ -13,7 +13,7 @@ struct DownloadRequest { pub recipe: Recipe, pub storage_root: String, pub path:
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HuggingFaceRequest { repo: String, #[serde(default)] revision: Option<String> }
+struct HuggingFaceRequest { repo: String, #[serde(default)] revision: Option<String>, #[serde(default)] preview: bool, #[serde(default)] files: Vec<String> }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +56,13 @@ async fn download(State(state): State<AppState>, Extension(cluster): Extension<A
 async fn huggingface(State(state): State<AppState>, Extension(_cluster): Extension<Arc<super::Cluster>>, headers: HeaderMap, Json(input): Json<HuggingFaceRequest>) -> Response {
     let actor = match lifecycle_actor(&state, &headers) { Ok(actor) => actor, Err(response) => return response };
     if actor.require_fresh_mfa().is_err() { return failure(StatusCode::FORBIDDEN, "Verify your authenticator in Security before importing a package"); }
-    match super::package_import::huggingface(&input.repo, input.revision.as_deref()).await {
+    if input.preview {
+        return match super::package_import::huggingface_preview(&input.repo, input.revision.as_deref()).await {
+            Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+            Err(error) => failure(StatusCode::BAD_REQUEST, &error.to_string()),
+        };
+    }
+    match super::package_import::huggingface(&input.repo, input.revision.as_deref(), &input.files).await {
         Ok(recipe) => (StatusCode::OK, Json(json!({"sha256":recipe.digest().unwrap_or_default(),"bytes":recipe.bytes(),"recipe":recipe}))).into_response(),
         Err(error) => failure(StatusCode::BAD_REQUEST, &error.to_string()),
     }

@@ -20,9 +20,9 @@ Bootstrap password login creates a persisted administrator session. After initia
 2. Select **Create authenticator enrollment**. Initial enrollment does not require an authenticator that does not yet exist.
 3. Save the returned secret in your own RFC6238 TOTP app: SHA1, six digits, thirty-second period. Treat it like a password; it is shown only for enrollment.
 4. Enter its current six-digit code and verify.
-5. The session now has five minutes of fresh verification. Perform the intended sensitive action while that window is valid.
+5. Verification is valid for up to 48 hours from verification, capped by this dashboard session’s expiry. The server returns the actual expiry. Perform the intended sensitive action while that window is valid.
 
-A consumed code cannot be reused across sessions/restarts. Wait for the next thirty-second code when asked. Excess failed attempts are throttled. The master requires a correctly configured persistent `FOREST_MFA_KEY_B64` to store/decrypt secrets.
+Creating another pending enrollment replaces the previous pending secret; use the latest entry. A wrong-code error includes phone automatic date, time and time-zone guidance. Pending-secret replay history starts independently when it is first verified; replacement does not remove the active authenticator until that succeeds. A consumed code cannot be reused across sessions/restarts. Wait for the next thirty-second code when asked. Excess failed attempts are throttled. The master requires a correctly configured persistent `FOREST_MFA_KEY_B64` to store/decrypt secrets.
 
 MFA protects worker execution and lifecycle authority, not inference performance. Before a destructive deployment, the dashboard also obtains a one-use confirmation bound to the exact request and current administrator session, expiring after two minutes. Editing the request invalidates that confirmation.
 

@@ -13,12 +13,15 @@ use ring::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+pub(crate) const SESSION_TTL_SECONDS: i64 = 48 * 60 * 60;
+
 #[derive(Clone)]
 pub struct Principal {
     pub id: String,
     pub role: String,
     pub(crate) session_hash: Option<String>,
     pub(crate) mfa_verified_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) session_expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Principal {
@@ -85,6 +88,7 @@ fn bootstrap(db: &Database, id: &str) -> Result<Principal> {
         role: "admin".into(),
         session_hash: None,
         mfa_verified_at: None,
+        session_expires_at: None,
     })
 }
 
@@ -114,7 +118,7 @@ pub(crate) fn resolve(db: &Database, secret: &str, headers: &HeaderMap) -> Resul
 }
 
 pub(crate) fn session_principal(pool: &PgLivePool, user: &str, hash: &str) -> Result<Principal> {
-    let rows = pool.query("SELECT r.name,floor(extract(epoch FROM s.mfa_verified_at))::bigint FROM cluster_sessions s JOIN users u ON u.id=s.user_id JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE s.id_hash=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.status='active' ORDER BY CASE r.name WHEN 'admin' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END LIMIT 1".into(), vec![hash.into(), user.into()])?;
+    let rows = pool.query("SELECT r.name,floor(extract(epoch FROM s.mfa_verified_at))::bigint,floor(extract(epoch FROM s.expires_at))::bigint FROM cluster_sessions s JOIN users u ON u.id=s.user_id JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE s.id_hash=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.status='active' ORDER BY CASE r.name WHEN 'admin' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END LIMIT 1".into(), vec![hash.into(), user.into()])?;
     let row = rows.first().context("invalid or revoked session")?;
     Ok(Principal {
         id: user.into(),
@@ -123,6 +127,7 @@ pub(crate) fn session_principal(pool: &PgLivePool, user: &str, hash: &str) -> Re
         mfa_verified_at: row
             .get::<_, Option<i64>>(1)
             .and_then(|time| chrono::DateTime::from_timestamp(time, 0)),
+        session_expires_at: chrono::DateTime::from_timestamp(row.get::<_, i64>(2), 0),
     })
 }
 
@@ -145,6 +150,7 @@ pub(crate) async fn issue_session(pool: &PgLivePool, user: &str, secret: &str) -
     let sid = protocol::identifier();
     let csrf = session_csrf(&sid, secret);
     let now = chrono::Utc::now().timestamp();
+    let expires = now + SESSION_TTL_SECONDS;
     let mut connection = pool.acquire().await?;
     let tx = connection.client_mut().transaction().await?;
     ensure!(
@@ -156,11 +162,11 @@ pub(crate) async fn issue_session(pool: &PgLivePool, user: &str, secret: &str) -
         .is_some(),
         "inactive user"
     );
-    tx.execute("INSERT INTO cluster_sessions(id_hash,user_id,csrf_hash,expires_at) VALUES($1,$2,$3,to_timestamp($4::double precision))", &[&protocol::token_hash(&sid), &user, &protocol::token_hash(&csrf), &((now+3600) as f64)]).await?;
+    tx.execute("INSERT INTO cluster_sessions(id_hash,user_id,csrf_hash,expires_at) VALUES($1,$2,$3,to_timestamp($4::double precision))", &[&protocol::token_hash(&sid), &user, &protocol::token_hash(&csrf), &(expires as f64)]).await?;
     audit(&tx, user, user, "session.create").await?;
     tx.commit().await?;
     Ok(
-        json!({"token":sign(json!({"authenticated":false,"forestSession":true,"sub":user,"jti":sid,"iat":now,"exp":now+3600}),secret),"csrf_token":csrf,"expires_in":3600,"user_id":user}),
+        json!({"token":sign(json!({"authenticated":false,"forestSession":true,"sub":user,"jti":sid,"iat":now,"exp":expires}),secret),"csrf_token":csrf,"expires_in":SESSION_TTL_SECONDS,"expires_at_epoch":expires,"user_id":user}),
     )
 }
 
