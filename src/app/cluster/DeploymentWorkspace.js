@@ -5,19 +5,22 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Button, Card, Input } from "@/shared/components";
 import { Action, JsonView, Resource, request, useResource, useSession, formatDate, readableStatus } from "./client";
+import { hasSensitiveActionAllowance, isPasswordMode, useSecurityTime } from "./securityPolicy";
 
 const actions = ["EXECUTE_COMMAND", "INSTALL_MODEL", "SWITCH_MODEL", "UNLOAD_MODEL", "DELETE_MODEL", "RESTART_MODEL", "DRAIN", "RESUME", "RESTART_AGENT", "UPDATE_AGENT", "GET_STATUS"];
 const names = { EXECUTE_COMMAND: "Run approved command", FETCH_PACKAGE: "Download stored model", SYNC_PACKAGE: "Sync stored model over LAN", INSTALL_MODEL: "Install model", SWITCH_MODEL: "Activate model", UNLOAD_MODEL: "Unload model", DELETE_MODEL: "Delete model", RESTART_MODEL: "Restart model", DRAIN: "Drain worker", RESUME: "Resume worker", RESTART_AGENT: "Restart worker connection", UPDATE_AGENT: "Update worker binary", GET_STATUS: "Get worker status" };
 
 function Controls({ deployment, refresh }) {
   const session = useSession();
+  const now = useSecurityTime();
+  const allowed = hasSensitiveActionAllowance(session, now);
   if (session.role !== "admin" || ["SUCCEEDED", "CANCELLED", "EXPIRED"].includes(deployment.status)) return null;
   const act = async action => {
     const path = `/v1/admin/deployments/${encodeURIComponent(deployment.id)}/${action}`;
     const grant = await request(`${path}/confirm`, session, {});
     await request(path, session, { confirmation: grant.confirmation });
   };
-  return <div className="mt-4 flex flex-wrap gap-3"><Action label="Cancel with MFA confirmation" run={() => act("cancel")} onDone={refresh} />{deployment.status === "PAUSED" && <Action label="Resume with MFA confirmation" run={() => act("resume")} onDone={refresh} />}</div>;
+  return <div className="mt-4 space-y-3">{!allowed && <p className="text-sm">{isPasswordMode(session) ? "Sign in again before changing this deployment." : <>Verify an authenticator in <Link className="underline" href="/cluster/security">Security</Link> before changing this deployment.</>}</p>}<div className="flex flex-wrap gap-3"><Action label="Confirm and cancel deployment" disabled={!allowed} run={() => act("cancel")} onDone={refresh} />{deployment.status === "PAUSED" && <Action label="Confirm and resume deployment" disabled={!allowed} run={() => act("resume")} onDone={refresh} />}</div></div>;
 }
 
 function TargetResult({ target }) {
@@ -43,6 +46,9 @@ function TargetResult({ target }) {
 
 export default function DeploymentWorkspace() {
   const session = useSession();
+  const now = useSecurityTime();
+  const allowed = hasSensitiveActionAllowance(session, now);
+  const passwordMode = isPasswordMode(session);
   const search = useSearchParams();
   const id = search.get("id");
   const workersResource = useResource("/v1/admin/workers", 5000);
@@ -62,8 +68,6 @@ export default function DeploymentWorkspace() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [created, setCreated] = useState(null);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   const [expiresAt, setExpiresAt] = useState(() => Math.floor(Date.now() / 1000) + 3600);
   const requestedAction = search.get("action");
   const requestedModel = search.get("model");
@@ -91,10 +95,9 @@ export default function DeploymentWorkspace() {
   };
   const fingerprint = JSON.stringify(requestBody);
   const inventoryStamp = JSON.stringify(selected.map(worker => [worker.id, worker.active_session_id, worker.capabilities_json?.command_profiles]));
-  useEffect(() => { setApproved(false); setError(""); setCreated(null); }, [fingerprint, inventoryStamp]);
+  useEffect(() => { setApproved(false); setError(""); setCreated(null); }, [fingerprint, inventoryStamp, session.id, session.security_mode, session.sensitive_actions_expires_at, allowed]);
   useEffect(() => { setProfileId(""); setParameters(""); }, [action]);
   const valid = selectedIds.length > 0 && selected.length === selectedIds.length && (!needsModel || Boolean(model)) && (!command || Boolean(profile) && (profile.parameter_mode === "fixed" || parameters.trim()) && selected.every(worker => worker.status === "online" && worker.capabilities_json?.command_profiles_session === worker.active_session_id)) && (action !== "UPDATE_AGENT" || release.data?.configured) && fileSources.every(source => /^https:\/\//.test(sources[source] || ""));
-  const mfaFresh = session.mfa_enabled && session.mfa_expires_at && now < new Date(session.mfa_expires_at).getTime() && now >= new Date(session.mfa_verified_at).getTime();
   const blockers = [
     workersResource.error && "Refresh worker information successfully before submitting an operation.",
     !selectedIds.length && "Select at least one target worker.",
@@ -106,7 +109,7 @@ export default function DeploymentWorkspace() {
     command && selected.some(worker => worker.capabilities_json?.command_profiles_session !== worker.active_session_id) && "Command profiles must be reported by each worker’s current connection. Wait for reconnection and registration.",
     action === "UPDATE_AGENT" && !release.data?.configured && "Configure the signed worker release on the master first.",
     !fileSources.every(source => /^https:\/\//.test(sources[source] || "")) && "Provide an approved HTTPS artifact URL for every source.",
-    action !== "GET_STATUS" && !mfaFresh && "Verify your authenticator in Security to authorize sensitive actions until your session expires.",
+    action !== "GET_STATUS" && !allowed && (passwordMode ? "Sign in again to restore this session’s sensitive-action allowance." : "Add or verify an authenticator in Security before sensitive actions."),
     !approved && "Review the operation and check the approval box before submitting.",
   ].filter(Boolean);
   const toggle = worker => setSelectedIds(current => current.includes(worker) ? current.filter(value => value !== worker) : [...current, worker].sort());
@@ -125,9 +128,9 @@ export default function DeploymentWorkspace() {
       <section className="rounded border border-border p-4 space-y-2" aria-labelledby="operation-review"><h2 id="operation-review" className="font-semibold">4. Review the operation</h2><p>{names[action]} on {selectedIds.length ? selectedIds.join(", ") : "no workers selected"}.</p>{command && <p>Profile: {profileId || "not selected"}. {profile?.parameter_mode === "fixed" ? "Uses the fixed local command." : "Uses the command input above."}</p>}{needsModel && <p>Model: {modelId || "not selected"}.</p>}<p className="text-sm">Canary: {canary && selectedIds.includes(canary) ? canary : selectedIds[0] || "not selected"} · Then up to {batch} concurrent targets · Expires after one hour.</p></section>
       <details><summary>Review exact signed request</summary><JsonView value={requestBody} /></details>
       <label className="flex gap-3"><input type="checkbox" checked={approved} onChange={event => setApproved(event.target.checked)} />I reviewed the selected workers, command or model, and rollout. Send this exact operation.</label>
-      <p className="text-sm">Sensitive actions require a code verified in <Link className="underline" href="/cluster/security">Security</Link> for this session. {mfaFresh ? `Verification expires ${new Date(session.mfa_expires_at).toLocaleString()}.` : ""} Profile/session changes clear this review.</p>
-      {blockers.length > 0 && <div id="operation-blockers" className="text-sm rounded border border-border p-3"><p className="font-medium">Before you can run this operation:</p><ul className="list-disc pl-5">{blockers.map(reason => <li key={reason}>{reason}</li>)}</ul>{action !== "GET_STATUS" && !mfaFresh && <Link className="underline" href="/cluster/security">Verify in Security</Link>}</div>}
-      <Button aria-describedby={blockers.length ? "operation-blockers" : undefined} disabled={!valid || !approved || busy || Boolean(workersResource.error) || (action !== "GET_STATUS" && !mfaFresh)} onClick={async () => {
+      <p className="text-sm">{passwordMode ? "Password mode: login is sufficient for sensitive operations permitted by your administrator role; authenticator verification is optional." : <>MFA mode: sensitive actions require a verified authenticator in <Link className="underline" href="/cluster/security">Security</Link> for this session.</>} {allowed ? `Sensitive-action allowance expires ${formatDate(session.sensitive_actions_expires_at)}.` : ""} Profile/session changes clear this review. Exact operation confirmation is still required.</p>
+      {blockers.length > 0 && <div id="operation-blockers" className="text-sm rounded border border-border p-3"><p className="font-medium">Before you can run this operation:</p><ul className="list-disc pl-5">{blockers.map(reason => <li key={reason}>{reason}</li>)}</ul>{action !== "GET_STATUS" && !allowed && <Link className="underline" href={passwordMode ? "/login" : "/cluster/security"}>{passwordMode ? "Sign in again" : "Open Security"}</Link>}</div>}
+      <Button aria-describedby={blockers.length ? "operation-blockers" : undefined} disabled={!valid || !approved || busy || Boolean(workersResource.error) || (action !== "GET_STATUS" && !allowed)} onClick={async () => {
         setBusy(true); setError("");
         try {
           const grant = action === "GET_STATUS" ? null : await request("/v1/admin/operations/confirm", session, requestBody);

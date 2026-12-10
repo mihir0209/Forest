@@ -17,6 +17,7 @@ JWT payload, email, display name, Telegram username or local settings.
 | `JWT_SECRET` | Stable, high-entropy server signing key; changing it invalidates signed sessions. |
 | `INITIAL_PASSWORD` | Explicit bootstrap credential, at least 12 bytes and not a placeholder. An existing secured stored dashboard credential takes precedence. The default `123456` never grants cluster access. |
 | `ADMIN_API_TOKEN` | Explicit automation bootstrap token, resolved as persisted `admin:token`. It has no MFA assurance and cannot execute lifecycle mutations. |
+| `FOREST_AUTH_MODE` | Exactly `mfa` (default when absent) or `password` (explicit login-only sensitive-action assurance). Other values reject startup. |
 | `FOREST_MFA_KEY_B64` | Base64 encoding of exactly 32 random bytes. AES-256-GCM encrypts TOTP secrets with the user ID as associated data. Preserve this key securely; changing it makes enrolled secrets unreadable. |
 | `ALLOWED_ORIGINS` | Comma-separated exact canonical origins, for example `https://forest.example.test,http://localhost:20128`. Wildcards, trailing slash variants, credentials and opaque origins do not match. When absent, only the request's same origin is permitted. |
 | `AUTH_COOKIE_SECURE=true` | Keep the secure-cookie default enabled. Session cookies are secure unless `AUTH_COOKIE_INSECURE_LOCAL_DEV=true` is explicitly set with `NODE_ENV=development`. |
@@ -55,10 +56,10 @@ enroll MFA and its persisted session can be revoked like any other user session.
 `GET /api/cluster/auth/session` and the bridged `GET /api/auth/status` return:
 
 ```json
-{"authenticated":true,"requireLogin":true,"authMode":"cluster","id":"user:opaque-id","role":"admin","mfa_enabled":true,"mfa_verified_at":"2026-12-04T12:00:00Z","mfa_expires_at":"2026-12-06T12:00:00Z","mfa_ttl_seconds":172800,"session_expires_at":"2026-12-06T12:00:00Z","csrf_token":"opaque-csrf"}
+{"authenticated":true,"requireLogin":true,"authMode":"cluster","id":"user:opaque-id","role":"admin","security_mode":"mfa","mfa_required":true,"sensitive_actions_allowed":true,"sensitive_actions_expires_at":"2026-12-06T12:00:00Z","mfa_enabled":true,"mfa_pending":false,"mfa_fresh":true,"mfa_verified_at":"2026-12-04T12:00:00Z","mfa_expires_at":"2026-12-06T12:00:00Z","mfa_ttl_seconds":172800,"session_expires_at":"2026-12-06T12:00:00Z","csrf_token":"opaque-csrf"}
 ```
 
-MFA time and expiry are `null` before verification. DB expiry, JWT expiry and cookie Max-Age use the same 48-hour session lifetime. MFA assurance lasts up to 48 hours from verification, capped by that session expiry; the API returns the actual expiry and policy TTL. Expired, revoked, disabled or unbound
+Real MFA time and expiry are `null` before verification. `mfa_enabled`, `mfa_pending`, `mfa_fresh`, `mfa_verified_at` and `mfa_expires_at` describe actual enrollment/verification in both modes. `security_mode` and `mfa_required` describe policy. `sensitive_actions_allowed` and `sensitive_actions_expires_at` describe effective session assurance, independent of role: consumers must separately retain endpoint RBAC and fail closed on missing, invalid or expired allowance. In password mode an active persisted session supplies that allowance until session expiry without fabricating MFA; in default MFA mode it additionally needs current actual MFA. Static API tokens have no persisted session and cannot gain this allowance. DB expiry, JWT expiry and cookie Max-Age use the same 48-hour session lifetime. MFA assurance lasts up to 48 hours from verification, capped by that session expiry; the API returns the actual expiry and policy TTL. Expired, revoked, disabled or unbound
 sessions return 401. Status has `Cache-Control: no-store`; it recovers the current
 session's CSRF value after a page reload. Every request resolves current role,
 status, expiry and revocation from PostgreSQL. API-token sessions have no browser
@@ -141,55 +142,31 @@ authority; retries and expired grants do not create an independent quota count.
 
 ## MFA and lifecycle confirmation
 
-Use the current persisted session for this sequence:
+Every MFA management endpoint requires the account's current persisted session, permitted browser Origin and CSRF. All account roles can manage their own entries. Successful responses use `Cache-Control: no-store`. Secrets are AES-256-GCM encrypted with user-ID associated data. The schema migrates legacy active and pending secrets independently once, preserving the active replay history, and clears legacy secret fields. Replaying migration never resurrects a removed entry.
 
-1. `POST /api/cluster/auth/mfa/enroll` with `{}` returns
-   `{"secret":"BASE32-SECRET","algorithm":"SHA1","digits":6,"period":30}`.
-   Show the enrollment secret only to the enrolling user. Replacing an enabled
-   secret requires current fresh assurance.
-2. `POST /api/cluster/auth/mfa/verify` with `{"code":"123456"}` returns
-   `{"verified":true,"expires_in":300}`. Ring verifies RFC6238 SHA1, 30-second
-   timesteps and a one-step drift window. The consumed high-water counter is
-   durable and global to the user; reuse across sessions/restarts is rejected.
-   Five failed attempts per timestep are allowed.
-3. `POST /v1/admin/operations/confirm` with the exact deployment request, e.g.
-   `{"action":"DRAIN","workers":["PC01"]}`, returns
-   `{"confirmation":"opaque-nonce","expires_in":120}`.
-4. `POST /v1/admin/deployments` with the same request plus
-   `"confirmation":"opaque-nonce"` returns the existing Task5 deployment shape.
+- `GET /api/cluster/auth/mfa/authenticators` returns `{authenticators: [...], max_authenticators: 10}`. Each entry exposes only `id`, `name`, `state`, `created_at`, `confirmed_at`, and `last_used_at`. There is no secret, URI, ciphertext or replay counter in metadata.
+- `POST /api/cluster/auth/mfa/enroll` with `{"name":"Personal phone"}` creates a separate pending entry and returns `authenticator_id`, `name`, `state`, `created_at`, `secret`, `otpauth_uri`, `algorithm: "SHA1"`, `digits: 6`, and `period: 30`. `{}` uses the name `Authenticator`. Names are trimmed, 1–64 Unicode characters, without control characters. The ten-entry cap includes pending entries and is enforced transactionally.
+- `POST /api/cluster/auth/mfa/confirm` requires `{"authenticator_id":"pending-id","code":"123456"}`. Only that owned pending entry's code can confirm it. Activation preserves every other entry, clears actual MFA verification on all sessions, and verifies the current confirming session.
+- `POST /api/cluster/auth/mfa/verify` with `{"code":"123456","authenticator_id":"active-id"}` verifies that active entry. Omit the ID to check the bounded active set. This does not confirm an unrelated pending entry. Confirmation and verification return `verified`, the matched `authenticator_id`, `confirmed`, actual RFC3339 `expires_at`, and remaining `expires_in`; verification is valid up to 172800 seconds, capped by session expiry.
+- `DELETE /api/cluster/auth/mfa/authenticators/{id}` removes only that owned entry. The response exposes `removed`, `authenticator_id`, `mfa_enabled`, `assurance_invalidated`, and `sessions_revoked`. Removing pending entries preserves assurance. Removing any active entry invalidates real MFA on all sessions; removing the final active entry revokes all sessions. Unrelated pending entries remain. Redirect to login only when `sessions_revoked` is true.
+- `POST /api/cluster/auth/mfa/disable` with `{}` deletes all pending and active entries, clears legacy remnants, and revokes all sessions; response `{disabled: true, sessions_revoked: true}` requires re-login. Local `9r admin recover-mfa` similarly removes every entry under existing local database/admin authority.
 
-Every lifecycle mutation except GET_STATUS requires persisted active admin role,
-an unrevoked unexpired session, MFA enabled and verified nonfuture within five
-minutes, then a two-minute single-use confirmation bound to that user, session
-and exact request. The service repeats these checks independently of HTTP.
-Automation tokens cannot manufacture fresh assurance. The existing per-worker
-`POST /v1/admin/workers/{id}/operations` uses the same service. Deployment controls
-use `POST /v1/admin/deployments/{id}/{cancel|resume}/confirm` followed by the
-corresponding control endpoint with `{"confirmation":"opaque-nonce"}`.
+In default `mfa` mode, first enrollment and confirmation remain available before verification. Once any active entry exists, adding, confirming, removing or disabling entries requires current actual MFA assurance. In explicit `password` mode, the current persisted session suffices. Verification remains available and truthful in either mode. Keep creation secrets/URIs only in component memory until dismissed or confirmed; do not use logs, browser storage, secret-bearing hyperlinks or remote QR services. A pending entry can be confirmed after reload using its saved secret and stable ID.
 
-`POST /api/cluster/auth/mfa/disable` with `{}` requires fresh assurance, deletes
-secret material and revokes all user sessions. Re-login is required. MFA key
-misconfiguration, tampering, future assurance, replay, expiration, logout,
-disable or role demotion fail closed.
+TOTP uses RFC6238 SHA1, 30-second timesteps and a one-step drift window. Every authenticator has an independent durable consumed-counter high-water mark. A used code cannot be replayed for that entry across sessions/restarts. Five failed attempts per 30-second account window are shared across all entries and confirmation/verification paths.
 
-`POST /api/version/update` also requires an active persisted admin session with
-fresh MFA in PostgreSQL mode. Generic legacy/SSO JWTs, revoked or demoted users
-and automation tokens without a user session cannot pass this destructive gate.
-The dashboard must verify MFA first, then submit the update with the current
-cookie, approved Origin and CSRF token. Authentication failure returns 401;
-missing/stale assurance returns 403. This endpoint uses current session assurance,
-without a separate confirmation endpoint. The existing production-build check
-still applies after authorization. Noncluster update authentication is unchanged.
+Every lifecycle mutation except GET_STATUS requires a persisted active admin, an unrevoked unexpired session meeting the configured policy, and a two-minute single-use confirmation bound to user, session and exact request. `mfa` requires an active authenticator and real verification at or before the current time, within 48 hours and session expiry. `password` uses the current persisted session. Role checks, signing, worker authorization and confirmations apply in both. Static automation tokens cannot acquire session assurance. The service repeats these checks independently of HTTP.
+
+Obtain `POST /v1/admin/operations/confirm` with the exact request, e.g. `{"action":"DRAIN","workers":["PC01"]}`, then send the same request plus returned `confirmation` to `POST /v1/admin/deployments`. The existing per-worker `POST /v1/admin/workers/{id}/operations` uses the same service. Controls use `POST /v1/admin/deployments/{id}/{cancel|resume}/confirm`, then the corresponding control endpoint with that confirmation.
+
+`POST /api/version/update` also requires an active persisted admin session meeting the configured policy in PostgreSQL mode. Generic legacy/SSO JWTs, revoked/demoted users and automation tokens without a persisted user session cannot pass. Send the current cookie, approved Origin and CSRF; authentication failure returns 401 and missing/stale assurance returns 403. This endpoint has no separate confirmation endpoint. The existing production-build check applies after authorization. Noncluster update authentication is unchanged.
 
 ## Telegram and audit/outbox behavior
 
 Admin links a numeric ID using `POST /api/cluster/auth/telegram/link` with
-`{"user_id":"user:opaque-id","telegram_user_id":1234}`. Relinking clears any
-prior session authorization. After dashboard MFA verification, that linked admin
-calls `POST /api/cluster/auth/telegram/authorize` with
-`{"telegram_user_id":1234}` → `{"authorized":true,"expires_in":300}`. This
-binds the existing fresh session; it does not extend MFA lifetime. Operators may
-read allowed commands but cannot authorize or perform mutations.
+`{"user_id":"user:opaque-id","telegram_user_id":1234}`. Relinking clears prior session authorization. After satisfying the configured mode policy, that linked admin calls `POST /api/cluster/auth/telegram/authorize` with `{"telegram_user_id":1234}`. The returned expiry is the effective session allowance: real MFA expiry in `mfa` mode, session expiry in `password` mode. Authorization links the current session and never extends it. Operators may read allowed commands but cannot authorize or perform mutations.
+
+Telegram status exposes the same `security_mode`, `mfa_required`, `sensitive_actions_allowed` and `sensitive_actions_expires_at`, alongside actual `mfa_fresh` and `mfa_expires_at`. Each binding has its own effective allowance and expiry; legacy `authorized_until_epoch` matches that expiry in epoch seconds. Binding allowance also requires an active env-allowed numeric ID and current linked admin session/account. It is false for operator/read-only bindings.
 
 `POST /telegram/webhook` accepts ordinary Telegram Update JSON and the webhook
 secret header. The numeric sender and private-chat ID must match, the account
@@ -201,7 +178,7 @@ restricts access. Supported reads: `/status`, `/nodes`, `/node <worker-id>`, `/m
 Worker IDs use 1–64 ASCII letters, digits, underscores or hyphens and begin
 with a letter or digit; existing PC01–PC14 IDs remain valid.
 
-Mutations require the linked fresh admin session and issue an inline confirmation
+Mutations require the linked current admin session meeting the configured policy and issue an inline confirmation
 with a compact opaque `f:` nonce (50 bytes total), not action/signature data.
 Callbacks recheck actor, private chat, session, action, expiry and consumption.
 Inline, absent and inaccessible callback-message forms are denied. Exact update
@@ -239,13 +216,12 @@ Keep `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` in the master's private
 environment file. Set `TELEGRAM_WEBHOOK_URL=https://<public-master>/telegram/webhook`
 and restart the master. The dashboard shows configuration booleans, never tokens
 or the webhook secret. It can check bot identity and webhook delivery health,
-link the current account's numeric Telegram ID, authorize commands after fresh
-MFA, register the configured callback, and enqueue a private test notification.
+link the current account's numeric Telegram ID, authorize commands after satisfying the configured session policy, register the configured callback, and enqueue a private test notification.
 Open the bot and send `/start` before testing notification delivery.
 
 The setup API lives at `/api/cluster/admin/telegram` (GET), with POST actions
 `/probe`, `/webhook`, and `/test`. All require a persisted admin session and the
-normal CSRF/origin boundary. Registration and test sends require fresh MFA.
+normal CSRF/origin boundary. Registration, binding changes and test sends require the effective sensitive-action allowance: MFA verification in default `mfa` mode, current persisted login in explicit `password` mode.
 Registration accepts only the callback from the master environment: public
 HTTPS on port 443, exact `/telegram/webhook` path, no IP literals, credentials,
 query, or fragment. It retains pending updates. Test sends target only an active

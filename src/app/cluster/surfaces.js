@@ -10,6 +10,7 @@ import AccountSecurity from "./AccountSecurity";
 import StoredPackages from "./StoredPackages";
 import DeploymentWorkspace from "./DeploymentWorkspace";
 import ModelRegistration, { availabilityText, ModelProvenance } from "./ModelRegistration";
+import { hasSensitiveActionAllowance, isPasswordMode, useSecurityTime } from "./securityPolicy";
 
 const quotaLabels = { rpm: "Requests per minute", tpm: "Tokens per minute", daily_jobs: "Jobs per day", max_concurrent: "Concurrent jobs", daily_media_bytes: "Media bytes per day", max_context_tokens: "Context tokens per request", max_output_tokens: "Output tokens per request" };
 const quotas = Object.keys(quotaLabels);
@@ -186,18 +187,24 @@ function quotaForm(form) {
 
 export function UsersPage() {
   const session = useSession();
+  const now = useSecurityTime();
+  const canManage = session.role === "admin" && hasSensitiveActionAllowance(session, now);
   const [revision, setRevision] = useState(0);
   const resource = useResource(`/api/admin/users?revision=${revision}`, 5000);
-  return <><h1 className="text-3xl font-semibold">Users, roles, and quotas</h1><Form title="Create persisted user" submit="Create user" onSubmit={async (form) => {
-    const result = await request("/api/admin/users", session, { email: String(form.get("email")), "password": String(form.get("credential")), display_name: String(form.get("display_name")), role: String(form.get("role")), quotas: quotaForm(form) });
-    setRevision((value) => value + 1); return `Created ${result.email} (${result.id}).`;
-  }}><Field label="Initial user credential" name="credential" type="password" required minLength={12} maxLength={72} /><Field label="Email" name="email" type="email" required /><Field label="Display name" name="display_name" /><label>Role<select name="role" className="block w-full rounded border bg-surface-2 p-2"><option>user</option><option>operator</option><option>admin</option></select></label><QuotaFields /></Form><Resource resource={resource}>{({ users }) => <div className="space-y-4">{users.map((user) => <UserCard key={user.id} user={user} session={session} refresh={() => setRevision((value) => value + 1)} />)}</div>}</Resource></>;
+  return <><h1 className="text-3xl font-semibold">Users, roles, and quotas</h1>
+    <p className="text-sm">{isPasswordMode(session) ? "Password mode: administrator login is sufficient to manage accounts; authenticators are optional." : "MFA mode: add or verify an authenticator in Security before managing accounts."} {canManage ? `Sensitive-action allowance expires ${formatDate(session.sensitive_actions_expires_at)}.` : <Link className="underline" href={isPasswordMode(session) ? "/login" : "/cluster/security"}>{isPasswordMode(session) ? "Sign in again to manage accounts." : "Open Security to enable account changes."}</Link>}</p>
+    <Form title="Create persisted user" submit="Create user" disabled={!canManage} onSubmit={async (form) => {
+      const result = await request("/api/admin/users", session, { email: String(form.get("email")), "password": String(form.get("credential")), display_name: String(form.get("display_name")), role: String(form.get("role")), quotas: quotaForm(form) });
+      setRevision((value) => value + 1); return `Created ${result.email} (${result.id}).`;
+    }}><Field label="Initial user credential" name="credential" type="password" required minLength={12} maxLength={72} /><Field label="Email" name="email" type="email" required /><Field label="Display name" name="display_name" /><label>Role<select name="role" className="block w-full rounded border bg-surface-2 p-2"><option>user</option><option>operator</option><option>admin</option></select></label><QuotaFields /></Form>
+    <Resource resource={resource}>{({ users }) => <div className="space-y-4">{users.map((user) => <UserCard key={user.id} user={user} session={session} disabled={!canManage} refresh={() => setRevision((value) => value + 1)} />)}</div>}</Resource>
+  </>;
 }
 
-function UserCard({ user, session, refresh }) {
+function UserCard({ user, session, refresh, disabled }) {
   const [role, setRole] = useState(user.roles?.[0] || "user");
   const update = (body, method = "PATCH") => request(`/api/admin/users/${encodeURIComponent(user.id)}`, session, body, method);
-  return <Card title={`${user.display_name || user.email} · ${user.status}`}><p>{user.email} · {user.id} · MFA {user.mfa_enabled ? "enabled" : "not enrolled"} · {user.roles?.join(", ")}</p><div className="flex flex-wrap gap-2 items-center"><select aria-label={`Role for ${user.email}`} value={role} onChange={(event) => setRole(event.target.value)} className="rounded border bg-surface-2 p-2"><option>user</option><option>operator</option><option>admin</option></select><Action label="Update role and revoke sessions" run={() => update({ role })} onDone={refresh} /><Action label="Disable user and revoke sessions" run={() => update({}, "DELETE")} onDone={refresh} /></div><Form title={`Quota overrides for ${user.email}`} submit={`Save quotas for ${user.email}`} onSubmit={async (form) => { await request(`/api/admin/users/${encodeURIComponent(user.id)}`, session, { quotas: quotaForm(form) }, "PATCH"); refresh(); return "Quotas updated; existing sessions revoked."; }}><QuotaFields initial={user.quotas} /></Form></Card>;
+  return <Card title={`${user.display_name || user.email} · ${user.status}`}><p>{user.email} · {user.id} · MFA {user.mfa_enabled ? "enabled" : "not enrolled"} · {user.roles?.join(", ")}</p><div className="flex flex-wrap gap-2 items-center"><select aria-label={`Role for ${user.email}`} value={role} disabled={disabled} onChange={(event) => setRole(event.target.value)} className="rounded border bg-surface-2 p-2"><option>user</option><option>operator</option><option>admin</option></select><Action label="Update role and revoke sessions" disabled={disabled} run={() => update({ role })} onDone={refresh} /><Action label="Disable user and revoke sessions" disabled={disabled} run={() => update({}, "DELETE")} onDone={refresh} /></div><Form title={`Quota overrides for ${user.email}`} submit={`Save quotas for ${user.email}`} disabled={disabled} onSubmit={async (form) => { await request(`/api/admin/users/${encodeURIComponent(user.id)}`, session, { quotas: quotaForm(form) }, "PATCH"); refresh(); return "Quotas updated; existing sessions revoked."; }}><QuotaFields initial={user.quotas} /></Form></Card>;
 }
 
 export function SecurityPage() {

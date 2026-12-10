@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Button, Card, Input } from "@/shared/components";
 import { JsonView, request, useResource, useSession } from "./client";
+import { hasSensitiveActionAllowance, isPasswordMode, useSecurityTime } from "./securityPolicy";
 
 export const availabilityText = (model) => ({
   ready: "Ready for a job",
@@ -29,6 +30,8 @@ function downloadProfile(profile) {
 
 export default function ModelRegistration({ onRegistered }) {
   const session = useSession();
+  const now = useSecurityTime();
+  const allowed = session.role === "admin" && hasSensitiveActionAllowance(session, now);
   const config = useResource("/v1/admin/models/registration-config");
   const [kind, setKind] = useState("endpoint");
   const [workload, setWorkload] = useState("text");
@@ -41,11 +44,12 @@ export default function ModelRegistration({ onRegistered }) {
   const capabilities = workload === "text" ? ["chat", "chat-stream"] : [{ embedding: "embedding", image: "image-generation", video: "video-generation", audio: "audio-speech" }[workload]];
 
   return <Card title="Register a model or API integration">
-    <p className="mb-4 text-sm">The master validates and signs these fields using its private key. Choose a new version when changing a registered model. Verify your authenticator in Security before registering.</p>
+    <p className="mb-4 text-sm">The master validates and signs these fields using its private key. Choose a new version when changing a registered model. {isPasswordMode(session) ? "Password mode: your administrator login is sufficient; authenticator verification is optional." : "MFA mode: add or verify an authenticator in Security before registering."}</p>
+    {!allowed && <p className="mb-3 text-sm">Registration is locked. <a className="underline" href={isPasswordMode(session) ? "/login" : "/cluster/security"}>{isPasswordMode(session) ? "Sign in again" : "Open Security"}</a> to restore this session’s sensitive-action allowance.</p>}
     {config.error && <p role="alert">{config.error}</p>}
     {config.data && !config.data.signing_ready && <p role="alert">Configure WORKER_SIGNING_PRIVATE_KEY on the master to enable guided registration.</p>}
     <form className="space-y-4" onSubmit={async (event) => {
-      event.preventDefault(); const form = new FormData(event.currentTarget); setBusy(true); setError(""); setRegistered(null);
+      event.preventDefault(); if (!allowed || busy) return; const form = new FormData(event.currentTarget); setBusy(true); setError(""); setRegistered(null);
       try {
         const common = { model_id: String(form.get("model_id")).trim(), version: String(form.get("version")).trim(), workload };
         let body;
@@ -80,7 +84,7 @@ export default function ModelRegistration({ onRegistered }) {
         {files.map((file, index) => <fieldset key={index} className="grid gap-3 rounded border border-border p-3 md:grid-cols-2"><legend>Artifact {index + 1}</legend>{[["path", "Relative model file path"], ["bytes", "Actual byte size"], ["sha256", "SHA-256"], ["source_id", "Repository source ID"]].map(([key, label]) => <Input key={key} id={`artifact-${index}-${key}`} label={label} value={file[key]} type={key === "bytes" ? "number" : "text"} min={key === "bytes" ? "1" : undefined} required onChange={event => changeFile(index, key, event.target.value)} />)}{files.length > 1 && <Button type="button" variant="outline" onClick={() => setFiles(files.filter((_, n) => n !== index))}>Remove artifact</Button>}</fieldset>)}
         <Button type="button" variant="outline" disabled={files.length >= 128} onClick={() => setFiles([...files, { path: "", bytes: "", sha256: "", source_id: "" }])}>Add artifact</Button>
       </>}
-      <Button type="submit" disabled={busy || !config.data?.signing_ready}>{busy ? "Signing…" : "Validate, sign and register"}</Button>
+      <Button type="submit" disabled={busy || !allowed || !config.data?.signing_ready}>{busy ? "Signing…" : "Validate, sign and register"}</Button>
       {error && <p role="alert">{error}</p>}
     </form>
     {registered && <div className="mt-4 space-y-3" role="status"><p>Registered cluster/{registered.model_id}@{registered.version}.</p>{registered.worker_endpoint_profile && <><p>Download the generated profile, add it to <code>openai_compatible</code> in each worker’s <code>config/worker.json</code>, create the protected credential file locally, then restart the worker. Only a worker that validates the exact profile and endpoint can advertise it as available.</p><Button onClick={() => downloadProfile(registered.worker_endpoint_profile)}>Download worker endpoint profile</Button></>}<details><summary>Registration details</summary><JsonView value={registered} /></details></div>}

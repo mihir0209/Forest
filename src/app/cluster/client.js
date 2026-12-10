@@ -59,11 +59,12 @@ export function JsonView({ value }) {
   return <pre className="text-xs whitespace-pre-wrap break-words overflow-auto max-h-96">{JSON.stringify(value, null, 2)}</pre>;
 }
 
-export function Action({ label, run, onDone }) {
+export function Action({ label, run, onDone, disabled = false }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
-  return <span className="inline-flex flex-col gap-2"><Button disabled={busy} onClick={async () => {
+  return <span className="inline-flex flex-col gap-2"><Button disabled={disabled || busy} onClick={async () => {
+    if (disabled || busy) return;
     setBusy(true); setError(""); setDone(false);
     try { const result = await run(); onDone?.(result); setDone(true); } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }

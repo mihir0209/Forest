@@ -15,12 +15,15 @@ Master environment, worker JSON, and engine configuration have different owners.
 | `JWT_SECRET` | Stable, independently generated high-entropy session-signing secret. |
 | `INITIAL_PASSWORD` | Explicit bootstrap dashboard password, at least 12 bytes and not a placeholder. An existing secured stored credential takes precedence. |
 | `FOREST_MFA_KEY_B64` | Exactly 32 random bytes, base64 encoded; preserve it to decrypt enrolled authenticators. |
+| `FOREST_AUTH_MODE` | `mfa` by default. Explicit `password` allows sensitive dashboard actions after login without MFA, subject to the existing role and session checks. |
 | `ALLOWED_ORIGINS` | Exact browser origins, comma-separated, such as `https://forest.example.com`. |
 | `AUTH_COOKIE_SECURE=true` | Production HTTPS cookie behavior. |
 
 Generate independent values with an approved password manager or trusted local tool. For example, `openssl rand -hex 32` produces a session-secret candidate and `openssl rand -base64 32` produces an MFA encryption-key candidate. Store their outputs privately, not in an issue, terminal recording, or checked-in file.
 
 Use one live master per database. A second master cannot take ownership from a live owner. `/ready` checks PostgreSQL and completed cluster recovery; `/api/health` alone is insufficient.
+
+`FOREST_AUTH_MODE` applies to PostgreSQL cluster sessions. Omit it or set exactly `mfa` to require authenticator verification for sensitive actions; opt in to `password` to make authenticators optional. Other values, including an empty value, reject startup. Restart the master after changing it. Both modes keep persisted 48-hour sessions, endpoint role checks, browser Origin/CSRF, signing, worker authorization and exact operation confirmations. Static API tokens do not gain sensitive-action authority in password mode. A real MFA verification lasts up to 48 hours, capped by session expiry; password mode uses session expiry for its effective allowance and does not fabricate MFA verification. Manage up to ten separately named authenticators, including pending entries, under **Security**; see [accounts and Telegram](access-and-telegram.md).
 
 ## Local browser access over HTTP
 
