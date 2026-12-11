@@ -32,6 +32,8 @@ node scripts/verify-embedded-ui.mjs
 
 The native release binary is `rust/app/target/release/9r` (`9r.exe` on Windows native builds). The build script is Bash; the Windows release workflow provides the native MSVC packaging path. Generated assets are deliberately ignored in Git and must be recreated before distributing a full dashboard binary. A Rust-only rebuild can embed stale assets if you previously built the frontend and then edited it.
 
+For a visual preview with sample cluster records, start the local master and sign in, then open `/cluster?demo=1` on its loopback URL. The sample mode stays active across cluster tabs in that browser tab and blocks cluster mutations. Use `/cluster?demo=0` to return to live data. It never writes sample workers, models, jobs, or users to PostgreSQL.
+
 The root [Dockerfile](../Dockerfile) builds the frontend and static Linux Rust binary in separate stages and packages a nonroot distroless image. See [Docker](../DOCKER.md). The native release matrix and signed Windows release files are described in [the script reference](scripts-and-cli.md).
 
 ## Low-memory builds

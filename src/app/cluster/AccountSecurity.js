@@ -1,5 +1,7 @@
 "use client";
 
+import ClusterSelect from "./ClusterSelect";
+
 import { useState } from "react";
 import { Button, Card, Input } from "@/shared/components";
 import { formatDate, request, Resource, useResource, useSession } from "./client";
@@ -75,7 +77,7 @@ export default function AccountSecurity() {
         await refresh();
         return `MFA verified until ${formatDate(result.expires_at)}. Your role still determines which actions you can perform.`;
       })}>
-        <label className="block">Authenticator<select name="authenticator_id" className="block w-full rounded border border-border bg-surface-2 p-2" defaultValue=""><option value="">Any active authenticator</option>{active.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+        <label className="block">Authenticator<ClusterSelect name="authenticator_id" className="block w-full rounded border border-border bg-surface-2 p-2" defaultValue=""><option value="">Any active authenticator</option>{active.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</ClusterSelect></label>
         <CodeInput id="current-mfa-code" label="Current six-digit code" />
         <p className="text-sm">Use a code from an active entry, not a pending enrollment. Each code can be used once per authenticator. If it was already used, wait for the next code.</p>
       </SecurityAction>}

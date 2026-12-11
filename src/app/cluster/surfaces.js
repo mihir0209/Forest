@@ -1,5 +1,7 @@
 "use client";
 
+import ClusterSelect from "./ClusterSelect";
+
 import { useEffect, useId, useReducer, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -11,6 +13,7 @@ import StoredPackages from "./StoredPackages";
 import DeploymentWorkspace from "./DeploymentWorkspace";
 import ModelRegistration, { availabilityText, ModelProvenance } from "./ModelRegistration";
 import { hasSensitiveActionAllowance, isPasswordMode, useSecurityTime } from "./securityPolicy";
+import { isClusterDemo } from "./demoData.mjs";
 
 const quotaLabels = { rpm: "Requests per minute", tpm: "Tokens per minute", daily_jobs: "Jobs per day", max_concurrent: "Concurrent jobs", daily_media_bytes: "Media bytes per day", max_context_tokens: "Context tokens per request", max_output_tokens: "Output tokens per request" };
 const quotas = Object.keys(quotaLabels);
@@ -94,6 +97,7 @@ function JobTimeline({ jobId, output = "", status }) {
   const [error, setError] = useState("");
   useEffect(() => {
     if (!session || !jobId) return undefined;
+    if (isClusterDemo()) { setConnection("sample preview"); return undefined; }
     const controller = new AbortController();
     readJobEvents(`/v1/jobs/${encodeURIComponent(jobId)}/events`, {
       signal: controller.signal,
@@ -163,7 +167,7 @@ export function ChatPage() {
     const result = await request("/v1/jobs", session, { workload, model_id: selected.model_id, model_version: selected.version, input, deadline_seconds: 300 }, "POST", undefined, { "Idempotency-Key": crypto.randomUUID() });
     setJobId(result.id);
     return `Accepted job ${result.id}.`;
-  }}>{!available.some(model => model.available) && <div className="rounded border border-border p-3 space-y-2" role="status"><p>{available.length ? `No ${workload} model is ready for a job.` : `No ${workload} models are registered.`} A worker must be connected, verify this exact model version, and have a healthy runtime with capacity.</p>{session.role !== "user" ? <p><Link className="underline" href="/cluster">Check worker connections</Link> · <Link className="underline" href="/cluster/models">Inspect models and integrations</Link></p> : <p>Ask your cluster administrator to check worker connections and model integrations.</p>}</div>}<label>Workload<select name="workload" className="block w-full rounded border bg-surface-2 p-2" value={workload} onChange={(event) => { setWorkload(event.target.value); setModelIdentity(""); }}><option value="text">Text</option><option value="image">Image</option><option value="video">Video</option></select></label><label>Model version<select className="block w-full rounded border bg-surface-2 p-2" required value={modelIdentity} onChange={(event) => setModelIdentity(event.target.value)}><option value="">Choose exact version</option>{available.map((model) => <option key={model.id} value={model.id} disabled={!model.available}>{model.id}{model.available ? " · available" : ` · ${availabilityText(model)}`}</option>)}</select></label>{selected && <ModelProvenance model={selected} />}<label className="block space-y-1"><span>{workload === "text" ? "Message" : `${workload} prompt`}</span><textarea name="prompt" className="w-full rounded border border-border bg-surface-2 p-3" rows={6} required maxLength={8000} /></label>{!selected?.available && <p className="text-sm" role="status">{selected ? availabilityText(selected) : "Choose an available model version to enable submission."}</p>}</Form>}</Resource>{jobId && <Card title="Submitted job"><Link className="underline" href={`/cluster/jobs?id=${encodeURIComponent(jobId)}`}>Open job {jobId}</Link><JobDetail id={jobId} /></Card>}</>;
+  }}>{!available.some(model => model.available) && <div className="rounded border border-border p-3 space-y-2" role="status"><p>{available.length ? `No ${workload} model is ready for a job.` : `No ${workload} models are registered.`} A worker must be connected, verify this exact model version, and have a healthy runtime with capacity.</p>{session.role !== "user" ? <p><Link className="underline" href="/cluster">Check worker connections</Link> · <Link className="underline" href="/cluster/models">Inspect models and integrations</Link></p> : <p>Ask your cluster administrator to check worker connections and model integrations.</p>}</div>}<label>Workload<ClusterSelect name="workload" className="block w-full rounded border bg-surface-2 p-2" value={workload} onChange={(event) => { setWorkload(event.target.value); setModelIdentity(""); }}><option value="text">Text</option><option value="image">Image</option><option value="video">Video</option></ClusterSelect></label><label>Model version<ClusterSelect className="block w-full rounded border bg-surface-2 p-2" required value={modelIdentity} onChange={(event) => setModelIdentity(event.target.value)}><option value="">Choose exact version</option>{available.map((model) => <option key={model.id} value={model.id} disabled={!model.available}>{model.id}{model.available ? " · available" : ` · ${availabilityText(model)}`}</option>)}</ClusterSelect></label>{selected && <ModelProvenance model={selected} />}<label className="block space-y-1"><span>{workload === "text" ? "Message" : `${workload} prompt`}</span><textarea name="prompt" className="w-full rounded border border-border bg-surface-2 p-3" rows={6} required maxLength={8000} /></label>{!selected?.available && <p className="text-sm" role="status">{selected ? availabilityText(selected) : "Choose an available model version to enable submission."}</p>}</Form>}</Resource>{jobId && <Card title="Submitted job"><Link className="underline" href={`/cluster/jobs?id=${encodeURIComponent(jobId)}`}>Open job {jobId}</Link><JobDetail id={jobId} /></Card>}</>;
 }
 
 function QuotaFields({ initial = {} }) {
@@ -196,7 +200,7 @@ export function UsersPage() {
     <Form title="Create persisted user" submit="Create user" disabled={!canManage} onSubmit={async (form) => {
       const result = await request("/api/admin/users", session, { email: String(form.get("email")), "password": String(form.get("credential")), display_name: String(form.get("display_name")), role: String(form.get("role")), quotas: quotaForm(form) });
       setRevision((value) => value + 1); return `Created ${result.email} (${result.id}).`;
-    }}><Field label="Initial user credential" name="credential" type="password" required minLength={12} maxLength={72} /><Field label="Email" name="email" type="email" required /><Field label="Display name" name="display_name" /><label>Role<select name="role" className="block w-full rounded border bg-surface-2 p-2"><option>user</option><option>operator</option><option>admin</option></select></label><QuotaFields /></Form>
+    }}><Field label="Initial user credential" name="credential" type="password" required minLength={12} maxLength={72} /><Field label="Email" name="email" type="email" required /><Field label="Display name" name="display_name" /><label>Role<ClusterSelect name="role" className="block w-full rounded border bg-surface-2 p-2"><option>user</option><option>operator</option><option>admin</option></ClusterSelect></label><QuotaFields /></Form>
     <Resource resource={resource}>{({ users }) => <div className="space-y-4">{users.map((user) => <UserCard key={user.id} user={user} session={session} disabled={!canManage} refresh={() => setRevision((value) => value + 1)} />)}</div>}</Resource>
   </>;
 }
@@ -204,7 +208,7 @@ export function UsersPage() {
 function UserCard({ user, session, refresh, disabled }) {
   const [role, setRole] = useState(user.roles?.[0] || "user");
   const update = (body, method = "PATCH") => request(`/api/admin/users/${encodeURIComponent(user.id)}`, session, body, method);
-  return <Card title={`${user.display_name || user.email} · ${user.status}`}><p>{user.email} · {user.id} · MFA {user.mfa_enabled ? "enabled" : "not enrolled"} · {user.roles?.join(", ")}</p><div className="flex flex-wrap gap-2 items-center"><select aria-label={`Role for ${user.email}`} value={role} disabled={disabled} onChange={(event) => setRole(event.target.value)} className="rounded border bg-surface-2 p-2"><option>user</option><option>operator</option><option>admin</option></select><Action label="Update role and revoke sessions" disabled={disabled} run={() => update({ role })} onDone={refresh} /><Action label="Disable user and revoke sessions" disabled={disabled} run={() => update({}, "DELETE")} onDone={refresh} /></div><Form title={`Quota overrides for ${user.email}`} submit={`Save quotas for ${user.email}`} disabled={disabled} onSubmit={async (form) => { await request(`/api/admin/users/${encodeURIComponent(user.id)}`, session, { quotas: quotaForm(form) }, "PATCH"); refresh(); return "Quotas updated; existing sessions revoked."; }}><QuotaFields initial={user.quotas} /></Form></Card>;
+  return <Card title={`${user.display_name || user.email} · ${user.status}`}><p>{user.email} · {user.id} · MFA {user.mfa_enabled ? "enabled" : "not enrolled"} · {user.roles?.join(", ")}</p><div className="flex flex-wrap gap-2 items-center"><ClusterSelect aria-label={`Role for ${user.email}`} value={role} disabled={disabled} onChange={(event) => setRole(event.target.value)} className="rounded border bg-surface-2 p-2"><option>user</option><option>operator</option><option>admin</option></ClusterSelect><Action label="Update role and revoke sessions" disabled={disabled} run={() => update({ role })} onDone={refresh} /><Action label="Disable user and revoke sessions" disabled={disabled} run={() => update({}, "DELETE")} onDone={refresh} /></div><Form title={`Quota overrides for ${user.email}`} submit={`Save quotas for ${user.email}`} disabled={disabled} onSubmit={async (form) => { await request(`/api/admin/users/${encodeURIComponent(user.id)}`, session, { quotas: quotaForm(form) }, "PATCH"); refresh(); return "Quotas updated; existing sessions revoked."; }}><QuotaFields initial={user.quotas} /></Form></Card>;
 }
 
 export function SecurityPage() {

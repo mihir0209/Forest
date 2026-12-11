@@ -1,5 +1,7 @@
 "use client";
 
+import ClusterSelect from "./ClusterSelect";
+
 import { useState } from "react";
 import { Button, Card, Input } from "@/shared/components";
 import { JsonView, request, useResource, useSession } from "./client";
@@ -66,9 +68,9 @@ export default function ModelRegistration({ onRegistered }) {
         const result = await request("/v1/admin/models/guided", session, body); setRegistered(result); onRegistered?.();
       } catch (failure) { setError(failure.message); } finally { setBusy(false); }
     }}>
-      <label className="block">Integration type<select className="block w-full rounded border bg-surface-2 p-2" value={kind} onChange={event => { setKind(event.target.value); setWorkload("text"); setRuntime("llama.cpp"); }}><option value="endpoint">OpenAI compatible API / local framework</option><option value="artifact">GGUF / ComfyUI model artifacts</option></select></label>
+      <label className="block">Integration type<ClusterSelect className="block w-full rounded border bg-surface-2 p-2" value={kind} onChange={event => { setKind(event.target.value); setWorkload("text"); setRuntime("llama.cpp"); }}><option value="endpoint">OpenAI compatible API / local framework</option><option value="artifact">GGUF / ComfyUI model artifacts</option></ClusterSelect></label>
       <div className="grid gap-4 md:grid-cols-2"><Input id="register-model-id" name="model_id" label="Model alias" required pattern="[A-Za-z0-9_.-]+" hint="The public name becomes cluster/alias@version." /><Input id="register-model-version" name="version" label="Immutable version" required pattern="[A-Za-z0-9_.-]+" /></div>
-      <label className="block">Workload<select className="block w-full rounded border bg-surface-2 p-2" value={workload} onChange={event => setWorkload(event.target.value)}>{(kind === "endpoint" ? ["text", "embedding", "image", "video", "audio"] : runtime === "llama.cpp" ? ["text", "embedding"] : ["image", "video"]).map(value => <option key={value}>{value}</option>)}</select></label>
+      <label className="block">Workload<ClusterSelect className="block w-full rounded border bg-surface-2 p-2" value={workload} onChange={event => setWorkload(event.target.value)}>{(kind === "endpoint" ? ["text", "embedding", "image", "video", "audio"] : runtime === "llama.cpp" ? ["text", "embedding"] : ["image", "video"]).map(value => <option key={value}>{value}</option>)}</ClusterSelect></label>
       {kind === "endpoint" ? <>
         <Input id="register-base-url" label="Inference API base URL (as seen by the worker)" name="base_url" type="url" required hint="Include /v1 if your inference server requires it. Loopback URLs run on each target worker." />
         <Input id="register-upstream" label="Exact upstream model ID" name="upstream_model" required hint="Use the exact identifier returned by that API; no automatic replacement." />
@@ -78,7 +80,7 @@ export default function ModelRegistration({ onRegistered }) {
         {["image", "audio"].includes(workload) && <label className="flex gap-2"><input name="declared" type="checkbox" />This exact model is configured locally but is absent from /models (generation will still be validated)</label>}
         {["image", "video", "audio"].includes(workload) && <Input id="register-artifact-origins" label="Allowed output download origins (optional, comma separated)" name="artifact_origins" hint="Exact HTTPS origins only. Required if generated files are returned from another host." />}
       </> : <>
-        <label className="block">Runtime<select className="block w-full rounded border bg-surface-2 p-2" value={runtime} onChange={event => { setRuntime(event.target.value); setWorkload(event.target.value === "llama.cpp" ? "text" : "image"); }}><option value="llama.cpp">llama.cpp (GGUF)</option><option value="comfyui">ComfyUI</option></select></label>
+        <label className="block">Runtime<ClusterSelect className="block w-full rounded border bg-surface-2 p-2" value={runtime} onChange={event => { setRuntime(event.target.value); setWorkload(event.target.value === "llama.cpp" ? "text" : "image"); }}><option value="llama.cpp">llama.cpp (GGUF)</option><option value="comfyui">ComfyUI</option></ClusterSelect></label>
         <div className="grid gap-4 md:grid-cols-2"><Input id="register-runtime-version" label="Pinned runtime version" name="runtime_version" required /><Input id="register-vram" label="Minimum VRAM (MiB)" name="min_vram_mb" type="number" min="1" required /></div>
         <p className="text-sm">Enter actual artifact metadata. Disk reservation is the sum of byte sizes. Approved repositories: {config.data?.repository_bases?.join(", ") || "none configured"}.</p>
         {files.map((file, index) => <fieldset key={index} className="grid gap-3 rounded border border-border p-3 md:grid-cols-2"><legend>Artifact {index + 1}</legend>{[["path", "Relative model file path"], ["bytes", "Actual byte size"], ["sha256", "SHA-256"], ["source_id", "Repository source ID"]].map(([key, label]) => <Input key={key} id={`artifact-${index}-${key}`} label={label} value={file[key]} type={key === "bytes" ? "number" : "text"} min={key === "bytes" ? "1" : undefined} required onChange={event => changeFile(index, key, event.target.value)} />)}{files.length > 1 && <Button type="button" variant="outline" onClick={() => setFiles(files.filter((_, n) => n !== index))}>Remove artifact</Button>}</fieldset>)}

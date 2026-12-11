@@ -5,12 +5,18 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Button, Card, DashboardLayout } from "@/shared/components";
 import { installClusterCsrfFetch } from "@/shared/utils/clusterCsrf.mjs";
+import { demoResponse, isClusterDemo } from "./demoData.mjs";
 
 const Session = createContext(null);
 export const useSession = () => useContext(Session);
 export const landing = (session) => session.role === "admin" ? "/dashboard" : session.role === "user" ? "/cluster/chat" : "/cluster";
 
 export async function request(path, session, body, method = "POST", signal, extraHeaders = {}) {
+  if (isClusterDemo() && path !== "/api/cluster/auth/session") {
+    if (body !== undefined) throw new Error("Sample preview is read-only. Open /cluster?demo=0 to use live data.");
+    const sample = demoResponse(path);
+    if (sample !== undefined) return sample;
+  }
   const response = await fetch(path, {
     method: body === undefined ? "GET" : method,
     credentials: "same-origin", cache: "no-store", signal,
@@ -98,7 +104,17 @@ export default function ClusterShell({ children }) {
   const fleet = session.role !== "user";
   const denied = (!fleet && ["/cluster", "/cluster/models", "/cluster/deployments", "/cluster/worker"].includes(pathname)) || (!fleet && pathname.startsWith("/cluster/workers/")) || (session.role !== "admin" && ["/cluster/users", "/cluster/audit"].includes(pathname));
   const links = [...(fleet ? [["Fleet", "/cluster"], ["Models & storage", "/cluster/models"], ["Operations", "/cluster/deployments"]] : []), ["Chat", "/cluster/chat"], ["Jobs", "/cluster/jobs"], ["Security", "/cluster/security"], ...(session.role === "admin" ? [["Telegram", "/cluster/security#telegram"], ["Users", "/cluster/users"], ["Audit", "/cluster/audit"]] : [])];
-  const content = <div className="cluster-workspace min-w-0 space-y-6 text-text-main"><header className="border-b border-border pb-4 space-y-3"><div className="flex flex-wrap gap-4 items-center"><strong className="text-lg">9Router Cluster</strong><span className="text-sm text-text-muted">{session.role}</span>{session.role === "admin" && <Link className="text-sm underline" href="/dashboard">Gateway dashboard</Link>}{session.role !== "admin" && <Action label="Sign out" run={() => request("/api/cluster/auth/session", session, {}, "DELETE")} onDone={() => window.location.assign("/login")} />}</div><nav aria-label="Cluster" className="flex flex-wrap gap-2">{links.map(([label, path]) => { const active = pathname === path || (path === "/cluster" && pathname === "/cluster/worker"); return <Link key={path} href={path} prefetch={false} className={`rounded-lg px-3 py-2 text-sm ${active ? "bg-primary/10 text-primary font-semibold" : "text-text-muted hover:bg-surface-2"}`} aria-current={active ? "page" : undefined}>{label}</Link>; })}</nav></header>{denied ? <Card><p role="alert">Permission denied for this page.</p><Link href={landing(session)}>Return to your dashboard</Link></Card> : children}</div>;
+  const content = <div className="cluster-workspace min-w-0 text-text-main">
+    <header className="cluster-shell-header">
+      <div className="cluster-shell-heading">
+        <div><p className="cluster-eyebrow">Workspace</p><strong>9Router Cluster</strong><p className="cluster-shell-subtitle">Workers, models, jobs, and account controls</p></div>
+        <div className="cluster-shell-actions"><span className="cluster-role">{session.role}</span>{session.role === "admin" && <Link className="cluster-gateway-link" href="/dashboard" prefetch={false}>Gateway dashboard <span aria-hidden="true">↗</span></Link>}{session.role !== "admin" && <Action label="Sign out" run={() => request("/api/cluster/auth/session", session, {}, "DELETE")} onDone={() => window.location.assign("/login")} />}</div>
+      </div>
+      <nav aria-label="Cluster" className="cluster-nav">{links.map(([label, path]) => { const active = pathname === path || (path === "/cluster" && pathname === "/cluster/worker"); return <Link key={path} href={path} prefetch={false} className={active ? "cluster-nav-link cluster-nav-link-active" : "cluster-nav-link"} aria-current={active ? "page" : undefined}>{label}</Link>; })}</nav>
+    </header>
+    {isClusterDemo() && <div className="cluster-demo-banner" role="status"><strong>Sample preview</strong><span>Showing illustrative records. Changes are disabled.</span><a href="/cluster?demo=0">Return to live data</a></div>}
+    <div className="cluster-page">{denied ? <Card><p role="alert">Permission denied for this page.</p><Link href={landing(session)} prefetch={false}>Return to your dashboard</Link></Card> : children}</div>
+  </div>;
   return <Session.Provider value={{ ...session, refreshSession }}>{session.role === "admin" ? <DashboardLayout>{content}</DashboardLayout> : <main className="min-h-screen bg-bg p-6"><div className="max-w-7xl mx-auto">{content}</div></main>}</Session.Provider>;
 }
 

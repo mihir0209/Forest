@@ -1,5 +1,7 @@
 "use client";
 
+import ClusterSelect from "./ClusterSelect";
+
 import { useEffect, useState } from "react";
 import { Button, Card, Input } from "@/shared/components";
 import { formatDate, request, useResource, useSession } from "./client";
@@ -77,7 +79,7 @@ export default function TelegramSetup() {
           });
         }}>
           <Input id="telegram-user-id" name="telegram_user_id" label="Numeric Telegram user ID" inputMode="numeric" pattern="[1-9][0-9]*" required value={telegramId} onChange={(event) => setTelegramId(event.target.value.trim())} />
-          <label className="block">Forest account<select className="block w-full rounded border border-border bg-surface-2 p-2" value={accountId} onChange={(event) => setAccountId(event.target.value)} required><option value="">Choose administrator or operator</option>{data.accounts?.map((account) => <option key={account.id} value={account.id}>{account.display_name || account.email || account.id}{account.id === session.id ? " (you)" : ""}</option>)}</select></label>
+          <label className="block">Forest account<ClusterSelect className="block w-full rounded border border-border bg-surface-2 p-2" value={accountId} onChange={(event) => setAccountId(event.target.value)} required><option value="">Choose administrator or operator</option>{data.accounts?.map((account) => <option key={account.id} value={account.id}>{account.display_name || account.email || account.id}{account.id === session.id ? " (you)" : ""}</option>)}</ClusterSelect></label>
           <Button type="submit" disabled={disabled || !allowed || !accountId}>{busy === "link" ? "Adding…" : "Allow Telegram ID"}</Button>
         </form>
         {data.bindings.length ? <ul className="mt-4 divide-y divide-border" aria-label="Allowed Telegram people">{data.bindings.map((binding) => <li key={binding.telegram_user_id} className="py-3 space-y-2">
